@@ -1,7 +1,8 @@
-// The arena: replays the champion (or a swarm) on a chosen course with
-// interpolated playback, a smooth follow camera, rangefinder rays from the
-// activation block, an outcome badge, playback controls and the generation
-// timeline.
+// The arena: replays the best brain (or many variations of it) on a chosen
+// course with interpolated playback, a smooth follow camera, rangefinder rays
+// from the activation block, an outcome badge, playback controls and the
+// generation timeline. Every component drives the arena given by
+// ArenaContext (Train's by default; the Run tab provides its own).
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { EndReason, RobotSpec, RunStatus } from "../../api/types";
 import { WorldCanvas } from "../../components/WorldCanvas";
@@ -17,21 +18,25 @@ import { useApp } from "../../state/appStore";
 import { interpolateExtra, interpolatePose, SPEEDS } from "./playback";
 import { sensorReadingsFromActivations } from "./brainLayout";
 import { drawSwarm } from "./drawSwarm";
-import { clock, maybeSkipFailedReplay, onPlaybackEnd, pickGeneration, requestReplay, seekClock, updateArena, useArena, SWARM_COUNTS } from "./arenaStore";
-import { useTrain } from "./trainStore";
+import { SWARM_COUNTS, useArenaHandle } from "./arenaStore";
+import { InfoTip, Tip } from "../../components/Tip";
 import { linearScale } from "./chartMath";
 import { gaitQuality, nearestCheckpoint } from "./runModel";
 
-/** The champion's interpolated activations for the current frame (read by the brain view). */
-export const liveFrame: { acts: Float32Array | null; version: number } = { acts: null, version: 0 };
-
+/** Plain outcome of an attempt. */
 export const END_LABEL: Record<EndReason, string> = {
   reached: "Reached the goal",
-  fell: "Fell",
-  stalled: "Stalled",
-  time_up: "Time up",
-  out_of_bounds: "Out of bounds",
+  fell: "Fell over",
+  stalled: "Got stuck",
+  time_up: "Ran out of time",
+  out_of_bounds: "Left the course",
 };
+
+/** One-line result: "Reached the goal in 12.3 s" / "Fell over · got 64% of the way". */
+export function outcomeLine(r: { end: EndReason; reached: boolean; secs: number; progress: number }): string {
+  if (r.reached) return `Reached the goal in ${r.secs.toFixed(1)} s`;
+  return `${END_LABEL[r.end]} · got ${Math.round(r.progress * 100)}% of the way`;
+}
 
 export function endClass(e: EndReason): string {
   return e === "reached" ? "ok" : e === "fell" || e === "out_of_bounds" ? "bad" : "meh";
@@ -51,6 +56,7 @@ function useTicker(hz: number, on = true) {
 
 /** Memoised with narrow props so per-generation updates do not re-render it. */
 export const ArenaCanvas = memo(function ArenaCanvas({ robot, runId, status }: { robot: RobotSpec; runId: string; status: RunStatus }) {
+  const { useArena, clock, liveFrame, onPlaybackEnd, maybeSkipFailedReplay } = useArenaHandle();
   const replay = useArena((s) => s.replay);
   const followCam = useArena((s) => s.followCam);
   const highlight = useArena((s) => s.highlight);
@@ -189,6 +195,7 @@ export const ArenaCanvas = memo(function ArenaCanvas({ robot, runId, status }: {
 // ---------------------------------------------------------------- overlays
 
 function OutcomeBadge() {
+  const { useArena, clock, seekClock } = useArenaHandle();
   const replay = useArena((s) => s.replay);
   useTicker(8, !!replay);
   if (!replay || !clock.atEnd) return null;
@@ -200,38 +207,58 @@ function OutcomeBadge() {
   const gait = gaitQuality(res);
   return (
     <div className={`outcome ${endClass(res.end)}`}>
-      <span className="big">{END_LABEL[res.end]}</span>
+      <span className="big">{res.reached ? `Reached the goal in ${res.secs.toFixed(1)} s` : END_LABEL[res.end]}</span>
       <span className="mono">
-        {res.secs.toFixed(1)} s · {(res.progress * 100).toFixed(0)}% of the way
-        {n > 1 && ` · ${reached}/${n} of the swarm reached`}
+        {res.reached ? "best brain" : `got ${(res.progress * 100).toFixed(0)}% of the way in ${res.secs.toFixed(1)} s`}
+        {n > 1 && ` · ${reached} of ${n} variations reached the goal`}
       </span>
       {gait && <GaitReadout gait={gait} />}
+      <button
+        className="btn small replay-again"
+        onClick={() => {
+          seekClock(0);
+          clock.playing = true;
+        }}
+      >
+        {Icon.reset} Play again
+      </button>
     </div>
   );
 }
 
-/** Gait quality of an episode as three small "higher is better" meters. */
-export function GaitReadout({ gait }: { gait: { upright: number; grip: number; smooth: number } }) {
-  const items: Array<[string, number, string]> = [
-    ["upright", gait.upright, "Upright: how well the body stayed upright and at its designed height (no pitching, rocking or crouching)."],
-    ["grip", gait.grip, "Grip: how little the feet or wheels skated or spun while touching the ground."],
-    ["smooth", gait.smooth, "Smooth: how steady the brain's motor commands were (no jitter)."],
+/**
+ * How it moved, in words: body posture, feet, motor commands. Words carry the
+ * meaning (a bare "grip 47%" read as a failing grade); the percentage is in
+ * the tooltip.
+ */
+export function gaitWords(gait: { upright: number; grip: number; smooth: number }): Array<{ label: string; word: string; value: number; title: string }> {
+  const pick = (v: number, good: string, ok: string, poor: string) => (v >= 0.75 ? good : v >= 0.45 ? ok : poor);
+  return [
+    { label: "body", word: pick(gait.upright, "upright", "leans a little", "leans or bobs a lot"), value: gait.upright, title: "How well the body stayed upright and at its designed height" },
+    { label: "feet", word: pick(gait.grip, "planted", "slide a little", "slide a lot"), value: gait.grip, title: "How little the feet or wheels skated or spun while touching the ground" },
+    { label: "motors", word: pick(gait.smooth, "smooth", "a bit jerky", "jerky"), value: gait.smooth, title: "How steady the brain's motor commands were" },
   ];
+}
+
+export function GaitReadout({ gait }: { gait: { upright: number; grip: number; smooth: number } }) {
   return (
     <span className="gait">
-      {items.map(([label, v, title]) => (
-        <span key={label} className="gait-item" title={title}>
-          <span className="gait-bar">
-            <i style={{ width: `${Math.round(v * 100)}%` }} />
+      {gaitWords(gait).map((g) => (
+        <Tip key={g.label} text={`${g.title}: ${Math.round(g.value * 100)}%`}>
+          <span className="gait-item" tabIndex={0}>
+            <span className="gait-bar">
+              <i style={{ width: `${Math.round(g.value * 100)}%` }} />
+            </span>
+            {g.label} <b>{g.word}</b>
           </span>
-          {label} <b>{Math.round(v * 100)}%</b>
-        </span>
+        </Tip>
       ))}
     </span>
   );
 }
 
 function ArenaOverlays({ training, followCam }: { training: boolean; followCam: boolean }) {
+  const { useArena, updateArena, pickGeneration } = useArenaHandle();
   const who = useArena((s) => s.who);
   const swarmCount = useArena((s) => s.swarmCount);
   const follow = useArena((s) => s.follow);
@@ -244,12 +271,16 @@ function ArenaOverlays({ training, followCam }: { training: boolean; followCam: 
       <div className="overlay-top">
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           <div className="seg">
-            <button className={who === "champion" ? "on" : ""} onClick={() => updateArena({ who: "champion" })} title="The champion alone, with its brain activity">
-              Champion
-            </button>
-            <button className={who === "swarm" ? "on" : ""} onClick={() => updateArena({ who: "swarm" })} title="A sample of the population as ghosts, champion highlighted">
-              Swarm
-            </button>
+            <Tip text="The best brain so far, alone">
+              <button className={who === "champion" ? "on" : ""} onClick={() => updateArena({ who: "champion" })}>
+                Best brain
+              </button>
+            </Tip>
+            <Tip text="Variations of the brain that training tries, as ghosts, with the best one highlighted">
+              <button className={who === "swarm" ? "on" : ""} onClick={() => updateArena({ who: "swarm" })}>
+                Variations
+              </button>
+            </Tip>
             {who === "swarm" &&
               SWARM_COUNTS.map((n) => (
                 <button key={n} className={`count${swarmCount === n ? " on" : ""}`} onClick={() => updateArena({ swarmCount: n })}>
@@ -258,30 +289,38 @@ function ArenaOverlays({ training, followCam }: { training: boolean; followCam: 
               ))}
           </div>
           {h && (
-            <span className="floating arena-tag">
-              <span className="label">gen</span> <b className="mono">{h.generation}</b>
-              <span className="sep" />
-              <span className="mono name" title={h.course.name}>{h.course.name}</span>
-              {h.mirrored && <span className="role-chip" title="The course runs right to left: the simulator mirrors it, and the robot is drawn reflected.">mirrored</span>}
-            </span>
+            <Tip text="A replay: one recorded attempt by a saved brain, played back. Nothing here is training; training runs in the background on the server.">
+              <span className="floating arena-tag" tabIndex={0}>
+                <b className="replay-word">Replay</b>
+                <span className="sep" />
+                <span>{who === "swarm" ? "variations" : follow && training ? "newest brain" : "best brain"}</span>
+                <span className="sep" />
+                <span className="mono">generation {h.generation}</span>
+                <span className="sep" />
+                <span className="mono name">{h.course.name}</span>
+                {h.mirrored && <span className="role-chip">mirrored</span>}
+              </span>
+            </Tip>
           )}
         </div>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           {loading && <LoadingTag />}
           {!loading && <NewerBrain />}
-          <button
-            className={`floating follow-btn${follow ? " on" : ""}`}
-            disabled={!training && !follow}
-            onClick={() => {
-              const on = !follow;
-              if (on) pickGeneration(null);
-              useArena.getState().set({ follow: on });
-            }}
-            title={training ? "Keep replaying the newest champion as it trains" : "Available while the run is training"}
-          >
-            {follow && training ? <span className="live-dot" /> : <span className="led-off" />}
-            Follow training
-          </button>
+          {training && (
+            <Tip text={follow ? "Showing each new brain as training improves it. Click to stay on the generation shown." : "Show the newest brain, and keep switching to newer ones as training improves it"}>
+            <button
+              className={`floating follow-btn${follow ? " on" : ""}`}
+              onClick={() => {
+                const on = !follow;
+                if (on) pickGeneration(null);
+                useArena.getState().set({ follow: on });
+              }}
+            >
+              {follow ? <span className="live-dot" /> : <span className="led-off" />}
+              {follow ? "Live · always the newest brain" : "Go live · newest brain"}
+            </button>
+            </Tip>
+          )}
         </div>
       </div>
       {error && !loading && (
@@ -304,39 +343,43 @@ function ArenaOverlays({ training, followCam }: { training: boolean; followCam: 
 
 /** Spinner with elapsed time: swarm replays can take several seconds while the run trains. */
 function LoadingTag() {
+  const { useArena, useRunMeta } = useArenaHandle();
   const who = useArena((s) => s.who);
   const count = useArena((s) => s.swarmCount);
-  const training = useTrain((s) => s.run?.detail.summary.status === "running");
+  const training = useRunMeta().status === "running";
   const [t0] = useState(() => performance.now());
   useTicker(2);
   const secs = (performance.now() - t0) / 1000;
   return (
-    <span className="floating arena-tag" title={training ? "Replays are simulated on demand and share the CPU with training." : undefined}>
-      <span className="spinner" /> simulating {who === "swarm" ? `${count} robots` : "replay"}…{secs >= 1.5 ? ` ${Math.floor(secs)} s` : ""}
+    <span className="floating arena-tag">
+      <span className="spinner" /> simulating {who === "swarm" ? `${count} variations` : "the attempt"}…{secs >= 1.5 ? ` ${Math.floor(secs)} s` : ""}
       {secs >= 3 && training ? " (sharing the CPU with training)" : ""}
     </span>
   );
 }
 
-/** While following training: says a newer champion exists and lets the user jump to it now. */
+/** While live: says a newer brain exists and lets the user switch to it now. */
 function NewerBrain() {
+  const { useArena, useRunMeta, clock, requestReplay } = useArenaHandle();
   const follow = useArena((s) => s.follow);
   const replay = useArena((s) => s.replay);
-  const runGen = useTrain((s) => s.run?.detail.summary.generation ?? null);
-  const status = useTrain((s) => s.run?.detail.summary.status ?? null);
+  const { generation: runGen, status } = useRunMeta();
   if (!follow || status !== "running" || !replay || runGen === null || runGen <= replay.header.generation) return null;
   // Close to the end it switches by itself; do not offer what is about to happen.
   if (clock.duration - clock.t < 2) return null;
   return (
-    <button className="floating arena-tag newer" onClick={() => requestReplay()} title="Following training shows the newest champion after the current replay ends. Click to switch now.">
-      gen {runGen} ready · show now
-    </button>
+    <Tip text="Live switches to the newest brain when this attempt ends. Click to switch now.">
+      <button className="floating arena-tag newer" onClick={() => requestReplay()}>
+        newer brain ready · show it
+      </button>
+    </Tip>
   );
 }
 
 // ---------------------------------------------------------------- playback bar
 
 export const PlaybackBar = memo(function PlaybackBar() {
+  const { useArena, clock, seekClock } = useArenaHandle();
   const replay = useArena((s) => s.replay);
   const followCam = useArena((s) => s.followCam);
   useArena((s) => s.clockVersion);
@@ -346,9 +389,11 @@ export const PlaybackBar = memo(function PlaybackBar() {
   const dur = clock.duration;
   return (
     <div className="playbar">
-      <button className="icon-btn" disabled={!replay} onClick={() => (clock.toggle(), rerender())} title="Play / pause (K)">
-        {clock.playing && !clock.atEnd ? <PauseIcon /> : Icon.play}
-      </button>
+      <Tip text="Play / pause (K)">
+        <button className="icon-btn" disabled={!replay} onClick={() => (clock.toggle(), rerender())}>
+          {clock.playing && !clock.atEnd ? <PauseIcon /> : Icon.play}
+        </button>
+      </Tip>
       <input
         type="range"
         className="scrub"
@@ -370,12 +415,16 @@ export const PlaybackBar = memo(function PlaybackBar() {
           </button>
         ))}
       </div>
-      <button className={`chip-toggle${clock.loop ? " on" : ""}`} onClick={() => ((clock.loop = !clock.loop), rerender())} title="Loop the replay">
-        loop
-      </button>
-      <button className={`chip-toggle${followCam ? " on" : ""}`} onClick={() => useArena.getState().set({ followCam: !followCam })} title="Camera follows the champion. Drag or scroll the arena to pan and zoom freely.">
-        camera
-      </button>
+      <Tip text="Play the replay over and over instead of once">
+        <button className={`chip-toggle${clock.loop ? " on" : ""}`} onClick={() => ((clock.loop = !clock.loop), rerender())}>
+          loop
+        </button>
+      </Tip>
+      <Tip text="Camera follows the robot. Drag or scroll the arena to pan and zoom freely.">
+        <button className={`chip-toggle${followCam ? " on" : ""}`} onClick={() => useArena.getState().set({ followCam: !followCam })}>
+          camera
+        </button>
+      </Tip>
     </div>
   );
 });
@@ -392,6 +441,7 @@ function PauseIcon() {
 // ---------------------------------------------------------------- generation timeline
 
 export const GenTimeline = memo(function GenTimeline({ checkpoints, generation: runGeneration, status }: { checkpoints: number[]; generation: number; status: RunStatus }) {
+  const { useArena, pickGeneration } = useArenaHandle();
   const generation = useArena((s) => s.generation);
   const replay = useArena((s) => s.replay);
   const follow = useArena((s) => s.follow);
@@ -432,8 +482,9 @@ export const GenTimeline = memo(function GenTimeline({ checkpoints, generation: 
 
   return (
     <div className="timeline">
-      <span className="label" title="Checkpointed generations: drag to watch the brain at any point of its training">
-        generations
+      <span className="label">
+        brain from
+        <InfoTip text="The brain is saved every few generations: drag to watch it at any point of its training" />
       </span>
       <div
         className={`tl-track${checkpoints.length ? "" : " empty"}`}
@@ -460,21 +511,20 @@ export const GenTimeline = memo(function GenTimeline({ checkpoints, generation: 
         {ticks.map((c) => (
           <i key={c} className="tl-tick" style={{ left: xs(c) }} />
         ))}
-        {status !== "stopped" && <i className="tl-now" style={{ left: xs(runGeneration) }} title="Training now" />}
+        {status !== "stopped" && <i className="tl-now" style={{ left: xs(runGeneration) }} />}
         {shownGen !== null && <span className="tl-handle" style={{ left: xs(shownGen) }} />}
         {hover && drag === null && (
           <span className="tl-hover mono" style={{ left: hover.x }}>
             {hover.g}
           </span>
         )}
-        {!checkpoints.length && <span className="tl-empty">No checkpoints yet: the first one is saved at generation 0.</span>}
+        {!checkpoints.length && <span className="tl-empty">No saved brain yet: the first is saved before training starts.</span>}
       </div>
-      <span className="mono tl-readout">{shownGen === null ? "newest" : `gen ${shownGen}`}</span>
+      <span className="mono tl-readout">{shownGen === null ? "newest" : `generation ${shownGen}`}</span>
       <button
         className={`btn small${generation === null ? " ghost" : ""}`}
         onClick={() => pickGeneration(null)}
         disabled={generation === null && !follow ? false : generation === null}
-        title="Show the newest brain"
       >
         Newest
       </button>

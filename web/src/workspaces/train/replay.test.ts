@@ -123,6 +123,29 @@ describe("replay client", () => {
   });
 });
 
+describe("two replay clients on one socket", () => {
+  it("never take each other's answers (separate request-id ranges)", () => {
+    const sock = new FakeSocket();
+    const ws = new WsClient({ factory: () => sock });
+    ws.connect();
+    sock.onopen?.({});
+    const train = new ReplayClient(ws, undefined, { idBase: 1 });
+    const run = new ReplayClient(ws, undefined, { idBase: 1_000_000_000 });
+    const got: string[] = [];
+    train.onResult(() => got.push("train"));
+    run.onResult(() => got.push("run"));
+    const a = train.request({ runId: "r1", generation: 1, course: lib, who: { type: "champion" } }).requestId;
+    const b = run.request({ runId: "r1", generation: 2, course: lib, who: { type: "champion" } }).requestId;
+    expect(a).not.toBe(b);
+    sock.push({ type: "replay", request_id: b, header: header(77, 2) });
+    sock.bin(bin(77));
+    expect(got).toEqual(["run"]);
+    sock.push({ type: "replay", request_id: a, header: header(78, 1) });
+    sock.bin(bin(78));
+    expect(got).toEqual(["run", "train"]);
+  });
+});
+
 describe("replay cache", () => {
   const entry = (key: string, bytes: number): Replay => ({
     key,

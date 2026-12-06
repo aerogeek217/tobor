@@ -795,3 +795,348 @@ fn gait_report_measures_an_episode_and_draws_a_filmstrip() {
     assert!(html.contains("<circle"));
     assert!(!html.contains("http"));
 }
+
+// ---------------------------------------------------------------------------
+// Practice courses (`TrainConfig::practice_courses`)
+// ---------------------------------------------------------------------------
+
+fn practise(ids: &[&str]) -> Option<Vec<String>> {
+    Some(ids.iter().map(|s| s.to_string()).collect())
+}
+
+fn ids_of(courses: &[&CourseSpec]) -> Vec<String> {
+    courses.iter().map(|c| c.id.clone()).collect()
+}
+
+fn score_ids(scores: &[CourseScore]) -> Vec<String> {
+    scores.iter().map(|c| c.course_id.clone().unwrap()).collect()
+}
+
+#[test]
+fn practice_courses_are_chosen_by_id_whatever_their_role() {
+    // Presets: flat-run and rolling-hills are `train`, ledges and westward
+    // `test`. Practise on the two test courses (a repeated id and an unknown
+    // one are ignored); the train courses become the held-out set.
+    let mut cfg = small_config();
+    cfg.practice_courses = practise(&["westward", "ledges", "ledges", "no-such-course"]);
+    let mut t = Trainer::new("pick", robot("rover"), cfg, presets_library()).unwrap();
+    assert_eq!(ids_of(&t.generation_library_courses()), vec!["ledges", "westward"]);
+    assert_eq!(ids_of(&t.practice_courses()), vec!["ledges", "westward"]);
+    assert_eq!(ids_of(&t.held_out_courses()), vec!["flat-run", "rolling-hills"]);
+    let st = t.step(&no_cancel()).unwrap();
+    assert_eq!(st.episodes, 9 * (2 + 2));
+    let e = t.evaluate();
+    assert_eq!(score_ids(&e.test_courses), vec!["flat-run", "rolling-hills"]);
+    assert_eq!(e.test.unwrap().n, 2);
+    assert_eq!(score_ids(&e.practice_courses), vec!["ledges", "westward"]);
+    assert!(e.practice_courses.iter().all(|c| c.difficulty.is_none()));
+    assert_eq!(e.practice_courses[0].name, preset_course("ledges").name);
+
+    // `use_library_courses` is not consulted with an explicit choice.
+    let mut cfg = small_config();
+    cfg.use_library_courses = false;
+    cfg.practice_courses = practise(&["flat-run"]);
+    let t = Trainer::new("pick2", robot("rover"), cfg, presets_library()).unwrap();
+    assert_eq!(ids_of(&t.generation_library_courses()), vec!["flat-run"]);
+    assert_eq!(ids_of(&t.held_out_courses()), vec!["ledges", "rolling-hills", "westward"]);
+
+    // An empty choice practises on nothing and holds out everything valid
+    // (an invalid course is neither).
+    let mut cfg = small_config();
+    cfg.practice_courses = Some(Vec::new());
+    let mut lib = presets_library();
+    let mut broken = preset_course("ledges");
+    broken.id = "broken".into();
+    broken.terrain.clear();
+    lib.push(broken);
+    let mut t = Trainer::new("pick3", robot("rover"), cfg, lib).unwrap();
+    assert!(t.generation_library_courses().is_empty());
+    assert_eq!(t.held_out_courses().len(), 4);
+    assert_eq!(t.step(&no_cancel()).unwrap().episodes, 9 * 2);
+    let e = t.evaluate();
+    assert_eq!(e.test.unwrap().n, 4);
+    assert!(e.practice_courses.is_empty());
+}
+
+#[test]
+fn practice_courses_rotate_like_the_legacy_train_set() {
+    let r = robot("rover");
+    let s = r.scale();
+    // Six practised courses of role `test` and two others.
+    let mut lib: Vec<CourseSpec> = (0..6)
+        .rev()
+        .map(|i| gen_course(&format!("p-{i}"), i, CourseRole::Test, s))
+        .collect();
+    lib.push(gen_course("other-a", 100, CourseRole::Train, s));
+    lib.push(gen_course("other-b", 101, CourseRole::Test, s));
+    let mut cfg = small_config();
+    cfg.practice_courses = practise(&["p-0", "p-1", "p-2", "p-3", "p-4", "p-5"]);
+    let mut t = Trainer::new("rot", r, cfg, lib).unwrap();
+    let c = no_cancel();
+    for exp in [
+        ["p-0", "p-1", "p-2", "p-3"],
+        ["p-4", "p-5", "p-0", "p-1"],
+        ["p-2", "p-3", "p-4", "p-5"],
+    ] {
+        assert_eq!(ids_of(&t.generation_library_courses()), exp);
+        assert_eq!(t.step(&c).unwrap().episodes, 9 * (2 + LIBRARY_COURSES_PER_GEN as u32));
+    }
+    // The evaluation scores all six (library order), not one rotation.
+    let e = t.evaluate();
+    assert_eq!(score_ids(&e.practice_courses), vec!["p-5", "p-4", "p-3", "p-2", "p-1", "p-0"]);
+    assert_eq!(score_ids(&e.test_courses), vec!["other-a", "other-b"]);
+}
+
+#[test]
+fn legacy_selection_is_unchanged_and_equals_the_explicit_choice() {
+    // `None`: role `train` practised, role `test` held out.
+    let lib = presets_library();
+    let mut legacy = Trainer::new("same", robot("rover"), small_config(), lib.clone()).unwrap();
+    assert!(legacy.config().practice_courses.is_none());
+    assert_eq!(ids_of(&legacy.practice_courses()), vec!["flat-run", "rolling-hills"]);
+    assert_eq!(ids_of(&legacy.held_out_courses()), vec!["ledges", "westward"]);
+    // Choosing exactly those courses gives the very same run.
+    let mut cfg = small_config();
+    cfg.practice_courses = practise(&["rolling-hills", "flat-run"]);
+    let mut explicit = Trainer::new("same", robot("rover"), cfg, lib).unwrap();
+    assert_eq!(run(&mut legacy, 3), run(&mut explicit, 3));
+    let (a, b) = (legacy.evaluate(), explicit.evaluate());
+    assert_eq!(score_ids(&a.practice_courses), vec!["flat-run", "rolling-hills"]);
+    assert_eq!(a, b);
+    assert_eq!(legacy.champion(), explicit.champion());
+
+    // A config or checkpoint written before the field existed reads as None.
+    let mut v = serde_json::to_value(small_config()).unwrap();
+    v.as_object_mut().unwrap().remove("practice_courses");
+    let old: TrainConfig = serde_json::from_value(v).unwrap();
+    assert_eq!(old, small_config());
+}
+
+fn practice_only_config() -> TrainConfig {
+    let mut c = small_config();
+    c.courses_per_gen = 0;
+    c.practice_courses = practise(&["flat-run", "ledges"]);
+    c.terrain.start_difficulty = 0.2;
+    c
+}
+
+#[test]
+fn practice_only_runs_are_deterministic_and_resume_identically() {
+    let cfg = practice_only_config();
+    let (a, ba) = run_in_pool(1, cfg.clone(), 3);
+    let (b, bb) = run_in_pool(4, cfg.clone(), 3);
+    let (c, bc) = run_in_pool(8, cfg.clone(), 3);
+    assert_eq!(a, b);
+    assert_eq!(a, c);
+    assert_eq!(ba, bb);
+    assert_eq!(ba, bc);
+    for s in &a {
+        // Two library courses, no generated ones; the level never moves.
+        assert_eq!(s.episodes, 9 * 2);
+        assert_eq!(s.difficulty, 0.2);
+        assert!(s.fitness_best.is_finite() && s.fitness_mean.is_finite() && s.fitness_median.is_finite());
+        assert!((0.0..=1.0).contains(&s.champion_completion));
+        assert!((0.0..=1.0).contains(&s.population_completion));
+        assert!(s.sim_steps > 0.0 && s.sim_secs > 0.0);
+    }
+    // Fitness is the mean over the library courses: with σ → 0 every
+    // candidate is the champion.
+    let mut z = cfg.clone();
+    z.sigma = 1e-30;
+    let mut tz = Trainer::new("z", robot("rover"), z, presets_library()).unwrap();
+    for s in run(&mut tz, 2) {
+        assert_eq!(s.fitness_best, s.champion_fitness);
+        assert_eq!(s.fitness_mean, s.champion_fitness);
+    }
+
+    // Checkpoint → JSON → restore continues bit-identically.
+    let lib = presets_library();
+    let mut full = Trainer::new("pcp", robot("rover"), cfg.clone(), lib.clone()).unwrap();
+    let all = run(&mut full, 4);
+    let mut half = Trainer::new("pcp", robot("rover"), cfg, lib.clone()).unwrap();
+    assert_eq!(run(&mut half, 2)[..], all[..2]);
+    let json = serde_json::to_string(&half.checkpoint()).unwrap();
+    let mut r = Trainer::restore(serde_json::from_str(&json).unwrap(), lib).unwrap();
+    assert_eq!(run(&mut r, 2)[..], all[2..]);
+    assert_eq!(r.champion(), full.champion());
+    assert_eq!(r.difficulty(), 0.2);
+    let e = full.evaluate();
+    assert_eq!(r.evaluate(), e);
+    // No generated courses, so no trained range: the headline is the whole
+    // validation set, not just the courses at or below the (fixed) level.
+    assert_eq!(e.validation.n, VALIDATION_COURSES);
+    assert_eq!(e.validation_trained, e.validation);
+    assert_eq!(e.headline_completion(), e.validation.completion);
+}
+
+#[test]
+fn old_checkpoints_restore_as_legacy_runs() {
+    let cfg = small_config();
+    let lib = presets_library();
+    let mut a = Trainer::new("old", robot("rover"), cfg.clone(), lib.clone()).unwrap();
+    let all = run(&mut a, 3);
+    let mut b = Trainer::new("old", robot("rover"), cfg, lib.clone()).unwrap();
+    run(&mut b, 1);
+    let mut v = serde_json::to_value(b.checkpoint()).unwrap();
+    v["config"].as_object_mut().unwrap().remove("practice_courses");
+    let cp: Checkpoint = serde_json::from_value(v).unwrap();
+    let mut r = Trainer::restore(cp, lib).unwrap();
+    assert!(r.config().practice_courses.is_none());
+    assert_eq!(run(&mut r, 2)[..], all[1..]);
+}
+
+#[test]
+fn nothing_to_practise_on_is_a_readable_error() {
+    let msg = |e: TrainError| match e {
+        TrainError::InvalidConfig(issues) => {
+            assert_eq!(issues.len(), 1, "{issues:?}");
+            assert_eq!(issues[0].target, IssueTarget::Config);
+            issues[0].message.clone()
+        }
+        other => panic!("expected InvalidConfig, got {other:?}"),
+    };
+    let mut cfg = small_config();
+    cfg.courses_per_gen = 0;
+    // Unknown id.
+    cfg.practice_courses = practise(&["nope", "nope"]);
+    let m = msg(Trainer::new("n", robot("rover"), cfg.clone(), presets_library()).err().unwrap());
+    assert!(m.starts_with("Nothing to practise on") && m.contains("(nope)"), "{m}");
+    // Known id, invalid course.
+    let mut bad = preset_course("ledges");
+    bad.terrain.clear();
+    cfg.practice_courses = practise(&["ledges"]);
+    let m = msg(Trainer::new("n", robot("rover"), cfg.clone(), vec![bad]).err().unwrap());
+    assert!(m.contains("ledges"), "{m}");
+    // Empty choice: the config validation says so.
+    cfg.practice_courses = Some(Vec::new());
+    assert!(matches!(
+        Trainer::new("n", robot("rover"), cfg.clone(), presets_library()),
+        Err(TrainError::InvalidConfig(_))
+    ));
+    cfg.practice_courses = None;
+    assert!(matches!(
+        Trainer::new("n", robot("rover"), cfg.clone(), presets_library()),
+        Err(TrainError::InvalidConfig(_))
+    ));
+    // With generated courses, missing practice courses are just skipped.
+    let mut ok = small_config();
+    ok.practice_courses = practise(&["nope"]);
+    let mut t = Trainer::new("n", robot("rover"), ok, presets_library()).unwrap();
+    assert!(t.generation_library_courses().is_empty());
+    assert_eq!(t.step(&no_cancel()).unwrap().episodes, 9 * 2);
+
+    // Restoring a practice-only run whose courses left the library.
+    let mut t = Trainer::new("n", robot("rover"), practice_only_config(), presets_library()).unwrap();
+    run(&mut t, 1);
+    let lib: Vec<CourseSpec> = presets_library()
+        .into_iter()
+        .filter(|c| c.id != "flat-run" && c.id != "ledges")
+        .collect();
+    let m = msg(Trainer::restore(t.checkpoint(), lib).err().unwrap());
+    assert!(m.starts_with("Cannot continue this run") && m.contains("flat-run, ledges"), "{m}");
+    // One of them back is enough.
+    assert!(Trainer::restore(t.checkpoint(), vec![preset_course("ledges")]).is_ok());
+}
+
+#[test]
+fn a_practised_course_deleted_or_broken_mid_run_is_kept() {
+    let mut t = Trainer::new("keep", robot("rover"), practice_only_config(), presets_library()).unwrap();
+    let c = no_cancel();
+    run(&mut t, 1);
+    let ledges = preset_course("ledges");
+    // Delete ledges, break flat-run: both keep their last valid version.
+    let mut broken = preset_course("flat-run");
+    broken.terrain.clear();
+    t.set_library(vec![broken, preset_course("westward")]);
+    assert_eq!(ids_of(&t.generation_library_courses()), vec!["flat-run", "ledges"]);
+    assert_eq!(t.practice_courses()[1], &ledges);
+    assert_eq!(t.practice_courses()[0], &preset_course("flat-run"));
+    assert_eq!(t.step(&c).unwrap().episodes, 9 * 2);
+    let e = t.evaluate();
+    // Library order first (flat-run is still listed), deleted ones after.
+    assert_eq!(score_ids(&e.practice_courses), vec!["flat-run", "ledges"]);
+    assert_eq!(score_ids(&e.test_courses), vec!["westward"]);
+    // Even an empty library leaves something to train on.
+    t.set_library(Vec::new());
+    assert_eq!(t.step(&c).unwrap().episodes, 9 * 2);
+    // A valid edit replaces the retained version from the next generation.
+    let mut moved = ledges.clone();
+    moved.goal.x -= 2.0;
+    t.set_library(vec![moved.clone()]);
+    assert_eq!(t.practice_courses(), vec![&moved, &preset_course("flat-run")]);
+    let e2 = t.evaluate();
+    assert_eq!(score_ids(&e2.practice_courses), vec!["ledges", "flat-run"]);
+    // A course added to the library later joins the practice set if chosen.
+    let mut cfg = small_config();
+    cfg.practice_courses = practise(&["flat-run", "late"]);
+    let mut t = Trainer::new("late", robot("rover"), cfg, presets_library()).unwrap();
+    assert_eq!(ids_of(&t.generation_library_courses()), vec!["flat-run"]);
+    let mut late = preset_course("rolling-hills");
+    late.id = "late".into();
+    let mut lib = presets_library();
+    lib.push(late);
+    t.set_library(lib);
+    assert_eq!(ids_of(&t.generation_library_courses()), vec!["flat-run", "late"]);
+    assert_eq!(t.step(&c).unwrap().episodes, 9 * 4);
+}
+
+#[test]
+fn practice_course_scores_are_the_champions_deterministic_episodes() {
+    let mut cfg = practice_only_config();
+    cfg.practice_courses = practise(&["ledges", "flat-run", "westward"]);
+    let mut t = Trainer::new("score", robot("rover"), cfg.clone(), presets_library()).unwrap();
+    run(&mut t, 2);
+    let e = t.evaluate();
+    assert_eq!(score_ids(&e.practice_courses), vec!["flat-run", "ledges", "westward"]);
+    assert_eq!(t.evaluate().practice_courses, e.practice_courses);
+    // Each equals a champion replay of that course (seed 0, no
+    // randomization), mirrored westward included.
+    let brain = t.champion();
+    for score in &e.practice_courses {
+        let course = preset_course(score.course_id.as_deref().unwrap());
+        let d = replay(&ReplayRequest {
+            replay_id: 1,
+            run_id: "score",
+            generation: t.generation(),
+            robot: t.robot(),
+            brain: &brain,
+            config: &cfg,
+            sigma: t.sigma(),
+            course: &course,
+            who: ReplayWho::Champion,
+        })
+        .unwrap();
+        assert_eq!(d.header.robots[0].result, score.result, "{}", course.id);
+    }
+}
+
+#[test]
+fn practising_only_flat_run_reaches_the_goal() {
+    // Rover, no generated terrain, one saved course.
+    let mut cfg = TrainConfig {
+        population: 32,
+        courses_per_gen: 0,
+        practice_courses: practise(&["flat-run"]),
+        ..TrainConfig::default()
+    };
+    cfg.brain.hidden = vec![16];
+    let mut t = Trainer::new("flat", robot("rover"), cfg, presets_library()).unwrap();
+    let start = t.evaluate().practice_courses[0].result;
+    assert!(!start.reached, "an untrained brain should not finish: {start:?}");
+    let c = no_cancel();
+    let mut reached_at = None;
+    for _ in 0..60 {
+        let s = t.step(&c).unwrap();
+        assert_eq!(s.episodes, 33);
+        assert_eq!(s.difficulty, 0.0);
+        if s.champion_completion == 1.0 {
+            reached_at = Some(s.generation);
+            break;
+        }
+    }
+    let g = reached_at.expect("the champion never finished flat-run in 60 generations");
+    let e = t.evaluate();
+    assert_eq!(score_ids(&e.practice_courses), vec!["flat-run"]);
+    assert!(e.practice_courses[0].result.progress > start.progress, "gen {g}: {e:?}");
+    assert_eq!(t.difficulty(), 0.0);
+}

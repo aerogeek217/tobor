@@ -6,7 +6,7 @@ import type { CourseSpec, RobotSpec } from "../api/types";
 import { BackendError, detectBackend, type Backend, type BackendKind } from "../api/backend";
 import { WsClient, type HelloMsg, type WsStatus } from "../api/wsClient";
 
-export type Workspace = "build" | "course" | "train";
+export type Workspace = "build" | "course" | "train" | "run";
 
 export interface Toast {
   id: number;
@@ -36,6 +36,24 @@ export interface AppState {
   set(p: Partial<AppState>): void;
 }
 
+const LIBRARY_KEY = "tobor.libraryOpen";
+function readLibraryOpen(): boolean {
+  try {
+    return globalThis.localStorage?.getItem(LIBRARY_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+/** Show or hide the library panel, remembering the choice. */
+export function setLibraryOpen(open: boolean): void {
+  try {
+    globalThis.localStorage?.setItem(LIBRARY_KEY, open ? "1" : "0");
+  } catch {
+    /* private mode */
+  }
+  useApp.getState().set({ libraryOpen: open });
+}
+
 /** The one WebSocket connection, shared by every workspace. */
 export const ws = new WsClient();
 
@@ -63,9 +81,8 @@ export const useApp = create<AppState>()((set, get) => ({
   hello: null,
   versionMismatch: null,
   toasts: [],
-  // Start with the library folded away on narrow windows (e.g. the app's own
-  // ~800 px browser pane), so the workspace and its side panel fit.
-  libraryOpen: typeof window === "undefined" || window.innerWidth >= 1200,
+  // Expanded by default at every width; collapsing is the user's choice and is remembered.
+  libraryOpen: readLibraryOpen(),
 
   async init() {
     if (initDone) return;

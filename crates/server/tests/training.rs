@@ -683,3 +683,192 @@ async fn library_edits_reach_the_trainer() {
     .await;
     stop_run(&mut c, &run.id).await;
 }
+
+// ---------------------------------------------------------------------------
+// Practice courses and the summary's status fields
+// ---------------------------------------------------------------------------
+
+async fn put_json<T: serde::Serialize>(s: &TestServer, path: &str, v: &T) {
+    let res = reqwest::Client::new().put(s.url(path)).json(v).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "PUT {path}");
+}
+
+async fn delete(s: &TestServer, path: &str) {
+    let res = reqwest::Client::new().delete(s.url(path)).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT, "DELETE {path}");
+}
+
+fn practice_only(ids: &[&str]) -> TrainConfig {
+    let mut c = tiny();
+    c.courses_per_gen = 0;
+    c.practice_courses = Some(ids.iter().map(|s| s.to_string()).collect());
+    c
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn summaries_report_champion_completion_and_robot_currency() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let web = tmp.path().join("web");
+    let s = TestServer::start_with(data.clone(), web.clone()).await;
+    let mut c = Client::connect(&s).await;
+    let run = start_run(&mut c).await;
+    let id = run.id.clone();
+    assert_eq!(run.champion_completion, None);
+    assert!(run.robot_current);
+    wait_gen(&mut c, 3).await;
+
+    // Live: list, detail and Hello all compute robot_current and carry the
+    // latest champion completion.
+    let l = list(&s).await;
+    assert!(l[0].robot_current);
+    assert!(l[0].champion_completion.is_some());
+    assert!(detail(&s, &id).await.summary.robot_current);
+    let (_, active) = Client::connect_hello(&s).await;
+    let active = active.unwrap();
+    assert!(active.robot_current);
+    assert!(active.champion_completion.is_some());
+
+    let stopped = stop_run(&mut c, &id).await;
+    let d = detail(&s, &id).await;
+    let last = d.gens.last().unwrap().champion_completion;
+    assert_eq!(stopped.champion_completion, Some(last));
+    assert_eq!(d.summary.champion_completion, Some(last));
+    assert!(stopped.robot_current);
+
+    // Editing the robot's body flips it (a RunUpdate is broadcast) ...
+    let original = common::preset_robot("rover");
+    let mut edited = original.clone();
+    edited.parts[0].density *= 1.5;
+    put_json(&s, "/api/robots/rover", &edited).await;
+    let u = wait_update(&mut c, |r| r.id == id).await;
+    assert!(!u.robot_current);
+    assert!(!list(&s).await[0].robot_current);
+    assert!(!detail(&s, &id).await.summary.robot_current);
+    // ... restoring the body under another name flips it back ...
+    let mut renamed = original.clone();
+    renamed.name = "Renamed rover".into();
+    put_json(&s, "/api/robots/rover", &renamed).await;
+    let u = wait_update(&mut c, |r| r.id == id).await;
+    assert!(u.robot_current);
+    assert!(list(&s).await[0].robot_current);
+    // ... a save that changes nothing about the body broadcasts nothing ...
+    put_json(&s, "/api/robots/rover", &original).await;
+    let quiet = c.try_recv(Duration::from_millis(400)).await;
+    assert!(quiet.is_none(), "unexpected {quiet:?}");
+    // ... and deleting the robot flips it.
+    delete(&s, "/api/robots/rover").await;
+    let u = wait_update(&mut c, |r| r.id == id).await;
+    assert!(!u.robot_current);
+    assert!(!list(&s).await[0].robot_current);
+    put_json(&s, "/api/robots/rover", &original).await;
+    assert!(wait_update(&mut c, |r| r.id == id).await.robot_current);
+    s.shutdown().await;
+
+    // A run stored before the field existed gets it from its history.
+    let meta_path = data.join("runs").join(&id).join("run.json");
+    let mut meta: serde_json::Value = serde_json::from_slice(&std::fs::read(&meta_path).unwrap()).unwrap();
+    let summary = meta["summary"].as_object_mut().unwrap();
+    summary.remove("champion_completion");
+    summary.remove("robot_current");
+    std::fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
+    let s = TestServer::start_with(data, web).await;
+    let r = list(&s).await.remove(0);
+    assert_eq!(r.champion_completion, Some(last));
+    assert!(r.robot_current);
+    // And a resumed run starts from it.
+    let mut c = Client::connect(&s).await;
+    c.send(&ClientMsg::TrainResume { run_id: id.clone() }).await;
+    let resumed = wait_update(&mut c, |r| r.status == RunStatus::Running).await;
+    assert_eq!(resumed.champion_completion, Some(last));
+    stop_run(&mut c, &id).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn practice_only_run_over_the_websocket() {
+    let s = TestServer::start().await;
+    let mut c = Client::connect(&s).await;
+    c.send(&ClientMsg::TrainStart {
+        robot_id: "rover".into(),
+        config: practice_only(&["flat-run"]),
+    })
+    .await;
+    let run = wait_update(&mut c, |r| r.status == RunStatus::Running).await;
+    let e = c
+        .until(T, |m| match m {
+            ServerMsg::Eval { stats } => Some(stats.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(e.generation, 0);
+    let ids: Vec<_> = e.practice_courses.iter().map(|c| c.course_id.clone().unwrap()).collect();
+    assert_eq!(ids, vec!["flat-run"]);
+    // Every other saved course is held out, whatever its role.
+    let held: Vec<_> = e.test_courses.iter().map(|c| c.course_id.clone().unwrap()).collect();
+    assert_eq!(held, vec!["ledges", "rolling-hills", "westward"]);
+    let g = wait_gen(&mut c, 3).await;
+    assert_eq!(g.episodes, 17); // 16 candidates + the champion, one course
+    assert_eq!(g.difficulty, 0.0);
+    let u = wait_update(&mut c, |r| r.id == run.id && r.generation >= 3).await;
+    assert!(u.champion_completion.is_some());
+    stop_run(&mut c, &run.id).await;
+    let d = detail(&s, &run.id).await;
+    assert_eq!(d.config.courses_per_gen, 0);
+    assert!(d.evals.iter().all(|e| e.practice_courses.len() == 1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_to_practise_on_fails_cleanly() {
+    let s = TestServer::start().await;
+    let mut c = Client::connect(&s).await;
+
+    // Starting: the chosen course does not exist.
+    c.send(&ClientMsg::TrainStart {
+        robot_id: "rover".into(),
+        config: practice_only(&["nope"]),
+    })
+    .await;
+    let (msg, rid, issues) = wait_error(&mut c).await;
+    assert!(msg.starts_with("Nothing to practise on"), "{msg}");
+    assert_eq!(rid, None);
+    assert!(issues.iter().all(|i| i.target == IssueTarget::Config), "{issues:?}");
+    assert!(list(&s).await.is_empty());
+
+    // A run practising only on a saved course that is deleted mid-run keeps
+    // training on it ...
+    let mut solo: CourseSpec = preset_course("flat-run");
+    solo.id = "solo".into();
+    solo.name = "Solo".into();
+    put_json(&s, "/api/courses/solo", &solo).await;
+    c.send(&ClientMsg::TrainStart {
+        robot_id: "rover".into(),
+        config: practice_only(&["solo"]),
+    })
+    .await;
+    let run = wait_update(&mut c, |r| r.status == RunStatus::Running).await;
+    wait_gen(&mut c, 2).await;
+    delete(&s, "/api/courses/solo").await;
+    let g = wait_gen(&mut c, 0).await;
+    let e = c
+        .until(T, |m| match m {
+            ServerMsg::Eval { stats } if stats.generation > g.generation => Some(stats.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(e.practice_courses.len(), 1);
+    assert_eq!(e.practice_courses[0].course_id.as_deref(), Some("solo"));
+    assert_eq!(wait_gen(&mut c, e.generation + 1).await.episodes, 17);
+    stop_run(&mut c, &run.id).await;
+
+    // ... but cannot be resumed without it: a readable error, no panic.
+    c.send(&ClientMsg::TrainResume { run_id: run.id.clone() }).await;
+    let (msg, _, _) = wait_error(&mut c).await;
+    assert!(msg.starts_with("Cannot continue this run") && msg.contains("solo"), "{msg}");
+    assert!(s.state.runs.active_summary().is_none());
+    assert_eq!(list(&s).await[0].status, RunStatus::Stopped);
+    // Putting the course back makes it resumable.
+    put_json(&s, "/api/courses/solo", &solo).await;
+    c.send(&ClientMsg::TrainResume { run_id: run.id.clone() }).await;
+    wait_update(&mut c, |r| r.id == run.id && r.status == RunStatus::Running).await;
+    stop_run(&mut c, &run.id).await;
+}

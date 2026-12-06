@@ -8,21 +8,25 @@
 //!
 //! Start, resume, stop and delete are serialised by an async lifecycle lock,
 //! so two of them can never race on the active slot or a run directory.
+//!
+//! Every summary the server reports (REST list and detail, `Hello`,
+//! `RunUpdate`) goes through [`RunManager::report`], which computes
+//! `RunSummary::robot_current` against the robot library at that moment.
 
 pub mod storage;
 mod worker;
 
 use crate::state::Broadcast;
-use crate::store::check_id;
+use crate::store::{Library, check_id};
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex, MutexGuard};
-use storage::{RunDir, RunMeta, latest_completions};
+use storage::{RunDir, RunMeta, latest_champion_completion, latest_completions};
 use tobor_model::{
     BrainSnapshot, CourseSpec, Issue, RobotSpec, RunDetail, RunStatus, RunSummary, Severity,
-    TrainConfig,
+    ServerMsg, TrainConfig,
 };
 use tobor_train::{Checkpoint, TrainError, Trainer};
 use tokio::sync::{broadcast, oneshot};
@@ -49,9 +53,11 @@ impl From<io::Error> for OpError {
     }
 }
 
-/// Converts a trainer error, keeping only error-severity issues.
+/// Converts a trainer error, keeping only error-severity issues. An invalid
+/// configuration with a single error (e.g. nothing left to practise on)
+/// uses that error's text as the message.
 pub fn train_error(e: TrainError) -> OpError {
-    let issues = match &e {
+    let issues: Vec<Issue> = match &e {
         TrainError::InvalidRobot(i) | TrainError::InvalidConfig(i) | TrainError::InvalidCourse(i) => {
             i.iter()
                 .filter(|i| i.severity == Severity::Error)
@@ -62,6 +68,7 @@ pub fn train_error(e: TrainError) -> OpError {
     };
     let message = match &e {
         TrainError::InvalidRobot(_) => "The robot cannot be trained.".to_string(),
+        TrainError::InvalidConfig(_) if issues.len() == 1 => issues[0].message.clone(),
         TrainError::InvalidConfig(_) => "The training settings are not valid.".to_string(),
         TrainError::InvalidCourse(_) => "The course cannot be simulated.".to_string(),
         other => {
@@ -121,6 +128,8 @@ pub struct ActiveRun {
 
 pub struct RunManager {
     pub runs_dir: PathBuf,
+    /// The robot library, for `RunSummary::robot_current`.
+    library: Arc<Library>,
     active: Mutex<Option<ActiveRun>>,
     lifecycle: tokio::sync::Mutex<()>,
     broadcast: broadcast::Sender<Broadcast>,
@@ -145,7 +154,11 @@ impl RunManager {
     /// Opens the runs directory. Runs that were not stopped cleanly (the
     /// process died while training) are rolled back to their last checkpoint
     /// and marked `Stopped`, so they can be resumed.
-    pub fn open(runs_dir: PathBuf, broadcast: broadcast::Sender<Broadcast>) -> io::Result<RunManager> {
+    pub fn open(
+        runs_dir: PathBuf,
+        broadcast: broadcast::Sender<Broadcast>,
+        library: Arc<Library>,
+    ) -> io::Result<RunManager> {
         std::fs::create_dir_all(&runs_dir)?;
         for entry in std::fs::read_dir(&runs_dir)? {
             let entry = entry?;
@@ -162,6 +175,7 @@ impl RunManager {
         }
         Ok(RunManager {
             runs_dir,
+            library,
             active: Mutex::new(None),
             lifecycle: tokio::sync::Mutex::new(()),
             broadcast,
@@ -176,9 +190,72 @@ impl RunManager {
         lock(&self.active).as_ref().map(|a| a.shared.clone())
     }
 
-    /// The run currently training or paused, if any.
+    /// The run currently training or paused, if any. `robot_current` is
+    /// not computed: use [`Self::active_report`] for anything sent to a
+    /// client.
     pub fn active_summary(&self) -> Option<RunSummary> {
         self.active_shared().map(|s| s.summary())
+    }
+
+    /// The active run's summary as reported to clients (blocking: reads
+    /// the robot library).
+    pub fn active_report(&self) -> Option<RunSummary> {
+        self.active_shared()
+            .map(|s| self.report(s.summary(), &s.robot))
+    }
+
+    /// `summary` as reported to clients: `robot_current` computed against
+    /// the robot library now (blocking: reads one robot file).
+    pub fn report(&self, mut summary: RunSummary, snapshot: &RobotSpec) -> RunSummary {
+        summary.robot_current = self.robot_current(snapshot);
+        summary
+    }
+
+    /// True while the library holds a robot with the snapshot's id whose
+    /// body (everything but its name) equals the snapshot.
+    pub fn robot_current(&self, snapshot: &RobotSpec) -> bool {
+        if !check_id(&snapshot.id) {
+            return false;
+        }
+        match self.library.robots.get(&snapshot.id) {
+            Ok(Some(r)) => same_body(&r, snapshot),
+            Ok(None) => false,
+            Err(e) => {
+                eprintln!("tobor-server: cannot read robot {}: {e}", snapshot.id);
+                false
+            }
+        }
+    }
+
+    /// Reported summaries of every stored run of robot `robot_id`
+    /// (blocking).
+    pub fn robot_runs(&self, robot_id: &str) -> io::Result<Vec<RunSummary>> {
+        Ok(self
+            .list()?
+            .into_iter()
+            .filter(|s| s.robot_id == robot_id)
+            .collect())
+    }
+
+    /// After robot `robot_id` was saved or deleted: broadcasts a `RunUpdate`
+    /// for each of its runs whose `robot_current` differs from `before`
+    /// (from [`Self::robot_runs`] taken before the change). Blocking.
+    pub fn robot_changed(&self, robot_id: &str, before: &[RunSummary]) {
+        let after = match self.robot_runs(robot_id) {
+            Ok(a) => a,
+            Err(e) => {
+                eprintln!("tobor-server: cannot list runs: {e}");
+                return;
+            }
+        };
+        for run in after {
+            let was = before.iter().find(|b| b.id == run.id).map(|b| b.robot_current);
+            if was != Some(run.robot_current) {
+                let _ = self
+                    .broadcast
+                    .send(Broadcast::Msg(Arc::new(ServerMsg::RunUpdate { run })));
+            }
+        }
     }
 
     /// Live champion + snapshot of the active run, if `id` is active.
@@ -284,6 +361,9 @@ impl RunManager {
                 last_checkpoint: None,
                 validation_completion: None,
                 test_completion: None,
+                champion_completion: None,
+                // Recomputed whenever the summary is reported.
+                robot_current: true,
             };
             let meta = RunMeta {
                 summary,
@@ -322,9 +402,10 @@ impl RunManager {
             let generation = cp.generation();
             let trainer = Trainer::restore(cp, library).map_err(train_error)?;
             dir.truncate_history(generation)?;
-            let (_, evals) = dir.history_split()?;
+            let (gens, evals) = dir.history_split()?;
             let (v, t) = latest_completions(&evals);
             let s = &mut meta.summary;
+            s.champion_completion = latest_champion_completion(&gens);
             s.status = RunStatus::Running;
             s.generation = generation;
             s.elapsed_secs = trainer.elapsed_secs();
@@ -414,7 +495,19 @@ impl RunManager {
 
     /// Every stored run, newest first; the active run with its live summary.
     pub fn list(&self) -> io::Result<Vec<RunSummary>> {
-        let live = self.active_summary();
+        let live = self.active_shared();
+        let robots: std::collections::HashMap<String, RobotSpec> = self
+            .library
+            .robots
+            .list()?
+            .into_iter()
+            .map(|r| (r.id.clone(), r))
+            .collect();
+        let current = |snapshot: &RobotSpec| {
+            robots
+                .get(&snapshot.id)
+                .is_some_and(|r| same_body(r, snapshot))
+        };
         let mut out = Vec::new();
         for entry in std::fs::read_dir(&self.runs_dir)? {
             let entry = entry?;
@@ -425,9 +518,17 @@ impl RunManager {
                 continue;
             }
             match &live {
-                Some(s) if s.id == id => out.push(s.clone()),
+                Some(s) if s.id == id => {
+                    let mut summary = s.summary();
+                    summary.robot_current = current(&s.robot);
+                    out.push(summary);
+                }
                 _ => match self.dir(&id).read_meta() {
-                    Ok(m) => out.push(m.summary),
+                    Ok(m) => {
+                        let mut summary = m.summary;
+                        summary.robot_current = current(&m.robot);
+                        out.push(summary);
+                    }
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                     Err(e) => eprintln!("tobor-server: ignoring run {id}: {e}"),
                 },
@@ -455,8 +556,16 @@ impl RunManager {
         let meta = dir.read_meta()?;
         let (gens, evals) = dir.history_split()?;
         let checkpoints = dir.checkpoints()?;
+        let summary = match live {
+            Some(s) => s,
+            None => {
+                let mut s = meta.summary;
+                s.champion_completion = latest_champion_completion(&gens);
+                s
+            }
+        };
         Ok(Some(RunDetail {
-            summary: live.unwrap_or(meta.summary),
+            summary: self.report(summary, &meta.robot),
             config: meta.config,
             robot: meta.robot,
             layout: meta.layout,
@@ -506,14 +615,24 @@ fn recover(dir: &RunDir) -> io::Result<()> {
         Err(e) => return Err(e),
     };
     if meta.summary.status == RunStatus::Stopped {
+        // Runs stored before `champion_completion` existed: fill it in once
+        // from the history.
+        if meta.summary.champion_completion.is_none() && meta.summary.generation > 0 {
+            let (gens, _) = dir.history_split()?;
+            if let Some(c) = latest_champion_completion(&gens) {
+                meta.summary.champion_completion = Some(c);
+                dir.write_meta(&meta)?;
+            }
+        }
         return Ok(());
     }
     let cp = dir.latest_checkpoint()?;
     let generation = cp.as_ref().map(|c| c.generation()).unwrap_or(0);
     dir.truncate_history(generation)?;
-    let (_, evals) = dir.history_split()?;
+    let (gens, evals) = dir.history_split()?;
     let (v, t) = latest_completions(&evals);
     let s = &mut meta.summary;
+    s.champion_completion = latest_champion_completion(&gens);
     s.status = RunStatus::Stopped;
     s.generation = generation;
     s.last_checkpoint = cp.as_ref().map(|c| c.generation());
@@ -524,4 +643,18 @@ fn recover(dir: &RunDir) -> io::Result<()> {
     s.validation_completion = v;
     s.test_completion = t;
     dir.write_meta(&meta)
+}
+
+/// Equal robots apart from their names (`RunSummary::robot_current`).
+pub fn same_body(a: &RobotSpec, b: &RobotSpec) -> bool {
+    // Destructured so a new RobotSpec field cannot be silently ignored.
+    let RobotSpec {
+        id,
+        name: _,
+        parts,
+        joints,
+        sensors,
+        core,
+    } = a;
+    *id == b.id && *parts == b.parts && *joints == b.joints && *sensors == b.sensors && *core == b.core
 }

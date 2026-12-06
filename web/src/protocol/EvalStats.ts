@@ -21,6 +21,10 @@ validation: SetScore,
  * `VALIDATION_TRAINED_MIN` easiest ones): generalisation to unseen
  * terrain of the kind the brain has been trained on. This is the
  * headline number (`RunSummary::validation_completion`).
+ *
+ * A run with no generated courses (`courses_per_gen == 0`) has no
+ * curriculum level, so for it this is the whole validation set (equal
+ * to `validation`).
  */
 validation_trained: SetScore, 
 /**
@@ -31,10 +35,19 @@ validation_trained: SetScore,
  */
 validation_bins: Array<SetScore>, 
 /**
- * Library courses with role `test`; `None` if there are none.
+ * The held-out library courses: those the run does not practise on (see
+ * `TrainConfig::practice_courses`; for older runs, the courses with role
+ * `test`). `None` if there are none.
  */
 test: SetScore | null, 
 /**
- * Per-course detail for the `test` set.
+ * Per-course detail for the `test` set, in library order.
  */
-test_courses: Array<CourseScore>, };
+test_courses: Array<CourseScore>, 
+/**
+ * The champion's result on each library course the run practises on, in
+ * library order. These are *seen* courses: how well it has learned them,
+ * not a generalisation measurement. Empty when the run practises on no
+ * library course, and in histories written before this field existed.
+ */
+practice_courses: Array<CourseScore>, };

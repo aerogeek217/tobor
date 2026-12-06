@@ -53,15 +53,15 @@ impl AppState {
     /// directory.
     pub fn new(config: Config) -> io::Result<AppState> {
         std::fs::create_dir_all(&config.data_dir)?;
-        let library = Library::open(&config.data_dir, &config.presets_dir)?;
+        let library = Arc::new(Library::open(&config.data_dir, &config.presets_dir)?);
         let (broadcast, _) = broadcast::channel(BROADCAST_CAPACITY);
-        let runs = RunManager::open(config.data_dir.join("runs"), broadcast.clone())?;
+        let runs = RunManager::open(config.data_dir.join("runs"), broadcast.clone(), library.clone())?;
         let threads = std::thread::available_parallelism()
             .map(|n| n.get() as u32)
             .unwrap_or(1);
         Ok(AppState {
             config: Arc::new(config),
-            library: Arc::new(library),
+            library,
             broadcast,
             runs: Arc::new(runs),
             threads,

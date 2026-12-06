@@ -1,27 +1,34 @@
-// The Train workspace: start and manage training runs and watch the robot
-// learn: live generalisation / fitness / curriculum charts, an arena that
-// replays the champion or a swarm at any checkpoint on any course, a
-// generation timeline, and a live brain view.
+// Step 3 · Train: the current robot's brains (training and saved), watch the robot
+// learn: live charts, an arena that replays the best brain (or variations of
+// it) at any saved generation on any course, a generation timeline, a live
+// brain view, and the results in plain words.
 //
 // Data flow: trainStore.ts (runs list + selected RunDetail, kept live by Gen /
 // Eval / RunUpdate and re-synced on reconnect), arenaStore.ts (what the arena
 // shows, replay requests and the playback clock), both over the shared `ws`.
 import { useEffect, useMemo } from "react";
-import { markErrorHandled, selectServerReady, useApp, ws } from "../../state/appStore";
+import { selectServerReady, useApp } from "../../state/appStore";
 import { Section } from "../../components/fields";
 import { Icon } from "../../components/icons";
 import { isTyping } from "../../components/WorldCanvas";
-import { connectTrainSync, trainStore, trainSync, useTrain } from "./trainStore";
-import { upsertSummary, nearestCheckpoint } from "./runModel";
-import { clock, pickGeneration, replayClient, resetArenaForRun, useArena } from "./arenaStore";
+import { trainStore, useTrain } from "./trainStore";
+import { getTrainSync } from "./sync";
+import { nearestCheckpoint } from "./runModel";
+import { clock, pickGeneration, replayClient, resetArenaForRun, updateArena, useArena } from "./arenaStore";
 import { ArenaCanvas, GenTimeline, PlaybackBar } from "./Arena";
 import { TrainCharts } from "./Charts";
 import { BrainView } from "./BrainView";
-import { NewRunForm } from "./NewRunForm";
-import { ArenaCourseSection, RunHeader, RunsSection, TestCoursesSection, UnseenSection } from "./TrainPanels";
+import { BrainsSection, RunHeader } from "./TrainPanels";
+import { ArenaCourseSection, HeldOutSection, NewTerrainSection, PracticeSection } from "./TrainResults";
+import { NewBrainDialog } from "./NewRunForm";
+import { InfoTip } from "../../components/Tip";
+import { useRobotEditor } from "../../state/robotStore";
+import { saveRobot } from "../../state/library";
+import { pickBrainFor } from "./robotStatus";
+import { currentCourseChoice, useCurrentCourse } from "./currentCourse";
 
 function useSync() {
-  return useMemo(() => trainSync(() => connectTrainSync(trainStore, ws, () => useApp.getState().backend, markErrorHandled, 250)), []);
+  return useMemo(() => getTrainSync(), []);
 }
 
 function StageMessage({ title, children }: { title: string; children?: React.ReactNode }) {
@@ -41,21 +48,17 @@ function BrainSection() {
   const brain = replay?.header.brain ?? null;
   const sizes = brain ? [brain.layout.inputs.length, ...brain.spec.hidden, brain.layout.outputs.length] : null;
   return (
-    <Section title="Brain" collapsible right={sizes ? <span className="fps">{sizes.join(" · ")}</span> : null}>
-      {who === "swarm" ? (
-        <p className="note" style={{ marginTop: 0 }}>
-          Swarm replays carry positions only. Switch the arena to <b>Champion</b> to watch its neurons.
-        </p>
-      ) : (
+    <Section
+      title={
         <>
-          <BrainView brain={brain} />
-          {brain && (
-            <p className="note">
-              Node colour is the neuron's value this frame (<span style={{ color: "var(--cool)" }}>−</span> to <span style={{ color: "var(--accent)" }}>+</span>); lines are the strongest weights. Hover a node to see all of its connections and the joint or sensor it belongs to.
-            </p>
-          )}
+          Brain activity
+          <InfoTip text="Each dot is a neuron, coloured by its value this frame (blue negative, orange positive); lines are the strongest connections. Hover a dot to see its connections and the joint or sensor it belongs to." />
         </>
-      )}
+      }
+      collapsible
+      right={sizes ? <span className="fps">{sizes.join(" · ")}</span> : null}
+    >
+      {who === "swarm" ? <p className="note" style={{ marginTop: 0 }}>Shown for the best brain only.</p> : <BrainView brain={brain} />}
     </Section>
   );
 }
@@ -65,6 +68,7 @@ export function TrainWorkspace() {
   const kind = useApp((s) => s.backendKind);
   const ready = useApp(selectServerReady);
   const wsStatus = useApp((s) => s.wsStatus);
+  const library = useApp((s) => s.robots);
   const runs = useTrain((s) => s.runs);
   const runsLoaded = useTrain((s) => s.runsLoaded);
   const selectedId = useTrain((s) => s.selectedId);
@@ -72,42 +76,53 @@ export function TrainWorkspace() {
   const runLoading = useTrain((s) => s.runLoading);
   const runError = useTrain((s) => s.runError);
   const panel = useTrain((s) => s.panel);
+  const robot = useRobotEditor((s) => s.history.present);
+  const robotSaved = library.some((r) => r.id === robot.id);
+  const current = useCurrentCourse();
   const run = runData?.detail ?? null;
   const runId = run?.summary.id ?? null;
   const status = run?.summary.status ?? null;
 
-  // Load the list once the backend is known; pick up a run already active.
   useEffect(() => {
-    if (kind !== "server") return;
-    const hello = ws.hello;
-    if (hello?.active_run) {
-      trainStore.getState().set({ runs: upsertSummary(trainStore.getState().runs, hello.active_run) });
-      if (!trainStore.getState().selectedId) sync.select(hello.active_run.id);
-    }
-    void sync.refreshRuns();
+    if (kind === "server") void sync.refreshRuns();
   }, [kind, sync]);
 
-  // Open the New run panel straight away when there is nothing to show.
+  // Train shows the current robot's brains: entering Train or changing the
+  // current robot selects its training brain, else its newest for the current
+  // body, else its newest. A brain of a robot that is no longer in the library
+  // (picked from "all robots") is left alone.
+  const selectedRobot = runs.find((r) => r.id === selectedId)?.robot_id ?? null;
   useEffect(() => {
-    if (runsLoaded && runs.length === 0 && kind === "server") trainStore.getState().set({ panel: "new" });
-  }, [runsLoaded, runs.length, kind]);
+    if (!runsLoaded) return;
+    if (selectedRobot === robot.id) return;
+    if (selectedRobot !== null && !library.some((r) => r.id === selectedRobot)) return;
+    const pick = robotSaved ? pickBrainFor(robot.id, runs) : null;
+    if ((pick?.id ?? null) !== selectedId) sync.select(pick?.id ?? null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [robot.id, robotSaved, runsLoaded, selectedId, runs.length]);
 
-  // A newly opened run: reset the arena and fetch its newest replay.
+  // A newly opened brain: show its newest replay on the current course.
   useEffect(() => {
     const r = trainStore.getState().run?.detail;
-    if (r) resetArenaForRun(r);
+    if (r) resetArenaForRun(r, currentCourseChoice());
     replayClient();
   }, [runId]);
 
-  // The run was rolled back (server restarted after a crash): the replay on
-  // screen is from a brain that no longer exists, so show the newest one.
+  // The arena watches the current course (unless generated terrain is chosen).
+  useEffect(() => {
+    if (!trainStore.getState().run) return;
+    if (useArena.getState().course?.kind === "generated") return;
+    updateArena({ course: currentCourseChoice() });
+  }, [current.key]);
+
+  // The brain was rolled back (server restarted after a crash): show the newest one.
   const runGen = run?.summary.generation ?? null;
   useEffect(() => {
     const shown = useArena.getState().replay?.header.generation;
     if (runGen !== null && shown !== undefined && shown > runGen) pickGeneration(null);
   }, [runGen]);
 
-  // Resumed: follow training again.
+  // Training again: go live.
   useEffect(() => {
     if (status === "running" && useArena.getState().generation === null) useArena.getState().set({ follow: true });
   }, [status]);
@@ -127,54 +142,53 @@ export function TrainWorkspace() {
     const c = nearestCheckpoint(run.checkpoints, g);
     if (c !== null) pickGeneration(c);
   };
+  const openNew = () => trainStore.getState().set({ panel: "new", startError: null });
 
   let stage: React.ReactNode;
   if (kind === "local") {
     stage = (
       <StageMessage title="Training needs the Tobor server.">
-        <p>Evolution runs in the native backend on every core; this page only watches. Start it from the repository root:</p>
         <p className="note box">
           <code>cargo run --release -p tobor-server</code>
-        </p>
-        <p>
-          then press <b>retry</b> in the top bar. You can still look around: open <b>New run</b> on the right to see the settings and what the brain will look like for each robot.
         </p>
       </StageMessage>
     );
   } else if (kind === "probing" || (!ready && !runsLoaded)) {
     stage = <StageMessage title="Connecting to the server…" />;
-  } else if (runsLoaded && runs.length === 0) {
+  } else if (!robotSaved) {
     stage = (
-      <StageMessage title="Teach a robot to cross terrain it has never seen.">
-        <p>
-          A training run evolves a neural-network brain for one of your robots. Every generation hundreds of slightly different brains try freshly generated courses; the best directions win. Every few generations the champion is tested on courses it has never trained on — that is the number that matters.
-        </p>
-        <p>Pick a robot and press start on the right. Then come back here to watch it learn.</p>
-        <button className="btn primary" onClick={() => trainStore.getState().set({ panel: "new" })}>
-          {Icon.plus} New run
+      <StageMessage title={`Save ${robot.name || "this robot"} to train it.`}>
+        <button className="btn primary" onClick={() => void saveRobot()}>
+          {Icon.save} Save
         </button>
       </StageMessage>
     );
-  } else if (!selectedId) {
-    stage = <StageMessage title="Pick a run on the right." />;
+  } else if (runsLoaded && !selectedId) {
+    stage = (
+      <StageMessage title={`${robot.name} has no brain yet.`}>
+        <button className="btn primary" disabled={!ready} onClick={openNew}>
+          {Icon.plus} Train a new brain
+        </button>
+      </StageMessage>
+    );
   } else if (runError && !run) {
     stage = (
-      <StageMessage title="Could not load this run.">
+      <StageMessage title="Could not load this brain.">
         <p className="note box">{runError}</p>
-        <button className="btn" onClick={() => void sync.loadRun(selectedId)}>
+        <button className="btn" onClick={() => selectedId && void sync.loadRun(selectedId)}>
           {Icon.reset} Try again
         </button>
       </StageMessage>
     );
   } else if (!run || runLoading) {
-    stage = <StageMessage title="Loading run…" />;
+    stage = <StageMessage title="Loading the brain…" />;
   } else {
     stage = (
       <>
         <RunHeader run={run} sync={sync} />
         {kind === "server" && wsStatus !== "open" && (
           <div className="conn-banner">
-            <span className="spinner" /> Connection to the server lost — reconnecting. The charts catch up when it is back.
+            <span className="spinner" /> Reconnecting to the server…
           </div>
         )}
         <div className="arena">
@@ -191,20 +205,18 @@ export function TrainWorkspace() {
     <div className="workspace train-ws">
       <div className="stage train-stage">{stage}</div>
       <aside className="inspector">
-        <RunsSection sync={sync} />
-        {panel === "new" ? (
-          <NewRunForm sync={sync} />
-        ) : (
-          run && (
-            <>
-              <UnseenSection evals={run.evals} gens={run.gens} maxDifficulty={run.config.terrain.max_difficulty} />
-              <ArenaCourseSection difficulty={run.summary.difficulty} features={run.config.terrain.features} />
-              <BrainSection />
-              <TestCoursesSection ev={run.evals.at(-1) ?? null} evalEvery={run.config.eval_every} checkpoints={run.checkpoints} />
-            </>
-          )
+        <BrainsSection sync={sync} />
+        {run && (
+          <>
+            <PracticeSection run={run} />
+            <NewTerrainSection run={run} />
+            <HeldOutSection run={run} />
+            <ArenaCourseSection run={run} />
+            <BrainSection />
+          </>
         )}
       </aside>
+      {panel === "new" && robotSaved && <NewBrainDialog sync={sync} />}
     </div>
   );
 }

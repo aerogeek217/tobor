@@ -19,6 +19,16 @@ export interface DocSlice<T> {
   undo(): void;
   redo(): void;
   markSaved(doc?: T): void;
+  /**
+   * Go back to the saved version as one undoable step (Ctrl+Z brings the
+   * edits back). Does nothing for a never-saved or unchanged document.
+   */
+  revert(): void;
+}
+
+/** True when there is a saved version to go back to and the document differs from it. */
+export function canRevert<T>(s: DocSlice<T>): boolean {
+  return s.savedJson !== null && isDirty(s);
 }
 
 export function docSlice<T, S extends DocSlice<T>>(
@@ -60,6 +70,11 @@ export function docSlice<T, S extends DocSlice<T>>(
     },
     redo() {
       setH(H.redo(get().history));
+    },
+    revert() {
+      const s = get();
+      if (!canRevert(s)) return;
+      setH(H.commit(H.cancelGesture(s.history), JSON.parse(s.savedJson!) as T));
     },
     markSaved(doc) {
       const d = doc ?? get().history.present;

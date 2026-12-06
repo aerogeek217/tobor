@@ -6,11 +6,13 @@
 //! 1. **Courses.** `courses_per_gen` fresh courses from
 //!    [`tobor_terrain::generate`] (seeds from the training stream, see
 //!    [`seeds`]; difficulties spread below the curriculum level, see
-//!    [`curriculum`]), plus up to [`LIBRARY_COURSES_PER_GEN`] library courses
-//!    with role `train` when `config.use_library_courses` (rotating through
-//!    the library, sorted by id, when it holds more). Each course's
-//!    `CourseBlueprint` is built once per generation; library blueprints are
-//!    cached across generations.
+//!    [`curriculum`]), plus up to [`LIBRARY_COURSES_PER_GEN`] practised
+//!    library courses (rotating through the practice set, sorted by id, when
+//!    it holds more; see *Practice and held-out courses* below). Each
+//!    course's `CourseBlueprint` is built once per generation; library
+//!    blueprints are cached across generations. `courses_per_gen` may be 0
+//!    when the run practises on saved courses: the generation then runs only
+//!    those.
 //! 2. **Common random numbers.** Every individual — and the champion — runs
 //!    every course of the generation with the *same* episode seed for that
 //!    course slot, so randomization (motor strength, friction, sensor noise)
@@ -25,7 +27,38 @@
 //!    so it never reaches the optimiser unguarded.
 //! 5. `tell` the optimiser, update the curriculum from the champion's
 //!    completion of the harder half of the generated courses, and report
-//!    [`GenStats`].
+//!    [`GenStats`]. With `courses_per_gen == 0` the curriculum is not
+//!    updated: the level stays at `terrain.start_difficulty` (and
+//!    `GenStats::difficulty` reports it).
+//!
+//! # Practice and held-out courses
+//!
+//! `config.practice_courses` decides which saved (library) courses a run
+//! practises on; every evaluation scores the rest as held out
+//! (`EvalStats::test`) and the practised ones as seen
+//! (`EvalStats::practice_courses`, all of them, not one generation's
+//! rotation).
+//!
+//! - `None` (legacy): valid courses with role `train` when
+//!   `use_library_courses` (a `train` course sharing its id with a `test`
+//!   course is skipped); the courses with role `test` are held out. A
+//!   course that is deleted or becomes invalid simply drops out from the
+//!   next generation.
+//! - `Some(ids)`: the valid library courses whose id is in `ids` (repeats
+//!   ignored; the first valid course in library order when the library
+//!   repeats an id), whatever their role. Every other valid library course
+//!   is held out. Ids not in the library are skipped.
+//!
+//! **Library edits during a run** ([`Trainer::set_library`]) take effect
+//! from the next generation. With `Some(ids)` the trainer remembers the last
+//! valid version it has seen of each practised course: an edit that keeps
+//! the course valid replaces it, while deleting a practised course or making
+//! it invalid leaves the trainer practising on that last valid version for
+//! as long as it lives. So a run never drops to zero courses mid-run. That
+//! memory is not part of a checkpoint: [`Trainer::restore`] starts from the
+//! library it is given, and (like [`Trainer::new`]) fails with
+//! [`TrainError::InvalidConfig`] when `courses_per_gen == 0` and none of the
+//! chosen courses is in that library and valid.
 //!
 //! # Determinism
 //!

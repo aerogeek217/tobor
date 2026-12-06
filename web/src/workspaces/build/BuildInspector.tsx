@@ -1,6 +1,7 @@
 import type { JointSpec, MotorSpec, PartSpec, RobotSpec, SensorSpec } from "../../api/types";
 import { LIMITS } from "../../api/types";
 import { useRobotEditor } from "../../state/robotStore";
+import { InfoTip } from "../../components/Tip";
 import { NumberField, Segmented, Switch, TextField, deg, rad } from "../../components/fields";
 import { Icon } from "../../components/icons";
 import { robotBounds, robotMass, robotScale, shapeArea } from "../../model/robot";
@@ -119,7 +120,12 @@ function JointInspector({ j }: { j: JointSpec }) {
         <Switch
           checked={!!lim}
           onChange={(v) => up((x) => ({ ...x, limits: v ? { min: -0.8, max: 0.8 } : null }))}
-          label="Angle limits"
+          label={
+            <>
+              Angle limits
+              <InfoTip text={`Angle 0 is the pose as drawn; counter-clockwise rotation of part ${j.b} relative to part ${j.a} is positive.`} />
+            </>
+          }
           title={j.motor.type === "servo" ? "A servo needs limits" : undefined}
         />
         {j.motor.type === "servo" && !lim && <span className="note" style={{ margin: 0, color: "var(--danger)" }}>servo needs limits</span>}
@@ -134,7 +140,6 @@ function JointInspector({ j }: { j: JointSpec }) {
         <NumberField label="anchor x" unit="m" value={j.anchor.x} step={0.01} {...scrub} onChange={(v) => up((x) => ({ ...x, anchor: { ...x.anchor, x: v } }))} />
         <NumberField label="anchor y" unit="m" value={j.anchor.y} step={0.01} {...scrub} onChange={(v) => up((x) => ({ ...x, anchor: { ...x.anchor, y: v } }))} />
       </div>
-      <p className="note">Angle 0 is the pose as drawn; counter-clockwise rotation of part {j.b} relative to part {j.a} is positive.</p>
     </>
   );
 }
@@ -150,7 +155,10 @@ function SensorInspector({ s }: { s: SensorSpec }) {
           </h3>
           <span className="mono" style={{ color: "var(--text-2)" }}>on part {s.part}</span>
         </div>
-        <p className="note">Reads 1 while part {s.part} touches the ground, else 0.</p>
+        <p className="note">
+          reads 1 while touching the ground
+          <InfoTip text={`The brain reads 1 while part ${s.part} touches the ground, otherwise 0.`} />
+        </p>
       </>
     );
   }
@@ -170,7 +178,10 @@ function SensorInspector({ s }: { s: SensorSpec }) {
         <NumberField label="origin x" unit="m" value={s.origin.x} step={0.01} {...scrub} onChange={(v) => up((x) => (x.type === "rangefinder" ? { ...x, origin: { ...x.origin, x: v } } : x))} />
         <NumberField label="origin y" unit="m" value={s.origin.y} step={0.01} {...scrub} onChange={(v) => up((x) => (x.type === "rangefinder" ? { ...x, origin: { ...x.origin, y: v } } : x))} />
       </div>
-      <p className="note">Reads proximity 1 − distance / range of the first terrain hit along the ray, 0 when nothing is in range.</p>
+      <p className="note">
+        reads how close the ground is along the ray
+        <InfoTip text="The brain reads 1 − distance / range to the first terrain hit along the ray, or 0 when nothing is in range." />
+      </p>
     </>
   );
 }

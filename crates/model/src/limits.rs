@@ -26,3 +26,6 @@ pub const MAX_COURSE_EXTENT: f32 = 2_000.0;
 pub const MAX_HIDDEN_LAYERS: usize = 4;
 pub const MAX_HIDDEN_UNITS: u32 = 256;
 pub const MAX_POPULATION: u32 = 8192;
+
+/// Most saved courses one run may practise on (`TrainConfig::practice_courses`).
+pub const MAX_PRACTICE_COURSES: usize = 64;

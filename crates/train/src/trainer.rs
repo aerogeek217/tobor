@@ -6,7 +6,7 @@ use crate::seeds;
 use crate::{TrainError, episode_fitness};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use tobor_brain::{EsConfig, Mlp, OpenAiEs, Optimizer, OptimizerState, restore_optimizer};
@@ -140,6 +140,34 @@ struct LibEntry {
     bp: Option<CourseBlueprint>,
 }
 
+/// A practised library course (`config.practice_courses = Some(..)`): the
+/// last valid version of it this trainer has seen.
+struct Practised {
+    spec: CourseSpec,
+    bp: CourseBlueprint,
+}
+
+/// Up to [`LIBRARY_COURSES_PER_GEN`] courses of `pool` (sorted by id) for
+/// generation `generation`, rotating through the pool when it is larger.
+fn rotate<T: Copy>(pool: &[T], generation: u32) -> Vec<T> {
+    let n = pool.len();
+    if n <= LIBRARY_COURSES_PER_GEN {
+        return pool.to_vec();
+    }
+    let start = (generation as usize * LIBRARY_COURSES_PER_GEN) % n;
+    (0..LIBRARY_COURSES_PER_GEN)
+        .map(|j| pool[(start + j) % n])
+        .collect()
+}
+
+fn config_issue(message: String) -> TrainError {
+    TrainError::InvalidConfig(vec![Issue {
+        severity: Severity::Error,
+        target: IssueTarget::Config,
+        message,
+    }])
+}
+
 /// One training run in memory. Not tied to disk or network.
 pub struct Trainer {
     run_id: String,
@@ -155,6 +183,10 @@ pub struct Trainer {
     library: Vec<CourseSpec>,
     /// Library blueprints by course id (rebuilt when the spec changes).
     lib_cache: HashMap<String, LibEntry>,
+    /// With `config.practice_courses = Some(ids)`: the last valid version of
+    /// each id in `ids` seen in any library this trainer was given, by id.
+    /// Empty with `None`. Never shrinks (see the crate docs).
+    practised: BTreeMap<String, Practised>,
     /// The fixed validation set: (difficulty, blueprint).
     validation: Vec<(f32, CourseBlueprint)>,
 }
@@ -230,9 +262,13 @@ fn build_parts(robot: &RobotSpec, config: &TrainConfig) -> Result<Parts, TrainEr
 }
 
 impl Trainer {
-    /// A new run. `library`: the user's saved courses (role `train` are
-    /// trained on when `config.use_library_courses`; role `test` are held
-    /// out and only evaluated).
+    /// A new run. `library`: the user's saved courses. Which of them are
+    /// practised on and which are held out is set by
+    /// `config.practice_courses` (see the crate docs).
+    ///
+    /// Fails with [`TrainError::InvalidConfig`] when the run uses no
+    /// generated courses (`courses_per_gen == 0`) and none of the chosen
+    /// practice courses is in `library` and valid.
     pub fn new(
         run_id: &str,
         robot: RobotSpec,
@@ -243,7 +279,7 @@ impl Trainer {
         let init = parts.mlp.init_params(seeds::init_seed(config.seed));
         let es = OpenAiEs::new(init, EsConfig::from(&config), seeds::es_seed(config.seed));
         let curriculum = Curriculum::new(&config.terrain);
-        Ok(Self::assemble(
+        let t = Self::assemble(
             run_id.to_string(),
             robot,
             config,
@@ -253,7 +289,33 @@ impl Trainer {
             curriculum,
             0,
             0.0,
-        ))
+        );
+        t.check_has_courses(false)?;
+        Ok(t)
+    }
+
+    /// A generation must never run zero courses: with no generated courses,
+    /// at least one practice course must be available.
+    fn check_has_courses(&self, resuming: bool) -> Result<(), TrainError> {
+        if self.config.courses_per_gen > 0 || !self.practised.is_empty() {
+            return Ok(());
+        }
+        let mut ids: Vec<&str> = Vec::new();
+        for id in self.config.practice_courses.iter().flatten() {
+            if !ids.contains(&id.as_str()) {
+                ids.push(id);
+            }
+        }
+        let list = ids.join(", ");
+        Err(config_issue(if resuming {
+            format!(
+                "Cannot continue this run: none of the saved courses it practises on ({list}) is in the library and valid any more, and it uses no generated courses. Restore one of those courses to resume it."
+            )
+        } else {
+            format!(
+                "Nothing to practise on: none of the chosen saved courses ({list}) is in the library and valid, and no generated courses are used. Choose a saved course that exists, or use at least one generated course per generation."
+            )
+        }))
     }
 
     /// Resumes a run from a checkpoint; it continues exactly as the original
@@ -306,7 +368,7 @@ impl Trainer {
         if !(elapsed_secs.is_finite() && elapsed_secs >= 0.0) {
             return bad("elapsed time is invalid".into());
         }
-        Ok(Self::assemble(
+        let t = Self::assemble(
             run_id,
             robot,
             config,
@@ -316,7 +378,9 @@ impl Trainer {
             curriculum,
             generation,
             elapsed_secs,
-        ))
+        );
+        t.check_has_courses(true)?;
+        Ok(t)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -331,7 +395,7 @@ impl Trainer {
         generation: u32,
         elapsed: f64,
     ) -> Self {
-        Self {
+        let mut t = Self {
             run_id,
             robot,
             config,
@@ -344,17 +408,56 @@ impl Trainer {
             elapsed,
             library,
             lib_cache: HashMap::new(),
+            practised: BTreeMap::new(),
             validation: parts.validation,
-        }
+        };
+        t.remember_practised();
+        t
     }
 
     /// Replaces the course library (courses may be edited while a run
-    /// exists). Takes effect from the next `step` / `evaluate`.
+    /// exists). Takes effect from the next `step` / `evaluate`. A practised
+    /// course (`config.practice_courses = Some(..)`) that is missing or
+    /// invalid in the new library keeps its last valid version.
     pub fn set_library(&mut self, library: Vec<CourseSpec>) {
         self.library = library;
-        let ids: std::collections::HashSet<&str> =
-            self.library.iter().map(|c| c.id.as_str()).collect();
+        let ids: HashSet<&str> = self.library.iter().map(|c| c.id.as_str()).collect();
         self.lib_cache.retain(|id, _| ids.contains(id.as_str()));
+        self.remember_practised();
+    }
+
+    /// Records the current valid version of every practised course in the
+    /// library (the first valid one in library order when an id repeats).
+    fn remember_practised(&mut self) {
+        let Some(ids) = &self.config.practice_courses else {
+            return;
+        };
+        let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let mut done: HashSet<&str> = HashSet::new();
+        for c in &self.library {
+            let id = c.id.as_str();
+            if !wanted.contains(id) || done.contains(id) {
+                continue;
+            }
+            if self.practised.get(id).is_some_and(|p| p.spec == *c) {
+                done.insert(id);
+                continue;
+            }
+            if has_errors(&validate_course(c)) {
+                continue;
+            }
+            let Ok(bp) = CourseBlueprint::new(c) else {
+                continue;
+            };
+            self.practised.insert(
+                c.id.clone(),
+                Practised {
+                    spec: c.clone(),
+                    bp,
+                },
+            );
+            done.insert(id);
+        }
     }
 
     pub fn library(&self) -> &[CourseSpec] {
@@ -437,43 +540,136 @@ impl Trainer {
             .collect()
     }
 
-    /// Library courses (role `train`, valid) the *next* generation will run.
-    /// Never contains a course whose id is also used by a `test` course.
-    pub fn generation_library_courses(&self) -> Vec<&CourseSpec> {
+    /// Legacy (`practice_courses = None`) practice set, in library order:
+    /// valid courses with role `train` when `use_library_courses`, except
+    /// any whose id is also used by a `test` course.
+    fn legacy_practice(&self) -> Vec<&CourseSpec> {
         if !self.config.use_library_courses {
             return Vec::new();
         }
-        let test_ids: std::collections::HashSet<&str> = self
+        let test_ids: HashSet<&str> = self
             .library
             .iter()
             .filter(|c| c.role == CourseRole::Test)
             .map(|c| c.id.as_str())
             .collect();
-        let mut train: Vec<&CourseSpec> = self
-            .library
+        self.library
             .iter()
             .filter(|c| c.role == CourseRole::Train && !test_ids.contains(c.id.as_str()))
             .filter(|c| !has_errors(&validate_course(c)))
-            .collect();
-        train.sort_by(|a, b| a.id.cmp(&b.id)); // stable: duplicates keep library order
-        let n = train.len();
-        if n <= LIBRARY_COURSES_PER_GEN {
-            return train;
-        }
-        let start = (self.generation as usize * LIBRARY_COURSES_PER_GEN) % n;
-        (0..LIBRARY_COURSES_PER_GEN)
-            .map(|j| train[(start + j) % n])
             .collect()
     }
 
-    /// Valid library courses with role `test`, in library order.
-    fn test_courses(&mut self) -> Vec<(CourseSpec, CourseBlueprint)> {
+    /// Every library course this run practises on, sorted by id (the pool
+    /// [`Self::generation_library_courses`] rotates through).
+    fn practice_pool(&self) -> Vec<&CourseSpec> {
+        match &self.config.practice_courses {
+            // A BTreeMap: already sorted by id.
+            Some(_) => self.practised.values().map(|p| &p.spec).collect(),
+            None => {
+                let mut train = self.legacy_practice();
+                train.sort_by(|a, b| a.id.cmp(&b.id)); // stable: duplicates keep library order
+                train
+            }
+        }
+    }
+
+    /// Every library course this run practises on, in library order (as
+    /// scored in `EvalStats::practice_courses`). With `practice_courses =
+    /// Some(..)` these are the versions trained on: a course that has since
+    /// been deleted from the library (or made invalid) appears in its last
+    /// valid version, deleted ones after the rest, sorted by id.
+    pub fn practice_courses(&self) -> Vec<&CourseSpec> {
+        if self.config.practice_courses.is_none() {
+            return self.legacy_practice();
+        }
+        let mut out: Vec<&CourseSpec> = Vec::with_capacity(self.practised.len());
+        let mut emitted: HashSet<&str> = HashSet::new();
+        for c in &self.library {
+            if let Some(p) = self.practised.get(&c.id)
+                && emitted.insert(c.id.as_str())
+            {
+                out.push(&p.spec);
+            }
+        }
+        out.extend(
+            self.practised
+                .iter()
+                .filter(|(id, _)| !emitted.contains(id.as_str()))
+                .map(|(_, p)| &p.spec),
+        );
+        out
+    }
+
+    /// The held-out library courses, in library order: never trained on,
+    /// scored by every evaluation (`EvalStats::test`). With
+    /// `practice_courses = Some(ids)`, every valid course whose id is not in
+    /// `ids`; with `None`, the courses with role `test` (a course whose
+    /// blueprint cannot be built is skipped at evaluation).
+    pub fn held_out_courses(&self) -> Vec<&CourseSpec> {
+        match &self.config.practice_courses {
+            Some(ids) => {
+                let ids: HashSet<&str> = ids.iter().map(String::as_str).collect();
+                self.library
+                    .iter()
+                    .filter(|c| !ids.contains(c.id.as_str()))
+                    .filter(|c| !has_errors(&validate_course(c)))
+                    .collect()
+            }
+            None => self
+                .library
+                .iter()
+                .filter(|c| c.role == CourseRole::Test)
+                .collect(),
+        }
+    }
+
+    /// Library courses the *next* generation will run: the practice set
+    /// (see [`Self::practice_courses`]) sorted by id, at most
+    /// [`LIBRARY_COURSES_PER_GEN`] of them, rotating through the set when it
+    /// is larger. With `practice_courses = None` this never contains a
+    /// course whose id is also used by a `test` course.
+    pub fn generation_library_courses(&self) -> Vec<&CourseSpec> {
+        rotate(&self.practice_pool(), self.generation)
+    }
+
+    /// Blueprints of [`Self::generation_library_courses`], by position
+    /// (`None` where a blueprint cannot be built).
+    fn generation_library_blueprints(&mut self) -> Vec<Option<CourseBlueprint>> {
+        if self.config.practice_courses.is_some() {
+            return self
+                .generation_library_courses()
+                .into_iter()
+                .map(|c| self.practised.get(&c.id).map(|p| p.bp.clone()))
+                .collect();
+        }
         let specs: Vec<CourseSpec> = self
-            .library
-            .iter()
-            .filter(|c| c.role == CourseRole::Test)
+            .generation_library_courses()
+            .into_iter()
             .cloned()
             .collect();
+        specs.iter().map(|s| self.lib_blueprint(s)).collect()
+    }
+
+    /// Held-out courses that can be simulated, in library order.
+    fn test_courses(&mut self) -> Vec<(CourseSpec, CourseBlueprint)> {
+        let specs: Vec<CourseSpec> = self.held_out_courses().into_iter().cloned().collect();
+        specs
+            .into_iter()
+            .filter_map(|s| self.lib_blueprint(&s).map(|bp| (s, bp)))
+            .collect()
+    }
+
+    /// Practice courses that can be simulated, in library order.
+    fn practice_eval_courses(&mut self) -> Vec<(CourseSpec, CourseBlueprint)> {
+        if self.config.practice_courses.is_some() {
+            return self
+                .practice_courses()
+                .into_iter()
+                .filter_map(|c| self.practised.get(&c.id).map(|p| (p.spec.clone(), p.bp.clone())))
+                .collect();
+        }
+        let specs: Vec<CourseSpec> = self.legacy_practice().into_iter().cloned().collect();
         specs
             .into_iter()
             .filter_map(|s| self.lib_blueprint(&s).map(|bp| (s, bp)))
@@ -522,13 +718,8 @@ impl Trainer {
             })
             .collect();
         let n_generated = courses.len();
-        let lib: Vec<CourseSpec> = self
-            .generation_library_courses()
-            .into_iter()
-            .cloned()
-            .collect();
-        for (j, spec) in lib.iter().enumerate() {
-            if let Some(bp) = self.lib_blueprint(spec) {
+        for (j, bp) in self.generation_library_blueprints().into_iter().enumerate() {
+            if let Some(bp) = bp {
                 courses.push(((k + j) as u32, bp));
             }
         }
@@ -617,14 +808,19 @@ impl Trainer {
             sorted[p / 2]
         };
 
-        // Commit: nothing above has modified `self` observably.
+        // Commit: nothing above has modified `self` observably (the library
+        // blueprint cache aside, which does not affect results).
         self.es.tell(pop_fit);
-        let completion_frontier = if n_frontier > 0 {
-            champ_reached_frontier as f32 / n_frontier as f32
-        } else {
-            0.0
-        };
-        self.curriculum.update(completion_frontier);
+        // With no generated courses configured there is no frontier to
+        // judge: the level stays where it is (`terrain.start_difficulty`).
+        if k > 0 {
+            let completion_frontier = if n_frontier > 0 {
+                champ_reached_frontier as f32 / n_frontier as f32
+            } else {
+                0.0
+            };
+            self.curriculum.update(completion_frontier);
+        }
         self.generation += 1;
         let secs = t0.elapsed().as_secs_f64();
         self.elapsed += secs;
@@ -651,12 +847,14 @@ impl Trainer {
         })
     }
 
-    /// Held-out evaluation of the current champion (blocking, parallel): the
-    /// fixed validation set and every valid library course with role `test`.
-    /// No randomization.
+    /// Evaluation of the current champion (blocking, parallel): the fixed
+    /// validation set, every held-out library course
+    /// ([`Self::held_out_courses`]) and every practised library course
+    /// ([`Self::practice_courses`]). No randomization (episode seed 0).
     pub fn evaluate(&mut self) -> EvalStats {
         let t0 = Instant::now();
         let tests = self.test_courses();
+        let practice = self.practice_eval_courses();
         let mean = self.es.mean().to_vec();
         let mlp = &self.mlp;
         let robot = &self.robot_bp;
@@ -673,6 +871,7 @@ impl Trainer {
             .iter()
             .map(|(_, bp)| bp)
             .chain(tests.iter().map(|(_, bp)| bp))
+            .chain(practice.iter().map(|(_, bp)| bp))
             .collect();
         let results: Vec<EpisodeResult> = blueprints
             .par_iter()
@@ -690,7 +889,20 @@ impl Trainer {
                 },
             )
             .collect();
-        let (val, test) = results.split_at(self.validation.len());
+        let (val, rest) = results.split_at(self.validation.len());
+        let (test, practised) = rest.split_at(tests.len());
+        let course_scores = |courses: &[(CourseSpec, CourseBlueprint)], rs: &[EpisodeResult]| {
+            courses
+                .iter()
+                .zip(rs)
+                .map(|((spec, _), r)| CourseScore {
+                    course_id: Some(spec.id.clone()),
+                    name: spec.name.clone(),
+                    difficulty: None,
+                    result: *r,
+                })
+                .collect::<Vec<_>>()
+        };
         let score = |rs: &[&EpisodeResult]| {
             let n = rs.len();
             SetScore {
@@ -709,10 +921,16 @@ impl Trainer {
         };
         let all: Vec<&EpisodeResult> = val.iter().collect();
         let difficulties: Vec<f32> = self.validation.iter().map(|(d, _)| *d).collect();
-        let trained: Vec<&EpisodeResult> = trained_validation_indices(&difficulties, self.curriculum.level)
-            .into_iter()
-            .map(|i| &val[i])
-            .collect();
+        // A run with no generated courses has no curriculum level to define
+        // a "trained range": its headline is the whole validation set.
+        let trained: Vec<&EpisodeResult> = if self.config.courses_per_gen == 0 {
+            all.clone()
+        } else {
+            trained_validation_indices(&difficulties, self.curriculum.level)
+                .into_iter()
+                .map(|i| &val[i])
+                .collect()
+        };
         let max_d = self.config.terrain.max_difficulty;
         let mut bins: Vec<Vec<&EpisodeResult>> = vec![Vec::new(); VALIDATION_BINS];
         for (d, r) in difficulties.iter().zip(val) {
@@ -726,16 +944,8 @@ impl Trainer {
             validation_trained: score(&trained),
             validation_bins: bins.iter().map(|b| score(b)).collect(),
             test: if test.is_empty() { None } else { Some(score(&test_refs)) },
-            test_courses: tests
-                .iter()
-                .zip(test)
-                .map(|((spec, _), r)| CourseScore {
-                    course_id: Some(spec.id.clone()),
-                    name: spec.name.clone(),
-                    difficulty: None,
-                    result: *r,
-                })
-                .collect(),
+            test_courses: course_scores(&tests, test),
+            practice_courses: course_scores(&practice, practised),
         };
         self.elapsed += t0.elapsed().as_secs_f64();
         stats

@@ -4,8 +4,9 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { RunDetail } from "../../api/types";
 import { theme } from "../../render/theme";
+import { InfoTip } from "../../components/Tip";
 import { decimate, generationDomain, generationTicks, linearScale, nearestIndex, niceTicks, paddedExtent } from "./chartMath";
-import { formatRate, headlineValidation, latestGen, pct } from "./runModel";
+import { headlineValidation, latestGen, pct } from "./runModel";
 import { trainStore, useTrain } from "./trainStore";
 
 /** Validated categorical slots (dark surface): seen / never-seen validation / never-seen test. */
@@ -210,8 +211,10 @@ function LineChart(p: ChartProps) {
     <div className="chart">
       <div className="chart-head">
         <div>
-          <div className="chart-title">{p.title}</div>
-          {p.subtitle && <div className="chart-sub" title={typeof p.subtitle === "string" ? p.subtitle : undefined}>{p.subtitle}</div>}
+          <div className="chart-title">
+            {p.title}
+            {p.subtitle && <InfoTip text={p.subtitle} />}
+          </div>
         </div>
         {p.right}
       </div>
@@ -254,7 +257,7 @@ function LineChart(p: ChartProps) {
         }}
         style={{ cursor: p.onPick ? "pointer" : "crosshair" }}
       >
-        <canvas ref={canvas} style={{ width: "100%", height: "100%", display: "block" }} title={p.onPick ? "Click to watch the champion at the nearest checkpoint" : undefined} />
+        <canvas ref={canvas} style={{ width: "100%", height: "100%", display: "block" }} />
         {p.series.every((s) => s.n === 0) && p.empty && <div className="chart-empty">{p.empty}</div>}
         {tooltip && (
           <div className="chart-tip" style={{ left: hx > size.w * 0.6 ? undefined : hx + 12, right: hx > size.w * 0.6 ? size.w - hx + 12 : undefined }}>
@@ -316,16 +319,18 @@ export function TrainCharts({ run, version, onPick }: { run: RunDetail; version:
   const testEvals = useMemo(() => evals.filter((e) => e.test !== null), [evals]);
 
   const gx = (i: number) => gens[i].generation;
-  const anyTrained = evals.some((e) => headlineValidation(e).trainedRange);
+  // Without generated terrain there is no difficulty level: the server reports the
+  // whole validation set as the trained range, so a second line would repeat it.
+  const anyTrained = run.config.courses_per_gen > 0 && evals.some((e) => headlineValidation(e).trainedRange);
   const genSeries = useMemo<Series[]>(
     () => [
       { key: "seen-raw", label: "seen (raw)", color: SERIES.seen, faint: true, hidden: true, n: gens.length, x: gx, y: (i) => gens[i].champion_completion, format: fmtPct },
-      { key: "seen", label: "Training courses · seen", color: SERIES.seen, n: gens.length, x: gx, y: (i) => smoothSeen[i], format: fmtPct },
-      { key: "val", label: anyTrained ? "Unseen · at trained difficulty" : "Unseen · all difficulties", color: SERIES.validation, markers: true, n: evals.length, x: (i) => evals[i].generation, y: (i) => headlineValidation(evals[i]).score.completion, format: fmtPct },
+      { key: "seen", label: "Practice", color: SERIES.seen, n: gens.length, x: gx, y: (i) => smoothSeen[i], format: fmtPct },
+      { key: "val", label: anyTrained ? "New terrain · up to practised difficulty" : "New terrain", color: SERIES.validation, markers: true, n: evals.length, x: (i) => evals[i].generation, y: (i) => headlineValidation(evals[i]).score.completion, format: fmtPct },
       ...(anyTrained
-        ? [{ key: "valall", label: "Unseen · all difficulties", color: SERIES.validation, dash: [2, 3], width: 1.25, n: evals.length, x: (i: number) => evals[i].generation, y: (i: number) => evals[i].validation.completion, format: fmtPct }]
+        ? [{ key: "valall", label: "New terrain · every difficulty", color: SERIES.validation, dash: [2, 3], width: 1.25, n: evals.length, x: (i: number) => evals[i].generation, y: (i: number) => evals[i].validation.completion, format: fmtPct }]
         : []),
-      { key: "test", label: "Your test courses", color: SERIES.test, dash: [5, 4], markers: true, n: testEvals.length, x: (i) => testEvals[i].generation, y: (i) => testEvals[i].test!.completion, format: fmtPct },
+      { key: "test", label: "Saved courses not practised on", color: SERIES.test, dash: [5, 4], markers: true, n: testEvals.length, x: (i) => testEvals[i].generation, y: (i) => testEvals[i].test!.completion, format: fmtPct },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [version],
@@ -333,9 +338,9 @@ export function TrainCharts({ run, version, onPick }: { run: RunDetail; version:
 
   const fitSeries = useMemo<Series[]>(
     () => [
-      { key: "best", label: "Best", color: SERIES.test, width: 1.5, n: gens.length, x: gx, y: (i) => gens[i].fitness_best, format: fmtNum },
-      { key: "mean", label: "Mean", color: SERIES.context, width: 1.5, n: gens.length, x: gx, y: (i) => gens[i].fitness_mean, format: fmtNum },
-      { key: "champ", label: "Champion", color: SERIES.seen, n: gens.length, x: gx, y: (i) => gens[i].champion_fitness, format: fmtNum },
+      { key: "best", label: "Best variation", color: SERIES.test, width: 1.5, n: gens.length, x: gx, y: (i) => gens[i].fitness_best, format: fmtNum },
+      { key: "mean", label: "Average", color: SERIES.context, width: 1.5, n: gens.length, x: gx, y: (i) => gens[i].fitness_mean, format: fmtNum },
+      { key: "champ", label: "Best brain", color: SERIES.seen, n: gens.length, x: gx, y: (i) => gens[i].champion_fitness, format: fmtNum },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [version],
@@ -359,8 +364,8 @@ export function TrainCharts({ run, version, onPick }: { run: RunDetail; version:
   return (
     <div className="charts">
       <LineChart
-        title="Generalisation"
-        subtitle="How often the champion finishes — courses it trained on vs. courses it has never seen"
+        title="How often it reaches the goal"
+        subtitle="How often the best brain reaches the goal: on what it practises, and on new terrain it has never practised on. Click the chart to watch the best brain from that point of training."
         series={genSeries}
         xDomain={xDomain}
         yDomain={UNIT}
@@ -370,11 +375,10 @@ export function TrainCharts({ run, version, onPick }: { run: RunDetail; version:
         onPick={onPick}
         empty={waiting}
       />
-      <LineChart title="Fitness" subtitle="Per attempt: (progress + finish bonus) ÷ gait penalties − effort, falls" series={fitSeries} xDomain={xDomain} yDomain={fitDomain} yTicks={fitTicks} yFormat={fmtNum} version={version} onPick={onPick} empty={waiting} />
+      <LineChart title="Score" subtitle="Advanced. Score per attempt: (progress + finish bonus) ÷ gait penalties − effort and falls." series={fitSeries} xDomain={xDomain} yDomain={fitDomain} yTicks={fitTicks} yFormat={fmtNum} version={version} onPick={onPick} empty={waiting} />
       <LineChart
-        title="Curriculum"
-        subtitle="Training course difficulty"
-        right={<span className="chart-aside" title="Physics steps simulated per wall-clock second (latest generation)">{last ? `${formatRate(last.steps_per_sec)} steps/s` : ""}</span>}
+        title="Difficulty"
+        subtitle={run.config.courses_per_gen > 0 ? "How hard its generated practice terrain is, 0–1" : "No generated terrain in this session, so this stays put"}
         series={diffSeries}
         xDomain={xDomain}
         yDomain={UNIT}

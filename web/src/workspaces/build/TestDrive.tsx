@@ -12,6 +12,7 @@ import { WorldCanvas } from "../../components/WorldCanvas";
 import { isTyping } from "../../components/WorldCanvas";
 import { Icon } from "../../components/icons";
 import { Section, Switch } from "../../components/fields";
+import { InfoTip } from "../../components/Tip";
 import { IssuesList } from "../../components/IssuesList";
 import { drawGrid } from "../../render/grid";
 import { drawCourse } from "../../render/drawCourse";
@@ -282,17 +283,25 @@ export function TestDrivePanel() {
 
   return (
     <>
-      <Section title="Test drive" right={running ? <span className="live-dot" /> : null}>
-        {!ready ? (
+      <Section
+        title={
+          <>
+            Test drive
+            <InfoTip text="Drive the robot yourself in the server's physics, as it is in the editor (unsaved changes included). No time limits; if it leaves the course it starts again." />
+          </>
+        }
+        right={running ? <span className="live-dot" /> : null}
+      >
+        {!ready && (
           <p className="note box" style={{ marginTop: 0 }}>
-            {backendKind === "local"
-              ? "Test drive runs your robot in the Tobor server's physics, and the server is not running. Start it with "
-              : "Waiting for the server's live connection… "}
-            {backendKind === "local" && <code>cargo run --release -p tobor-server</code>}
-            {backendKind === "local" && ", then press retry in the top bar."}
+            {backendKind === "local" ? (
+              <>
+                Needs the Tobor server: <code>cargo run --release -p tobor-server</code>
+              </>
+            ) : (
+              "Connecting to the server…"
+            )}
           </p>
-        ) : (
-          <p className="note" style={{ marginTop: 0 }}>Runs the robot as it is in the editor (unsaved changes included) at 60 Hz. No episode limits apply.</p>
         )}
         <div className="field" style={{ marginTop: 10 }}>
           <span className="label">course</span>
@@ -325,7 +334,12 @@ export function TestDrivePanel() {
         )}
         {ready && hasErrors(robotIssues) && <p className="note" style={{ color: "var(--danger)" }}>Fix the robot's errors (Issues) before driving it.</p>}
         {ready && course && hasErrors(courseIssues) && <p className="note" style={{ color: "var(--danger)" }}>The chosen course is not valid: {courseIssues[0].message}</p>}
-        {running && s.mirrored && <p className="note">This course runs right-to-left: the simulator mirrors it so the robot travels toward +x, and the robot is drawn reflected.</p>}
+        {running && s.mirrored && (
+          <p className="note">
+            mirrored course
+            <InfoTip text="This course runs right to left: the simulator mirrors it so the robot travels to the right, and draws the robot reflected." />
+          </p>
+        )}
       </Section>
 
       <Section

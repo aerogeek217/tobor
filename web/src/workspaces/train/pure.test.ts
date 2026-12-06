@@ -33,6 +33,8 @@ const summary = (p: Partial<RunSummary> = {}): RunSummary => ({
   last_checkpoint: null,
   validation_completion: null,
   test_completion: null,
+  champion_completion: null,
+  robot_current: true,
   ...p,
 });
 
@@ -60,6 +62,7 @@ const ev = (g: number): EvalStats => ({
   validation: { n: 10, completion: g / 200, progress: 0.5 },
   validation_trained: { n: 4, completion: g / 100, progress: 0.6 },
   validation_bins: [],
+  practice_courses: [],
   test: null,
   test_courses: [],
 });
@@ -92,8 +95,37 @@ describe("config form", () => {
       max_episode_secs: 90,
       min_avg_speed: 0,
     };
-    expect(fromForm(toForm(c), FALLBACK_TRAIN_DEFAULTS)).toEqual({ ...c, terrain: { ...c.terrain, features: ["flat", "stairs", "gap"] } });
-    expect(fromForm(toForm(FALLBACK_TRAIN_DEFAULTS), FALLBACK_TRAIN_DEFAULTS)).toEqual(FALLBACK_TRAIN_DEFAULTS);
+    // The client always names its practice courses (here: none, no library given).
+    expect(fromForm(toForm(c), FALLBACK_TRAIN_DEFAULTS)).toEqual({ ...c, practice_courses: [], terrain: { ...c.terrain, features: ["flat", "stairs", "gap"] } });
+    const explicit: TrainConfig = { ...FALLBACK_TRAIN_DEFAULTS, practice_courses: ["flat-run"], use_library_courses: true };
+    expect(fromForm(toForm(explicit), FALLBACK_TRAIN_DEFAULTS)).toEqual(explicit);
+  });
+
+  it("sends the ticked saved courses always, and 0 generated courses when generated terrain is off", () => {
+    const lib = [
+      { id: "flat-run", role: "train" },
+      { id: "ledges", role: "test" },
+      { id: "hills", role: "train" },
+    ];
+    // Defaults tick the courses whose role is "train" (legacy config: practice_courses null).
+    const f = toForm(FALLBACK_TRAIN_DEFAULTS, lib);
+    expect(f.practiceCourses).toEqual(["flat-run", "hills"]);
+    expect(f.generatedTerrain).toBe(true);
+    expect(fromForm(f, FALLBACK_TRAIN_DEFAULTS).practice_courses).toEqual(["flat-run", "hills"]);
+    // Saved courses only.
+    const only = { ...f, generatedTerrain: false, practiceCourses: ["ledges"] };
+    const c = fromForm(only, FALLBACK_TRAIN_DEFAULTS);
+    expect(c.courses_per_gen).toBe(0);
+    expect(c.practice_courses).toEqual(["ledges"]);
+    // Round trip keeps a count to switch generated terrain back on with.
+    const back = toForm(c, lib);
+    expect(back.generatedTerrain).toBe(false);
+    expect(back.practiceCourses).toEqual(["ledges"]);
+    expect(back.numbers.courses_per_gen).toBeGreaterThan(0);
+    // Nothing to practise on is rejected.
+    expect(validateForm({ ...only, practiceCourses: [] }).map((p) => p.field)).toContain("practice");
+    // Generated terrain with nothing ticked is fine and sends an empty list.
+    expect(fromForm({ ...f, practiceCourses: [] }, FALLBACK_TRAIN_DEFAULTS).practice_courses).toEqual([]);
   });
 
   it("covers every numeric field it shows", () => {

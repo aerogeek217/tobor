@@ -1,6 +1,6 @@
 {
   "id": "westward",
-  "name": "Westward (held out, runs right to left)",
+  "name": "Westward (runs right to left)",
   "terrain": [ { "points": [
     { "x": 10, "y": 0 }, { "x": -4, "y": 0 }, { "x": -8, "y": 0.5 }, { "x": -12, "y": 0.2 },
     { "x": -16, "y": 0.4 }, { "x": -30, "y": 0.4 }

@@ -59,6 +59,8 @@ const DEFAULTS: TrainConfig = {
   courses_per_gen: 6,
   terrain: { features: ALL_TERRAIN_FEATURES.slice(), course_length_scales: 30, start_difficulty: 0, max_difficulty: 1, auto_curriculum: true },
   use_library_courses: true,
+  // null = the courses whose role is "train" (the client always sends a list).
+  practice_courses: null,
   max_episode_secs: 120,
   min_avg_speed: 0.05,
   fitness: { finish_bonus: 1, speed_bonus: 0.5, effort_penalty: 0.05, fall_penalty: 0.1, posture_penalty: 4, slip_penalty: 2, smoothness_penalty: 1 },
@@ -88,8 +90,32 @@ const broadcast = (m: ServerMsg) => {
 
 const activeRun = (): Run | undefined => [...runs.values()].find((r) => r.detail.summary.status !== "stopped");
 
-function testCourses(): CourseSpec[] {
-  return [...courses.values()].filter((c) => c.role === "test");
+/** The saved courses a session practises on (protocol: `practice_courses`, else role "train"). */
+function practiceIds(cfg: TrainConfig): string[] {
+  if (cfg.practice_courses) return cfg.practice_courses.filter((id) => courses.has(id));
+  return cfg.use_library_courses ? [...courses.values()].filter((c) => c.role === "train").map((c) => c.id) : [];
+}
+
+/** Held out: every saved course the session does not practise on. */
+function heldOutCourses(cfg: TrainConfig): CourseSpec[] {
+  const p = new Set(practiceIds(cfg));
+  return [...courses.values()].filter((c) => !p.has(c.id));
+}
+
+/** The robot's body without its name, to tell whether a session still matches it. */
+const bodyKey = (r: RobotSpec) => JSON.stringify({ ...r, name: "" });
+
+/** `robot_current`: recomputed whenever the library robot changes (and broadcast). */
+function refreshRobotCurrent(robotId: string) {
+  const lib = robots.get(robotId);
+  for (const run of runs.values()) {
+    if (run.detail.summary.robot_id !== robotId) continue;
+    const current = !!lib && bodyKey(lib) === bodyKey(run.detail.robot);
+    if (current !== run.detail.summary.robot_current) {
+      run.detail.summary = { ...run.detail.summary, robot_current: current };
+      broadcast({ type: "run_update", run: run.detail.summary });
+    }
+  }
 }
 
 function newRun(robot: RobotSpec, config: TrainConfig, createdAt = Date.now() / 1000): Run {
@@ -112,6 +138,8 @@ function newRun(robot: RobotSpec, config: TrainConfig, createdAt = Date.now() / 
         last_checkpoint: null,
         validation_completion: null,
         test_completion: null,
+        champion_completion: null,
+        robot_current: true,
       },
       config,
       robot: JSON.parse(JSON.stringify(robot)) as RobotSpec,
@@ -143,7 +171,19 @@ function step(run: Run): ServerMsg[] {
   const skill = skillAt(d.robot, cfg, g);
   const diff = run.difficulty;
   const comp = Math.max(0, Math.min(1, completionChance(skill, diff) + noise() * 0.12));
-  const champComp = Math.round(comp * cfg.courses_per_gen) / cfg.courses_per_gen;
+  // Each generation's courses: the generated ones plus every practised saved course.
+  const perGen = Math.max(1, cfg.courses_per_gen + practiceIds(cfg).length);
+  let champComp = Math.round(comp * perGen) / perGen;
+  if (cfg.courses_per_gen === 0) {
+    // Saved courses only: the champion's completion is exactly its practice-course results.
+    const ids = practiceIds(cfg);
+    const scale = robotScale(d.robot);
+    const done = ids.filter((id) => {
+      const c = courses.get(id)!;
+      return episodeOutcome(d.robot, cfg, Math.min(0.995, skill * 1.25 + 0.05), c, courseDifficulty(c, scale) * 0.7, 0, false).result.reached;
+    }).length;
+    champComp = ids.length ? done / ids.length : 0;
+  }
   const progress = Math.min(1, 0.06 + skill * 0.85 - diff * 0.2 + noise() * 0.04);
   // Same shape as the real fitness: earned ÷ gait penalties − effort.
   const gaitDiv = 1 + cfg.fitness.posture_penalty * 0.5 * (1 - skill) + cfg.fitness.slip_penalty * 0.3 * (1 - skill) + cfg.fitness.smoothness_penalty * 0.25 * (1 - skill);
@@ -160,20 +200,21 @@ function step(run: Run): ServerMsg[] {
     champion_completion: champComp,
     population_completion: Math.max(0, comp * 0.55 + noise() * 0.05),
     difficulty: diff,
-    episodes: cfg.population * cfg.courses_per_gen,
+    episodes: cfg.population * perGen,
     sim_steps: sps * SIM_SECS_PER_GEN,
     steps_per_sec: sps,
     // Every attempt's simulated seconds: population × courses × ~4–12 s each.
-    sim_secs: cfg.population * cfg.courses_per_gen * (4 + 8 * skill) * (0.9 + 0.2 * r()),
+    sim_secs: cfg.population * perGen * (4 + 8 * skill) * (0.9 + 0.2 * r()),
   };
   d.gens.push(stats);
-  d.summary = { ...d.summary, generation: g, elapsed_secs: stats.elapsed_secs, difficulty: diff };
+  d.summary = { ...d.summary, generation: g, elapsed_secs: stats.elapsed_secs, difficulty: diff, champion_completion: champComp };
   const out: ServerMsg[] = [{ type: "gen", stats }];
 
   // Curriculum.
   run.recent.push(champComp);
   if (run.recent.length > 6) run.recent.shift();
-  if (cfg.terrain.auto_curriculum && run.recent.length >= 6 && run.recent.reduce((a, b) => a + b, 0) / run.recent.length > 0.7) {
+  // Practising on saved courses only: no generated terrain, so the difficulty stays put.
+  if (cfg.courses_per_gen > 0 && cfg.terrain.auto_curriculum && run.recent.length >= 6 && run.recent.reduce((a, b) => a + b, 0) / run.recent.length > 0.7) {
     run.difficulty = Math.min(cfg.terrain.max_difficulty, run.difficulty + 0.04);
     run.recent = [];
   }
@@ -207,7 +248,8 @@ function evaluate(run: Run, g: number): EvalStats {
   for (let i = 0; i < n; i++) {
     const difficulty = (maxD * i) / (n - 1);
     const c = generateCourse({ seed: 900_000 + i, difficulty, scale, length: d.config.terrain.course_length_scales * scale, features: d.config.terrain.features });
-    const o = episodeOutcome(d.robot, d.config, skill, c, difficulty, 0, true);
+    // Practising saved courses only teaches little about terrain in general.
+    const o = episodeOutcome(d.robot, d.config, d.config.courses_per_gen > 0 ? skill : skill * 0.45, c, difficulty, 0, true);
     results.push({ difficulty, reached: o.result.reached, progress: o.result.progress });
   }
   const score = (xs: typeof results) => ({
@@ -218,10 +260,18 @@ function evaluate(run: Run, g: number): EvalStats {
   // Trained range: at or below the curriculum level, never fewer than the 4 easiest.
   let trained = results.filter((x) => x.difficulty <= run.difficulty + 1e-9);
   if (trained.length < 4) trained = results.slice(0, 4);
+  // No generated terrain means no difficulty level: the trained range is the whole set.
+  if (d.config.courses_per_gen === 0) trained = results;
   // Four equal bins over [0, max]; a boundary course belongs to the harder bin, max to the last.
   const bins = [0, 1, 2, 3].map((b) => score(results.filter((x) => Math.min(3, Math.floor((x.difficulty / (maxD || 1)) * 4 + 1e-9)) === b)));
-  const tests = testCourses().map((c) => {
+  const tests = heldOutCourses(d.config).map((c) => {
     const o = episodeOutcome(d.robot, d.config, skill, c, courseDifficulty(c, scale), 0, true);
+    return { course_id: c.id, name: c.name, difficulty: null, result: o.result };
+  });
+  // Practised saved courses: it gets good at these faster (they are not "unseen").
+  const practice = practiceIds(d.config).map((id) => {
+    const c = courses.get(id)!;
+    const o = episodeOutcome(d.robot, d.config, Math.min(0.995, skill * 1.25 + 0.05), c, courseDifficulty(c, scale) * 0.7, 0, false);
     return { course_id: c.id, name: c.name, difficulty: null, result: o.result };
   });
   return {
@@ -232,6 +282,7 @@ function evaluate(run: Run, g: number): EvalStats {
     validation_bins: bins,
     test: tests.length ? { n: tests.length, completion: tests.filter((t) => t.result.reached).length / tests.length, progress: tests.reduce((a, t) => a + t.result.progress, 0) / tests.length } : null,
     test_courses: tests,
+    practice_courses: practice,
   };
 }
 
@@ -345,6 +396,10 @@ function validateStart(robotId: string, cfg: TrainConfig): Issue[] {
   if (cfg.sigma <= 0) bad("Sigma must be positive.");
   if (cfg.eval_every < 1 || cfg.checkpoint_every < 1) bad("Evaluation and checkpoint intervals must be at least 1.");
   if (cfg.terrain.start_difficulty > cfg.terrain.max_difficulty) bad("Start difficulty is above the maximum difficulty.");
+  const unknown = (cfg.practice_courses ?? []).filter((id) => !courses.has(id));
+  if (unknown.length) bad(`No saved course ${unknown.map((u) => `"${u}"`).join(", ")}.`);
+  if (cfg.courses_per_gen < 0) bad("Courses per generation cannot be negative.");
+  if (cfg.courses_per_gen === 0 && !(cfg.practice_courses && cfg.practice_courses.length)) bad("With generated terrain off it needs at least one saved course to practise on.");
   return issues;
 }
 
@@ -355,7 +410,9 @@ function onMessage(sock: MockSocket, text: string) {
   const runOf = (id: string) => runs.get(id);
   switch (m.type) {
     case "train_start": {
-      if (activeRun()) return error("Another run is already training. Stop it first.");
+      const busy = activeRun();
+      // The server's wording; the web client never lets the user hit it (it stops the other brain first).
+      if (busy) return error(`Run ${busy.detail.summary.id} is running; stop it before starting another`);
       const issues = validateStart(m.robot_id, m.config);
       if (issues.length) return error("The training settings are not valid.", issues);
       const run = newRun(robots.get(m.robot_id)!, m.config);
@@ -457,6 +514,12 @@ const server = createServer((req, res) => {
   try {
     switch (what) {
       case "robots":
+        if (id && (method === "PUT" || method === "DELETE")) {
+          // Training status depends on the body: recompute robot_current after the change.
+          const done = libraryRoute(robots, method, id, res, () => readBody(req));
+          setTimeout(() => refreshRobotCurrent(id), 50);
+          return done;
+        }
         return libraryRoute(robots, method, id, res, () => readBody(req));
       case "courses":
         return libraryRoute(courses, method, id, res, () => readBody(req));

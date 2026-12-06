@@ -26,4 +26,18 @@ validation_completion: number | null,
 /**
  * Latest held-out test-course completion, if any test courses exist.
  */
-test_completion: number | null, };
+test_completion: number | null, 
+/**
+ * `GenStats::champion_completion` of the latest generation: the fraction
+ * of the courses it is practising on that the champion finished. `None`
+ * before the first generation.
+ */
+champion_completion: number | null, 
+/**
+ * True while the library still holds a robot with `robot_id` whose body
+ * (everything except its name) is identical to the snapshot this run
+ * trains. False once that robot has been edited or deleted: the run's
+ * brain then belongs to an earlier body. The server computes this each
+ * time it reports a summary; the stored value means nothing.
+ */
+robot_current: boolean, };

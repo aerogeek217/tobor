@@ -70,7 +70,7 @@ pub fn router() -> Router<AppState> {
             "/robots/{id}",
             get(get_one::<RobotSpec>)
                 .put(put_robot)
-                .delete(delete_one::<RobotSpec>),
+                .delete(delete_robot),
         )
         .route("/courses", get(list::<CourseSpec>))
         .route(
@@ -208,7 +208,38 @@ async fn put_robot(
     Path(id): Path<String>,
     body: Bytes,
 ) -> ApiResult<Json<RobotSpec>> {
-    put_spec(state, id, body, validate_robot).await
+    let before = robot_runs(&state, &id).await;
+    let saved = put_spec(state.clone(), id.clone(), body, validate_robot).await?;
+    notify_robot(&state, id, before).await;
+    Ok(saved)
+}
+
+async fn delete_robot(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    let before = robot_runs(&state, &id).await;
+    let r = delete_one::<RobotSpec>(State(state.clone()), Path(id.clone())).await?;
+    notify_robot(&state, id, before).await;
+    Ok(r)
+}
+
+/// Reported summaries of robot `id`'s runs before a change (empty if the id
+/// is unusable or the runs cannot be listed).
+async fn robot_runs(state: &AppState, id: &str) -> Vec<tobor_model::RunSummary> {
+    if !check_id(id) {
+        return Vec::new();
+    }
+    let st = state.clone();
+    let id = id.to_string();
+    blocking(move || st.runs.robot_runs(&id)).await.unwrap_or_default()
+}
+
+/// After a robot is saved or deleted: a `RunUpdate` for each of its runs
+/// whose `robot_current` changed.
+async fn notify_robot(state: &AppState, id: String, before: Vec<tobor_model::RunSummary>) {
+    let st = state.clone();
+    let _ = tokio::task::spawn_blocking(move || st.runs.robot_changed(&id, &before)).await;
 }
 
 async fn put_course(

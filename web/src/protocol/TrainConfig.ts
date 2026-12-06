@@ -18,13 +18,32 @@ population: number,
  */
 sigma: number, learning_rate: number, weight_decay: number, 
 /**
- * Fresh generated courses each individual runs per generation.
+ * Fresh generated courses each individual runs per generation. May be 0
+ * only when `practice_courses` names at least one course: the run then
+ * practises on saved courses alone (the curriculum difficulty stays at
+ * `terrain.start_difficulty`, since no generated course is trained on).
  */
 courses_per_gen: number, terrain: TerrainConfig, 
 /**
- * Also train on library courses whose role is `train`.
+ * Also train on library courses whose role is `train`. Only consulted
+ * when `practice_courses` is `None`.
  */
 use_library_courses: boolean, 
+/**
+ * Which saved (library) courses this run practises on, by id.
+ *
+ * * `None` (runs created before this field existed, and
+ *   `TrainConfig::default()`): every library course whose role is
+ *   `train`, when `use_library_courses`; courses whose role is `test`
+ *   are held out.
+ * * `Some(ids)`: exactly these courses, whatever their role. Every other
+ *   library course is held out: never trained on, and scored by each
+ *   evaluation (`EvalStats::test`). Ids that are not in the library, or
+ *   whose course is invalid, are skipped.
+ *
+ * The course's `role` is then only the default for a new run's choice.
+ */
+practice_courses: Array<string> | null, 
 /**
  * Hard cap on the time limit of an episode, seconds.
  */

@@ -136,8 +136,13 @@ export class ReplayClient {
   private readonly now: () => number;
   readonly timeoutMs: number;
 
-  constructor(transport: ReplayTransport, cache = new ReplayCache(), opts: { now?: () => number; timeoutMs?: number } = {}) {
+  /**
+   * @param opts.idBase first request id. Every client on the same socket needs
+   *   its own range, so that one never takes another's answers.
+   */
+  constructor(transport: ReplayTransport, cache = new ReplayCache(), opts: { now?: () => number; timeoutMs?: number; idBase?: number } = {}) {
     this.t = transport;
+    this.seq = opts.idBase ?? 1;
     this.cache = cache;
     this.now = opts.now ?? (() => Date.now());
     this.timeoutMs = opts.timeoutMs ?? 30_000;

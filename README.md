@@ -23,8 +23,29 @@ cargo run --release -p tobor-server
 ```
 
 Then open <http://127.0.0.1:7717>. The server listens on this machine only.
-Your robots, courses and training runs are stored in `./data`; the starter
-robots and courses come from `./presets`.
+Your robots, courses and trained brains are stored in `./data`; the
+starter robots and courses come from `./presets`.
+
+## Use
+
+The four tabs are the steps, left to right:
+
+1. **Robots** — design a body (or open a starter one) and test drive it.
+2. **Courses** — draw terrain with a start and a goal and save it.
+3. **Train** — train a brain for the selected robot. You choose what it
+   practises on: generated terrain (fresh every generation, so it learns to
+   cope with terrain in general), any of your saved courses, or both. Saved
+   courses you leave unticked are never practised on and are used to test it.
+   Brains are saved automatically; a new one never replaces another, and you
+   can train any of them more later. One brain trains at a time.
+4. **Run** — send a trained robot down any saved course or random terrain and
+   see how it does.
+
+The robot and course highlighted in the left bar are the ones every tab
+uses. Training runs in the background (the top bar shows it); what moves in
+the arena is always a replay of a saved brain. Each robot shows whether it is
+untrained, training, or trained, wherever it is listed. Hover the small info
+markers for explanations; "How it works" in the top bar gives the overview.
 
 Server options: `--port N`, `--data-dir DIR`, `--presets-dir DIR`,
 `--web-dir DIR`.
@@ -63,6 +84,12 @@ cargo run --release -p tobor-train -- --robot presets/robots/biped.json --course
 
 It prints one line per generation and an `EVAL` line every ten, and writes
 the run to `target/train-runs/<run-id>`. `--help` lists the options.
+
+To practise only on chosen saved courses, with no generated terrain:
+
+```powershell
+cargo run --release -p tobor-train -- --robot presets/robots/rover.json --courses-dir presets/courses --practice ledges --set courses_per_gen=0 --minutes 1
+```
 
 To measure and draw a trained champion's gait (writes an HTML filmstrip):
 

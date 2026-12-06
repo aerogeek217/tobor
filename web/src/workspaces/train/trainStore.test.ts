@@ -37,6 +37,8 @@ const summary = (p: Partial<RunSummary> = {}): RunSummary => ({
   last_checkpoint: null,
   validation_completion: null,
   test_completion: null,
+  champion_completion: null,
+  robot_current: true,
   ...p,
 });
 const gen = (g: number, run_id = "r1"): GenStats => ({
@@ -109,11 +111,14 @@ function setup(runs: RunSummary[] = [summary()]) {
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 describe("train sync", () => {
-  it("selects the active run from Hello and applies live messages that arrive during the fetch", async () => {
+  it("lists the active run from Hello, and applies live messages that arrive while a brain's detail loads", async () => {
     const t = setup();
     const d = t.detail;
     t.sock.push({ type: "hello", protocol_version: 1, threads: 8, active_run: summary() });
-    expect(t.store.getState().selectedId).toBe("r1");
+    // The store does not pick a brain by itself any more: Train picks the current robot's.
+    expect(t.store.getState().selectedId).toBeNull();
+    expect(t.store.getState().runs.map((r) => r.id)).toEqual(["r1"]);
+    t.sync.select("r1");
     expect(t.store.getState().runLoading).toBe(true);
     // Live gens 2 and 3 arrive before the detail (which has 0..2).
     t.sock.push({ type: "gen", stats: gen(2) });
@@ -125,7 +130,7 @@ describe("train sync", () => {
     expect(t.store.getState().runLoading).toBe(false);
     // Then live messages apply directly.
     t.sock.push({ type: "gen", stats: gen(4) });
-    t.sock.push({ type: "eval", stats: { run_id: "r1", generation: 4, validation: { n: 5, completion: 0.4, progress: 0.6 }, validation_trained: { n: 4, completion: 0.5, progress: 0.7 }, validation_bins: [], test: null, test_courses: [] } });
+    t.sock.push({ type: "eval", stats: { run_id: "r1", generation: 4, validation: { n: 5, completion: 0.4, progress: 0.6 }, validation_trained: { n: 4, completion: 0.5, progress: 0.7 }, validation_bins: [], practice_courses: [], test: null, test_courses: [] } });
     t.sock.push({ type: "run_update", run: summary({ generation: 5, last_checkpoint: 4, status: "paused" }) });
     const s = t.store.getState();
     expect(s.run!.detail.gens).toHaveLength(5);
@@ -232,7 +237,42 @@ describe("train sync", () => {
     await flush();
     const s = t.store.getState();
     expect(s.runs.map((r) => r.id)).toEqual(["r2"]);
-    expect(s.selectedId).toBe("r2");
+    // The gone brain is deselected; Train then picks one for the current robot.
+    expect(s.selectedId).toBeNull();
+  });
+
+  it("stops the brain that is training, waits until it reports stopped, then starts the new one", async () => {
+    const t = setup([summary({ id: "busy", status: "running" })]);
+    await t.sync.refreshRuns();
+    const p = t.sync.startReplacing("busy", "rover", FALLBACK_TRAIN_DEFAULTS);
+    await flush();
+    // Only the stop has been sent so far.
+    expect(t.sock.sent.map((m) => m.type)).toEqual(["train_stop"]);
+    t.sock.push({ type: "run_update", run: summary({ id: "busy", status: "stopped" }) });
+    expect(await p).toBeNull();
+    expect(t.sock.sent.map((m) => m.type)).toEqual(["train_stop", "train_start"]);
+    // The old brain is still listed.
+    expect(t.store.getState().runs.some((r) => r.id === "busy")).toBe(true);
+  });
+
+  it("leaves the start unsent and reports the error when the stop fails", async () => {
+    const t = setup([summary({ id: "busy", status: "running" })]);
+    await t.sync.refreshRuns();
+    const p = t.sync.startReplacing("busy", "rover", FALLBACK_TRAIN_DEFAULTS);
+    await flush();
+    t.sock.push({ type: "error", message: "cannot stop", request_id: null, issues: [] });
+    expect(await p).toBe("cannot stop");
+    expect(t.sock.sent.map((m) => m.type)).toEqual(["train_stop"]);
+  });
+
+  it("trains a stopped brain more after stopping the other one", async () => {
+    const t = setup([summary({ id: "busy", status: "paused" }), summary({ id: "old", status: "stopped", created_at: 0 })]);
+    await t.sync.refreshRuns();
+    const p = t.sync.resumeReplacing("busy", "old");
+    await flush();
+    t.sock.push({ type: "run_update", run: summary({ id: "busy", status: "stopped" }) });
+    expect(await p).toBeNull();
+    expect(t.sock.sent.at(-1)).toEqual({ type: "train_resume", run_id: "old" });
   });
 
   it("sends run controls and deletes runs", async () => {

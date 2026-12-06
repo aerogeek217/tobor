@@ -10,6 +10,10 @@ import { emptyCourse } from "../model/course";
 
 const app = () => useApp.getState();
 
+/** Called after a robot is saved or deleted (training status depends on the robot's body). */
+export const robotsChanged = new Set<() => void>();
+const notifyRobotsChanged = () => robotsChanged.forEach((fn) => fn());
+
 function backendOrThrow() {
   const b = app().backend;
   if (!b) throw new BackendError("The library is still loading.");
@@ -51,19 +55,30 @@ export function openRobotCopy(robot: RobotSpec, name: string): boolean {
   return true;
 }
 
-export async function openRobot(id: string) {
+/** Train and Run show the current robot and course; opening one there stays put. */
+const staysPut = () => app().workspace === "train" || app().workspace === "run";
+
+/**
+ * Make a library robot the current robot (the one every tab shows). From
+ * Robots or Courses this also opens the Robots tab; from Train or Run it
+ * stays there. Asks before discarding unsaved edits. Resolves true when the
+ * robot is now current.
+ */
+export async function openRobot(id: string, opts: { stay?: boolean } = {}): Promise<boolean> {
+  const stay = opts.stay ?? staysPut();
   const ed = useRobotEditor.getState();
-  if (ed.history.present.id === id && app().workspace === "build") return;
-  if (ed.history.present.id !== id && !confirmDiscard("robot")) return;
+  if (ed.history.present.id !== id && !confirmDiscard("robot")) return false;
   try {
     if (ed.history.present.id !== id) {
       const r = await backendOrThrow().getRobot(id);
       useRobotEditor.getState().load(r, true);
       useRobotEditor.setState({ selection: [], serverIssues: [], mode: "design" });
     }
-    app().setWorkspace("build");
+    if (!stay) app().setWorkspace("build");
+    return true;
   } catch (e) {
     reportError(e);
+    return false;
   }
 }
 
@@ -76,6 +91,7 @@ export async function saveRobot(): Promise<boolean> {
     useRobotEditor.setState({ serverIssues: [] });
     app().toast(`Saved “${saved.name}”.`, "ok");
     await app().refreshLibrary();
+    notifyRobotsChanged();
     return true;
   } catch (e) {
     if (e instanceof BackendError && e.issues.length) {
@@ -125,6 +141,7 @@ export async function deleteRobot(id: string, name: string) {
     const ed = useRobotEditor.getState();
     if (ed.history.present.id === id) useRobotEditor.setState({ savedJson: null });
     await app().refreshLibrary();
+    notifyRobotsChanged();
   } catch (e) {
     reportError(e);
   }
@@ -147,19 +164,22 @@ export function loadUnsavedCourse(c: CourseSpec): boolean {
   return true;
 }
 
-export async function openCourse(id: string) {
+/** Make a library course the current course (see openRobot). */
+export async function openCourse(id: string, opts: { stay?: boolean } = {}): Promise<boolean> {
+  const stay = opts.stay ?? staysPut();
   const ed = useCourseEditor.getState();
-  if (ed.history.present.id === id && app().workspace === "course") return;
-  if (ed.history.present.id !== id && !confirmDiscard("course")) return;
+  if (ed.history.present.id !== id && !confirmDiscard("course")) return false;
   try {
     if (ed.history.present.id !== id) {
       const c = await backendOrThrow().getCourse(id);
       useCourseEditor.getState().load(c, true);
       useCourseEditor.setState({ selection: [], serverIssues: [] });
     }
-    app().setWorkspace("course");
+    if (!stay) app().setWorkspace("course");
+    return true;
   } catch (e) {
     reportError(e);
+    return false;
   }
 }
 
@@ -171,6 +191,7 @@ export async function saveCourse(): Promise<boolean> {
     useCourseEditor.setState({ serverIssues: [] });
     app().toast(`Saved “${saved.name}”.`, "ok");
     await app().refreshLibrary();
+    notifyRobotsChanged();
     return true;
   } catch (e) {
     if (e instanceof BackendError && e.issues.length) {

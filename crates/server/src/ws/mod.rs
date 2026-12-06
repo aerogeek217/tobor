@@ -129,8 +129,22 @@ async fn run(socket: WebSocket, state: AppState) {
         frames_in_flight: Arc::new(AtomicUsize::new(0)),
     };
 
-    // Writer task.
+    // Subscribe first, so nothing broadcast after the summary below is read
+    // can be missed; then queue Hello before the writer starts, so it is
+    // always the first message (the writer drains the queue before
+    // broadcasts).
     let mut bcast = state.broadcast.subscribe();
+    let runs = state.runs.clone();
+    let active_run = tokio::task::spawn_blocking(move || runs.active_report())
+        .await
+        .unwrap_or(None);
+    out.send(&ServerMsg::Hello {
+        protocol_version: PROTOCOL_VERSION,
+        threads: state.threads,
+        active_run,
+    });
+
+    // Writer task.
     let generation = out.generation.clone();
     let in_flight = out.frames_in_flight.clone();
     let writer = tokio::spawn(async move {
@@ -178,11 +192,6 @@ async fn run(socket: WebSocket, state: AppState) {
         replays: training::Replays::default(),
         state: state.clone(),
     };
-    session.out.send(&ServerMsg::Hello {
-        protocol_version: PROTOCOL_VERSION,
-        threads: state.threads,
-        active_run: state.runs.active_summary(),
-    });
 
     let mut shutdown = state.shutdown.subscribe();
     loop {

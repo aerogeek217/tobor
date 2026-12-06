@@ -110,9 +110,14 @@ always shows exactly what training scored.
   An individual's fitness is its mean over the generation's courses. See
   `FitnessWeights`; `tobor-train gait` measures and draws a champion's gait.
 - **Training distribution**: each generation every individual runs the same K
-  fresh procedurally generated courses (default 6), plus any library courses the
-  user marked `train`. Obstacle sizes scale with the robot's size, so difficulty
-  means the same thing for a small rover and a tall biped.
+  fresh procedurally generated courses (default 6), plus the saved courses
+  chosen for that training session (up to 4 per generation, rotating). Each
+  session picks its own saved courses (`TrainConfig::practice_courses`); a
+  course's "practise on it by default" switch only pre-ticks it. K may be 0,
+  which trains on the chosen saved courses alone: the robot then learns those
+  courses specifically and the difficulty level does not move. Obstacle sizes
+  scale with the robot's size, so difficulty means the same thing for a small
+  rover and a tall biped.
 - **Terrain features**: flat, slopes, rough ground, steps, stairs, gaps, hurdles.
   Each can be switched off per run.
 - **Curriculum**: difficulty 0→1 rises automatically when the champion completes
@@ -124,8 +129,10 @@ always shows exactly what training scored.
   sensor readings, so the brain does not depend on exact physics.
 - **Measuring generalisation** (the headline number): every few generations the
   champion runs (a) a fixed validation set of generated courses whose seeds are
-  never used for training and (b) every library course marked `test`. The UI
-  plots this "unseen" completion rate next to the training score.
+  never used for training, (b) every saved course the session does not
+  practise on (held out), and (c) every saved course it does practise on, to
+  show how well it has learned them. The UI plots the "new terrain" completion
+  rate next to the practice score.
 
 Throughput target: ≥ 1,000,000 physics steps per second across all cores for
 the biped preset.
@@ -185,19 +192,53 @@ Defined in `crates/model/src/protocol.rs`; that file is authoritative.
 
 ## Front end
 
-Three workspaces over one shared canvas viewport (pan, zoom, y-up, grid):
+Four tabs, read left to right as the steps of the workflow, over one shared
+canvas viewport (pan, zoom, y-up, grid). The first two are editors; each tab
+has one "next step" button leading to the tab after it.
 
-- **Build** — tools for bone, wheel, joint, sensor, select/move; inspector for
+- **1 Robots** — tools for bone, wheel, joint, sensor, select/move; inspector for
   motor type, torque, limits, fragile, core; undo/redo; snapping; live validation;
   "Test drive" runs the robot in the playground under keyboard control.
-- **Course** — freehand ground drawing with simplification, point editing,
-  stamps (stairs, gap, ramp, bumps), start and goal flags, train/test role,
-  "Generate" to pull a procedural course at a chosen difficulty, robot silhouette
-  for scale.
-- **Train** — start/pause/stop, collapsed advanced settings, live charts
-  (fitness, completion, difficulty, unseen score), arena replaying the champion
-  on a chosen course, swarm overlay, generation timeline scrubber, brain view
-  with live activations.
+- **2 Courses** — freehand ground drawing with simplification, point editing,
+  stamps (stairs, gap, ramp, bumps), start and goal flags, a "practise on it by
+  default" switch, "Generate" to pull a procedural course at a chosen
+  difficulty, robot silhouette for scale.
+- **3 Train** — the current robot's brains (each one a saved training run).
+  "Train a new brain" opens a dialog: choose what it practises on (generated
+  terrain on or off, and which saved courses), with advanced settings
+  collapsed. Start, pause, stop, "train it more"; live charts; results in
+  three groups (courses it practises on, new terrain it has never practised
+  on, saved courses it has not practised on); an arena replaying the best
+  brain on the current course, variations overlay, generation timeline
+  scrubber, brain view with live activations.
+- **4 Run** — the current robot, one of its brains, and the current course or
+  random terrain; the outcome is stated in plain words; "try every saved
+  course" fills a results table.
+
+Rules the interface keeps:
+
+- **One current robot and one current course** for the whole app. The library
+  highlight shows them and every picker is a view of the same state, so no
+  tab can show a different robot from the one selected.
+- **Training and replay are separate things.** Training runs in the background
+  on the server; a top-bar indicator shows it on every tab. The arena only
+  ever shows a replay, is labelled as one, plays once and rests on its
+  outcome.
+- **Brains are saved automatically** and a new one never replaces another.
+  Only one trains at a time; starting another offers to stop the first.
+- **Explanations live in tooltips.** Panels show labels, values, results and
+  messages that need action; a small info marker shows where an explanation
+  is available.
+- Both editors have Save and an undoable Revert to the saved version.
+
+Every robot shows its training status wherever it is listed: untrained,
+training now, trained (with how often it reaches the goal on new terrain), or
+trained on an earlier version of its body (`RunSummary::robot_current`).
+
+The interface uses plain words for the trainer's terms: brain (a run and its
+champion), best brain (champion), variations (population), score (fitness),
+new terrain (validation set), saved courses it has not practised on
+(held-out library courses), not training (stopped).
 
 ## Build order
 

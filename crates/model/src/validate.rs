@@ -332,8 +332,25 @@ pub fn validate_train_config(c: &TrainConfig) -> Vec<Issue> {
     if !in_range(c.weight_decay, 0.0, 1.0) {
         r.error(t, "Weight decay must be between 0 and 1.");
     }
-    if c.courses_per_gen == 0 || c.courses_per_gen > 64 {
-        r.error(t, "Courses per generation must be from 1 to 64.");
+    let practises = c.practice_courses.as_ref().is_some_and(|ids| !ids.is_empty());
+    if c.courses_per_gen > 64 {
+        r.error(t, "Generated courses per generation must be at most 64.");
+    } else if c.courses_per_gen == 0 && !practises {
+        r.error(
+            t,
+            "Nothing to practise on: choose at least one saved course, or use at least one generated course per generation.",
+        );
+    }
+    if let Some(ids) = &c.practice_courses {
+        if ids.len() > MAX_PRACTICE_COURSES {
+            r.error(
+                t,
+                format!("At most {MAX_PRACTICE_COURSES} saved courses can be practised on."),
+            );
+        }
+        if ids.iter().any(|id| id.is_empty()) {
+            r.error(t, "A practice course has an empty id.");
+        }
     }
     if !in_range(c.max_episode_secs, 1.0, 600.0) {
         r.error(t, "Episode time limit must be between 1 and 600 seconds.");

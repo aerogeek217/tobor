@@ -2,7 +2,9 @@ import { useEffect } from "react";
 import { selectServerReady, useApp, type Workspace } from "./state/appStore";
 import { useRobotEditor } from "./state/robotStore";
 import { useCourseEditor } from "./state/courseStore";
-import { isDirty } from "./state/docStore";
+import { canRevert, isDirty } from "./state/docStore";
+import { Tip } from "./components/Tip";
+import { TrainingIndicator } from "./components/TrainingIndicator";
 import { initialRobot, saveCourse, saveRobot } from "./state/library";
 import { LibraryPanel } from "./components/LibraryPanel";
 import { Icon, Mark } from "./components/icons";
@@ -10,13 +12,18 @@ import { isTyping } from "./components/WorldCanvas";
 import { BuildWorkspace } from "./workspaces/build/BuildWorkspace";
 import { CourseWorkspace } from "./workspaces/course/CourseWorkspace";
 import { TrainWorkspace } from "./workspaces/train/TrainWorkspace";
-import { TrainThisRobotButton, WatchHereButton } from "./workspaces/train/links";
+import { RunRobotHereButton, TrainThisRobotButton } from "./workspaces/train/links";
+import { RunWorkspace } from "./workspaces/run/RunWorkspace";
+import { HowItWorks, useHowItWorks } from "./components/HowItWorks";
+import { startTrainingSync } from "./workspaces/train/sync";
 import { ws } from "./state/appStore";
 
-const WORKSPACES: Array<{ id: Workspace; label: string; key: string }> = [
-  { id: "build", label: "Build", key: "1" },
-  { id: "course", label: "Course", key: "2" },
-  { id: "train", label: "Train", key: "3" },
+/** The four steps of the workflow, in order. */
+export const WORKSPACES: Array<{ id: Workspace; label: string; key: string; desc: string }> = [
+  { id: "build", label: "Robots", key: "1", desc: "Design a robot's body and test drive it." },
+  { id: "course", label: "Courses", key: "2", desc: "Draw terrain with a start and a goal." },
+  { id: "train", label: "Train", key: "3", desc: "Let a robot practise until its brain works." },
+  { id: "run", label: "Run", key: "4", desc: "Send a trained robot down any course." },
 ];
 
 function ConnectionBadge() {
@@ -67,17 +74,30 @@ function DocName() {
   const robotDirty = useRobotEditor(isDirty);
   const courseName = useCourseEditor((s) => s.history.present.name);
   const courseDirty = useCourseEditor(isDirty);
-  if (ws === "train") return null;
+  const robotRevertable = useRobotEditor(canRevert);
+  const courseRevertable = useCourseEditor(canRevert);
+  if (ws === "train" || ws === "run") return null;
   const [name, dirty, save] = ws === "build" ? [robotName, robotDirty, saveRobot] : [courseName, courseDirty, saveCourse];
+  const revertable = ws === "build" ? robotRevertable : courseRevertable;
+  const revert = () => (ws === "build" ? useRobotEditor.getState().revert() : useCourseEditor.getState().revert());
   return (
     <div className="docname">
       <span className="label">{ws === "build" ? "robot" : "course"}</span>
       <b>{name || "Untitled"}</b>
       {dirty && <span className="dirty-dot" title="Unsaved changes" />}
-      <button className={`btn small ${dirty ? "primary" : "ghost"}`} onClick={() => void save()} title="Save (Ctrl+S)">
-        {Icon.save} Save
-      </button>
-      {ws === "build" ? <TrainThisRobotButton /> : <WatchHereButton />}
+      <Tip text="Save (Ctrl+S)">
+        <button className={`btn small ${dirty ? "primary" : "ghost"}`} onClick={() => void save()}>
+          {Icon.save} Save
+        </button>
+      </Tip>
+      {revertable && (
+        <Tip text="Discard unsaved changes and go back to the saved version (Ctrl+Z brings them back)">
+          <button className="btn small ghost" onClick={revert}>
+            {Icon.undo} Revert
+          </button>
+        </Tip>
+      )}
+      {ws === "build" ? <TrainThisRobotButton /> : <RunRobotHereButton />}
     </div>
   );
 }
@@ -99,12 +119,14 @@ function Toasts() {
 export function App() {
   const workspace = useApp((s) => s.workspace);
   const setWorkspace = useApp((s) => s.setWorkspace);
+  const howItWorks = useHowItWorks();
 
   useEffect(() => {
     void useApp
       .getState()
       .init()
       .then(() => {
+        startTrainingSync();
         // Open starter documents so neither editor starts blank.
         const { robots, courses } = useApp.getState();
         const r = useRobotEditor.getState();
@@ -127,7 +149,8 @@ export function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.altKey && ["1", "2", "3"].includes(e.key)) {
+      // 1–4 (or Alt+1–4) switch steps; Test drive's own keys stop propagation first.
+      if (["1", "2", "3", "4"].includes(e.key) && !e.ctrlKey && !e.metaKey && (e.altKey || !isTyping())) {
         setWorkspace(WORKSPACES[Number(e.key) - 1].id);
         e.preventDefault();
       }
@@ -152,16 +175,24 @@ export function App() {
             TOB<em>O</em>R
           </span>
         </div>
-        <nav className="tabs">
-          {WORKSPACES.map((w) => (
-            <button key={w.id} className={`tab${workspace === w.id ? " on" : ""}`} onClick={() => setWorkspace(w.id)} title={`Alt+${w.key}`}>
-              {w.label}
-              <kbd>{w.key}</kbd>
-            </button>
+        <nav className="tabs steps">
+          {WORKSPACES.map((w, i) => (
+            <Tip key={w.id} text={`${w.desc} (key ${w.key})`}>
+              <button className={`tab step${workspace === w.id ? " on" : ""}`} onClick={() => setWorkspace(w.id)}>
+                <span className="step-num">{i + 1}</span>
+                <span className="step-text">
+                  <b>{w.label}</b>
+                </span>
+              </button>
+            </Tip>
           ))}
         </nav>
         <DocName />
         <div className="spacer" />
+        <TrainingIndicator />
+        <button className="btn small ghost" onClick={() => howItWorks.show()}>
+          How it works
+        </button>
         <ConnectionBadge />
       </header>
       <div className="body">
@@ -169,8 +200,10 @@ export function App() {
         {workspace === "build" && <BuildWorkspace />}
         {workspace === "course" && <CourseWorkspace />}
         {workspace === "train" && <TrainWorkspace />}
+        {workspace === "run" && <RunWorkspace />}
       </div>
       <Toasts />
+      {howItWorks.open && <HowItWorks onClose={howItWorks.hide} />}
     </div>
   );
 }

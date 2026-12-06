@@ -217,6 +217,13 @@ pub fn latest_completions(evals: &[EvalStats]) -> (Option<f32>, Option<f32>) {
     }
 }
 
+/// `GenStats::champion_completion` of the newest generation in a history.
+pub fn latest_champion_completion(gens: &[GenStats]) -> Option<f32> {
+    gens.iter()
+        .max_by_key(|g| g.generation)
+        .map(|g| g.champion_completion)
+}
+
 /// A new run id: `YYYYMMDD-HHMMSS-<robot>` in UTC (sorts by creation time),
 /// with `-2`, `-3`, … appended if taken. Always passes `store::check_id`.
 pub fn new_run_id(runs_dir: &Path, robot_id: &str, unix_secs: f64) -> String {

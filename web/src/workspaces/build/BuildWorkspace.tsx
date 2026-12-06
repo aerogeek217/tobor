@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, type ReactNode } from "react";
 import { useRobotEditor, type BuildTool } from "../../state/robotStore";
+import { InfoTip } from "../../components/Tip";
 import { selectServerReady, useApp } from "../../state/appStore";
 import { WorldCanvas, isTyping } from "../../components/WorldCanvas";
 import { Icon } from "../../components/icons";
@@ -312,10 +313,16 @@ export function BuildWorkspace() {
             <Section title="Issues" collapsible right={<IssueBadges issues={issues} />}>
               <IssuesList issues={issues} onPick={pickTarget} />
             </Section>
-            <Section title="Brain I/O" collapsible right={<IoTotals layout={layout} />}>
-              <p className="note" style={{ marginTop: 0 }}>
-                What the brain will see and control, in order (default brain: 1.5 Hz clock). Click a row to select its joint or sensor.
-              </p>
+            <Section
+              title={
+                <>
+                  Brain I/O
+                  <InfoTip text="What the brain will see and control, in order (default brain: 1.5 Hz clock). Click a row to select its joint or sensor." />
+                </>
+              }
+              collapsible
+              right={<IoTotals layout={layout} />}
+            >
               <BrainIoList layout={layout} highlight={ioHighlight} />
             </Section>
           </>

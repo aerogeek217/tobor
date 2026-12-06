@@ -30,6 +30,11 @@ OPTIONS:
   --lr X                shorthand for --set learning_rate=X
   --courses-dir DIR     load every *.json course in DIR as the library
   --no-library          shorthand for --set use_library_courses=false
+  --practice ID[,ID...] practise on exactly these library courses (by id), whatever their
+                        role; every other library course is held out and scored by each
+                        evaluation (shorthand for --set practice_courses=[\"ID\",...]).
+                        With --set courses_per_gen=0 the run trains on them alone (no
+                        generated terrain; the curriculum stays at its start difficulty)
   --generations N       stop after N generations in total
   --minutes M           stop after M minutes of wall-clock in this invocation
   --threads N           rayon worker threads (default: all)
@@ -99,6 +104,17 @@ fn parse_args() -> Args {
             "--sigma" => a.sets.push(("sigma".into(), val())),
             "--lr" => a.sets.push(("learning_rate".into(), val())),
             "--no-library" => a.sets.push(("use_library_courses".into(), "false".into())),
+            "--practice" => {
+                let ids: Vec<String> = val()
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if ids.is_empty() {
+                    die("--practice needs at least one course id");
+                }
+                a.sets.push(("practice_courses".into(), serde_json::to_string(&ids).expect("serialisable")));
+            }
             "--courses-dir" => a.courses_dir = Some(val().into()),
             "--generations" => a.generations = Some(num(val()) as u32),
             "--minutes" => a.minutes = Some(num(val())),
@@ -183,6 +199,15 @@ fn load_courses(dir: &Path) -> Vec<CourseSpec> {
     out
 }
 
+/// `[a, b]` (or `none`) from course ids.
+fn id_list(courses: &[&CourseSpec]) -> String {
+    if courses.is_empty() {
+        "none".into()
+    } else {
+        format!("[{}]", courses.iter().map(|c| c.id.as_str()).collect::<Vec<_>>().join(", "))
+    }
+}
+
 fn end_code(e: EndReason) -> &'static str {
     match e {
         EndReason::Reached => "reached",
@@ -229,6 +254,12 @@ fn eval_lines(e: &EvalStats, t: &Trainer, quiet: bool) -> String {
     } else {
         s += " | test none";
     }
+    if !e.practice_courses.is_empty() {
+        let n = e.practice_courses.len();
+        let done = e.practice_courses.iter().filter(|c| c.result.reached).count();
+        let progress = e.practice_courses.iter().map(|c| c.result.progress as f64).sum::<f64>() / n as f64;
+        s += &format!(" | practice {done}/{n} progress {progress:.3}");
+    }
     s += " | bins";
     for b in &e.validation_bins {
         s += &format!(" {}", frac(b));
@@ -245,6 +276,16 @@ fn eval_lines(e: &EvalStats, t: &Trainer, quiet: bool) -> String {
         s += &format!(" {k}:{n}");
     }
     if !quiet {
+        for c in &e.practice_courses {
+            s += &format!(
+                "
+     practice {:<24} {:<8} progress {:.3} {:>5.1}s",
+                c.course_id.as_deref().unwrap_or("?"),
+                end_code(c.result.end),
+                c.result.progress,
+                c.result.secs
+            );
+        }
         for c in &e.test_courses {
             s += &format!(
                 "
@@ -549,9 +590,21 @@ fn main() {
 
     let history = out.join("history.jsonl");
     let cfg = trainer.config().clone();
-    let lib = trainer.library();
+    if let Some(ids) = &cfg.practice_courses {
+        let missing: Vec<&str> = ids
+            .iter()
+            .map(String::as_str)
+            .filter(|id| !trainer.practice_courses().iter().any(|c| c.id == *id))
+            .collect();
+        if !missing.is_empty() {
+            eprintln!(
+                "warning: not practising on {} (not in the library, or invalid)",
+                missing.join(", ")
+            );
+        }
+    }
     println!(
-        "run {} | robot {} (scale {:.2} m, {} inputs, {} outputs) | brain {:?} clock {} Hz, {} params | pop {} sigma {} lr {} wd {} | {} courses/gen x {:.0} scales, {} s limit | library train {} test {} (use: {}) | {} threads | out {}",
+        "run {} | robot {} (scale {:.2} m, {} inputs, {} outputs) | brain {:?} clock {} Hz, {} params | pop {} sigma {} lr {} wd {} | {} generated courses/gen x {:.0} scales, {} s limit | practise {} | held out {} | {} threads | out {}",
         trainer.run_id(),
         trainer.robot().id,
         trainer.robot().scale(),
@@ -567,9 +620,8 @@ fn main() {
         cfg.courses_per_gen,
         cfg.terrain.course_length_scales,
         cfg.max_episode_secs,
-        lib.iter().filter(|c| c.role == tobor_model::CourseRole::Train).count(),
-        lib.iter().filter(|c| c.role == tobor_model::CourseRole::Test).count(),
-        cfg.use_library_courses,
+        id_list(&trainer.practice_courses()),
+        id_list(&trainer.held_out_courses()),
         rayon::current_num_threads(),
         out.display(),
     );

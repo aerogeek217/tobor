@@ -130,11 +130,29 @@ pub struct TrainConfig {
     pub sigma: f32,
     pub learning_rate: f32,
     pub weight_decay: f32,
-    /// Fresh generated courses each individual runs per generation.
+    /// Fresh generated courses each individual runs per generation. May be 0
+    /// only when `practice_courses` names at least one course: the run then
+    /// practises on saved courses alone (the curriculum difficulty stays at
+    /// `terrain.start_difficulty`, since no generated course is trained on).
     pub courses_per_gen: u32,
     pub terrain: TerrainConfig,
-    /// Also train on library courses whose role is `train`.
+    /// Also train on library courses whose role is `train`. Only consulted
+    /// when `practice_courses` is `None`.
     pub use_library_courses: bool,
+    /// Which saved (library) courses this run practises on, by id.
+    ///
+    /// * `None` (runs created before this field existed, and
+    ///   `TrainConfig::default()`): every library course whose role is
+    ///   `train`, when `use_library_courses`; courses whose role is `test`
+    ///   are held out.
+    /// * `Some(ids)`: exactly these courses, whatever their role. Every other
+    ///   library course is held out: never trained on, and scored by each
+    ///   evaluation (`EvalStats::test`). Ids that are not in the library, or
+    ///   whose course is invalid, are skipped.
+    ///
+    /// The course's `role` is then only the default for a new run's choice.
+    #[serde(default)]
+    pub practice_courses: Option<Vec<String>>,
     /// Hard cap on the time limit of an episode, seconds.
     pub max_episode_secs: f32,
     /// Each episode's time limit is the time needed to cover the course's
@@ -261,6 +279,7 @@ impl Default for TrainConfig {
                 auto_curriculum: true,
             },
             use_library_courses: true,
+            practice_courses: None,
             // Time limits scale with course length and robot size; the cap
             // only matters for very long courses.
             max_episode_secs: 120.0,
@@ -429,6 +448,10 @@ pub struct EvalStats {
     /// `VALIDATION_TRAINED_MIN` easiest ones): generalisation to unseen
     /// terrain of the kind the brain has been trained on. This is the
     /// headline number (`RunSummary::validation_completion`).
+    ///
+    /// A run with no generated courses (`courses_per_gen == 0`) has no
+    /// curriculum level, so for it this is the whole validation set (equal
+    /// to `validation`).
     #[serde(default)]
     pub validation_trained: SetScore,
     /// Validation completion in four equal difficulty bins over
@@ -437,10 +460,18 @@ pub struct EvalStats {
     /// histories written before this field existed.
     #[serde(default)]
     pub validation_bins: Vec<SetScore>,
-    /// Library courses with role `test`; `None` if there are none.
+    /// The held-out library courses: those the run does not practise on (see
+    /// `TrainConfig::practice_courses`; for older runs, the courses with role
+    /// `test`). `None` if there are none.
     pub test: Option<SetScore>,
-    /// Per-course detail for the `test` set.
+    /// Per-course detail for the `test` set, in library order.
     pub test_courses: Vec<CourseScore>,
+    /// The champion's result on each library course the run practises on, in
+    /// library order. These are *seen* courses: how well it has learned them,
+    /// not a generalisation measurement. Empty when the run practises on no
+    /// library course, and in histories written before this field existed.
+    #[serde(default)]
+    pub practice_courses: Vec<CourseScore>,
 }
 
 impl EvalStats {
@@ -508,6 +539,18 @@ pub struct RunSummary {
     pub validation_completion: Option<f32>,
     /// Latest held-out test-course completion, if any test courses exist.
     pub test_completion: Option<f32>,
+    /// `GenStats::champion_completion` of the latest generation: the fraction
+    /// of the courses it is practising on that the champion finished. `None`
+    /// before the first generation.
+    #[serde(default)]
+    pub champion_completion: Option<f32>,
+    /// True while the library still holds a robot with `robot_id` whose body
+    /// (everything except its name) is identical to the snapshot this run
+    /// trains. False once that robot has been edited or deleted: the run's
+    /// brain then belongs to an earlier body. The server computes this each
+    /// time it reports a summary; the stored value means nothing.
+    #[serde(default)]
+    pub robot_current: bool,
 }
 
 /// Everything about a run, as returned by `GET /api/runs/{id}`.

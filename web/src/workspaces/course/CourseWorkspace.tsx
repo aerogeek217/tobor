@@ -7,7 +7,8 @@ import { useApp } from "../../state/appStore";
 import { loadUnsavedCourse } from "../../state/library";
 import { WorldCanvas, isTyping } from "../../components/WorldCanvas";
 import { Icon } from "../../components/icons";
-import { NumberField, Section, Segmented, TextField } from "../../components/fields";
+import { NumberField, Section, Switch, TextField } from "../../components/fields";
+import { InfoTip } from "../../components/Tip";
 import { IssueBadges, IssuesList } from "../../components/IssuesList";
 import { drawGrid } from "../../render/grid";
 import { drawCourse } from "../../render/drawCourse";
@@ -217,7 +218,7 @@ function GeneratePanel() {
     <Section title="Generate" collapsible defaultOpen={false} right={!server ? <span className="role-chip">server</span> : null}>
       {!server && (
         <p className="note box" style={{ marginTop: 0 }}>
-          The procedural generator runs on the Tobor server, which is not running. Start it with <code>cargo run --release -p tobor-server</code>.
+          Needs the Tobor server.
         </p>
       )}
       <fieldset disabled={!server || busy} style={{ border: 0, padding: 0, margin: 0, opacity: server ? 1 : 0.5 }}>
@@ -296,23 +297,18 @@ function CourseInspector() {
           <span className="mono" style={{ color: "var(--muted)" }}>{c.id}</span>
         </div>
         <TextField label="name" value={c.name} onChange={(v) => edit((d) => ({ ...d, name: v }))} />
-        <div className="field">
-          <span className="label">role</span>
-          <Segmented
-            full
-            value={c.role}
-            onChange={(role) => edit((d) => ({ ...d, role }))}
-            options={[
-              { value: "train", label: "Train" },
-              { value: "test", label: "Test · held out" },
-            ]}
+        <div className="row" style={{ marginTop: 10 }}>
+          <Switch
+            checked={c.role === "train"}
+            onChange={(on) => edit((d) => ({ ...d, role: on ? "train" : "test" }))}
+            label={
+              <>
+                Practise on it by default
+                <InfoTip text="On: ticked for practice when you train a new brain (you can untick it there). Off: held out, used to test a robot on a course it has never practised." />
+              </>
+            }
           />
         </div>
-        <p className="note">
-          {c.role === "train"
-            ? "Train courses may be mixed into training alongside generated terrain."
-            : "Test courses are never trained on. They only measure how well a brain handles terrain it has never seen: the headline “unseen” score."}
-        </p>
         <div className="grid2" style={{ marginTop: 10 }}>
           <NumberField label="goal radius" unit="m" value={c.goal_radius} min={0.05} max={10} step={0.05} precision={2} {...scrub} onChange={(v) => edit((d) => ({ ...d, goal_radius: v }))} />
           <div className="field">
@@ -326,7 +322,12 @@ function CourseInspector() {
           <NumberField label="start x" unit="m" value={c.start.x} step={0.1} {...scrub} onChange={(v) => edit((d) => ({ ...d, start: C.snapToGround(d, { x: v, y: d.start.y + 0.3 }) }))} />
           <NumberField label="goal x" unit="m" value={c.goal.x} step={0.1} {...scrub} onChange={(v) => edit((d) => ({ ...d, goal: C.snapToGround(d, { x: v, y: d.goal.y + 0.3 }) }))} />
         </div>
-        {c.goal.x < c.start.x && <p className="note">Runs right-to-left: the simulator mirrors it so robots always travel toward +x.</p>}
+        {c.goal.x < c.start.x && (
+          <p className="note">
+            runs right to left
+            <InfoTip text="The simulator mirrors it so robots always travel to the right." />
+          </p>
+        )}
         <div style={{ marginTop: 10 }}>
           <div className="stat">
             terrain lines <b>{c.terrain.length} ({ground} ground)</b>

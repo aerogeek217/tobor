@@ -7,8 +7,13 @@ import * as lib from "../state/library";
 import { Icon } from "./icons";
 import { robotBounds } from "../model/robot";
 import { courseBounds } from "../model/course";
+import { useTrain } from "../workspaces/train/trainStore";
+import { trainArena } from "../workspaces/train/arenaStore";
+import { runArena } from "../workspaces/run/runStore";
+import { setLibraryOpen } from "../state/appStore";
+import { robotTraining, trainingShort, trainingText } from "../workspaces/train/robotStatus";
 
-function RobotThumb({ r }: { r: RobotSpec }) {
+export function RobotThumb({ r }: { r: RobotSpec }) {
   const b = robotBounds(r);
   if (!Number.isFinite(b.minX)) return <svg className="lib-thumb" />;
   const w = Math.max(b.maxX - b.minX, 0.01);
@@ -39,7 +44,7 @@ function RobotThumb({ r }: { r: RobotSpec }) {
   );
 }
 
-function CourseThumb({ c }: { c: CourseSpec }) {
+export function CourseThumb({ c }: { c: CourseSpec }) {
   const b = courseBounds(c);
   const w = Math.max(b.maxX - b.minX, 0.01);
   const h = Math.max(b.maxY - b.minY, 0.01);
@@ -61,6 +66,11 @@ function Item<T extends { id: string; name: string }>(p: {
   open: boolean;
   thumb: React.ReactNode;
   meta?: React.ReactNode;
+  /** Show the "open" highlight dimmed (it is current but not what is being shown). */
+  dim?: boolean;
+  /** A second line under the name (e.g. a robot's training status). */
+  sub?: React.ReactNode;
+  subTitle?: string;
   onOpen(): void;
   onRename(name: string): void;
   onDuplicate(): void;
@@ -68,7 +78,7 @@ function Item<T extends { id: string; name: string }>(p: {
 }) {
   const [editing, setEditing] = useState(false);
   return (
-    <div className={`lib-item${p.open ? " open" : ""}`} onClick={() => !editing && p.onOpen()} onDoubleClick={() => setEditing(true)} title={p.item.id}>
+    <div className={`lib-item${p.open ? " open" : ""}${p.open && p.dim ? " dim" : ""}`} onClick={() => !editing && p.onOpen()} onDoubleClick={() => setEditing(true)} title={p.item.id}>
       {p.thumb}
       {editing ? (
         <input
@@ -86,7 +96,14 @@ function Item<T extends { id: string; name: string }>(p: {
           }}
         />
       ) : (
-        <span className="name">{p.item.name}</span>
+        <span className="namecol">
+          <span className="name">{p.item.name}</span>
+          {p.sub && (
+            <span className="sub" title={p.subTitle}>
+              {p.sub}
+            </span>
+          )}
+        </span>
       )}
       {!editing && (
         <>
@@ -111,16 +128,22 @@ function Item<T extends { id: string; name: string }>(p: {
 export function LibraryPanel() {
   const robots = useApp((s) => s.robots);
   const courses = useApp((s) => s.courses);
+  const runs = useTrain((s) => s.runs);
+  // Train and Run can show generated terrain instead of the current course:
+  // then the course highlight is dimmed, so the list does not claim it.
+  const ws = useApp((s) => s.workspace);
+  const trainOverride = trainArena.useArena((s) => s.course?.kind === "generated");
+  const runOverride = runArena.useArena((s) => s.course?.kind === "generated");
+  const courseDimmed = (ws === "train" && trainOverride) || (ws === "run" && runOverride);
   const open = useApp((s) => s.libraryOpen);
   const kind = useApp((s) => s.backendKind);
-  const setApp = useApp((s) => s.set);
   const robotId = useRobotEditor((s) => s.history.present.id);
   const courseId = useCourseEditor((s) => s.history.present.id);
 
   if (!open) {
     return (
       <aside className="library collapsed">
-        <button className="icon-btn" style={{ margin: "10px 6px" }} title="Show library" onClick={() => setApp({ libraryOpen: true })}>
+        <button className="icon-btn" style={{ margin: "10px 6px" }} title="Show library" onClick={() => setLibraryOpen(true)}>
           {Icon.library}
         </button>
       </aside>
@@ -135,7 +158,7 @@ export function LibraryPanel() {
             <button className="icon-btn" title="New robot" onClick={lib.newRobot}>
               {Icon.plus}
             </button>
-            <button className="icon-btn" title="Hide library" onClick={() => setApp({ libraryOpen: false })} style={{ transform: "rotate(180deg)" }}>
+            <button className="icon-btn" title="Hide library" onClick={() => setLibraryOpen(false)} style={{ transform: "rotate(180deg)" }}>
               {Icon.chevron}
             </button>
           </span>
@@ -148,6 +171,8 @@ export function LibraryPanel() {
               open={r.id === robotId}
               thumb={<RobotThumb r={r} />}
               meta={`${r.parts.length}p`}
+              sub={trainingShort(robotTraining(r.id, runs))}
+              subTitle={trainingText(robotTraining(r.id, runs))}
               onOpen={() => void lib.openRobot(r.id)}
               onRename={(n) => void lib.renameRobot(r.id, n)}
               onDuplicate={() => void lib.duplicateRobot(r.id)}
@@ -170,8 +195,15 @@ export function LibraryPanel() {
               key={c.id}
               item={c}
               open={c.id === courseId}
+              dim={courseDimmed}
               thumb={<CourseThumb c={c} />}
-              meta={<span className={`role-chip ${c.role}`}>{c.role}</span>}
+              meta={
+                c.role === "train" ? (
+                  <span className="role-chip train" title="Ticked for practice by default when you start a new training session">
+                    practice
+                  </span>
+                ) : undefined
+              }
               onOpen={() => void lib.openCourse(c.id)}
               onRename={(n) => void lib.renameCourse(c.id, n)}
               onDuplicate={() => void lib.duplicateCourse(c.id)}

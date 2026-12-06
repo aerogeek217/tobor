@@ -25,6 +25,7 @@ export const FALLBACK_TRAIN_DEFAULTS: TrainConfig = {
     auto_curriculum: true,
   },
   use_library_courses: true,
+  practice_courses: null,
   max_episode_secs: 120,
   min_avg_speed: 0.05,
   fitness: { finish_bonus: 1, speed_bonus: 0.5, effort_penalty: 0.05, fall_penalty: 0.1, posture_penalty: 4, slip_penalty: 2, smoothness_penalty: 1 },
@@ -86,7 +87,6 @@ export const ADVANCED_FIELDS: NumericFieldDef[] = [
   { key: "learning_rate", group: "optimiser", label: "Learning rate", help: "How big a step the brain takes toward better trials each generation.", min: 0.0001, max: 0.5, step: 0.005, precision: 4 },
   { key: "weight_decay", group: "optimiser", label: "Weight decay", help: "Gently pulls weights toward zero so the brain stays simple and generalises.", min: 0, max: 0.1, step: 0.001, precision: 4 },
   { key: "clock_hz", group: "optimiser", label: "Clock", help: "Frequency of the rhythmic clock inputs, a metronome for gaits. 0 removes them.", min: 0, max: 10, step: 0.1, precision: 2, unit: "Hz" },
-  { key: "courses_per_gen", group: "episodes", label: "Courses per generation", help: "Fresh generated courses every trial brain runs each generation. More is fairer but slower.", min: 1, max: 64, step: 1, precision: 0, integer: true },
   { key: "course_length_scales", group: "episodes", label: "Course length", help: "Start-to-goal distance of generated courses, in robot heights.", min: 2, max: 500, step: 1, precision: 1, unit: "× size" },
   { key: "max_difficulty", group: "episodes", label: "Max difficulty", help: "The curriculum never goes above this level.", min: 0, max: 1, step: 0.05, precision: 2 },
   { key: "min_avg_speed", group: "episodes", label: "Slowest allowed pace", help: "Each attempt gets the time it takes to cover its course at this average speed (a fraction of the robot's natural walking speed). 0 = always use the cap below.", min: 0, max: 2, step: 0.01, precision: 3, unit: "× ref" },
@@ -106,6 +106,19 @@ export const ADVANCED_FIELDS: NumericFieldDef[] = [
   { key: "seed", group: "bookkeeping", label: "Seed", help: "Random seed. The same seed and settings reproduce the same run.", min: 0, max: 4294967295, step: 1, precision: 0, integer: true },
 ];
 
+/** Shown with the generated-terrain switch, not under Advanced. */
+export const COURSES_PER_GEN_FIELD: NumericFieldDef = {
+  key: "courses_per_gen",
+  group: "episodes",
+  label: "Generated courses per generation",
+  help: "How many freshly generated courses every variation of the brain tries each generation. More is fairer but slower.",
+  min: 1,
+  max: 64,
+  step: 1,
+  precision: 0,
+  integer: true,
+};
+
 export const GROUP_LABELS: Record<NumericFieldDef["group"], string> = {
   optimiser: "Learning",
   episodes: "Courses & episodes",
@@ -122,12 +135,31 @@ export interface ConfigForm {
   auto_curriculum: boolean;
   start_difficulty: number;
   use_library_courses: boolean;
+  /** Practise on terrain generated fresh each generation. */
+  generatedTerrain: boolean;
+  /** Saved courses it practises on (ticked); the rest are held out to test it. */
+  practiceCourses: string[];
   hidden: string;
   numbers: Record<NumericKey, number>;
 }
 
-export function toForm(c: TrainConfig): ConfigForm {
+/**
+ * The saved courses a config practises on: `practice_courses` when set,
+ * otherwise (older sessions) the courses whose role is "train".
+ */
+export function practiceIds(c: TrainConfig, library: Array<{ id: string; role: string }>): string[] {
+  if (c.practice_courses) return c.practice_courses.slice();
+  return c.use_library_courses ? library.filter((x) => x.role === "train").map((x) => x.id) : [];
+}
+
+/**
+ * The form for a config. `library` supplies the default ticks (role "train")
+ * when the config does not name its practice courses.
+ */
+export function toForm(c: TrainConfig, library: Array<{ id: string; role: string }> = []): ConfigForm {
   return {
+    generatedTerrain: c.courses_per_gen > 0,
+    practiceCourses: practiceIds(c, library),
     population: c.population,
     features: c.terrain.features.slice(),
     auto_curriculum: c.terrain.auto_curriculum,
@@ -139,7 +171,8 @@ export function toForm(c: TrainConfig): ConfigForm {
       learning_rate: c.learning_rate,
       weight_decay: c.weight_decay,
       clock_hz: c.brain.clock_hz,
-      courses_per_gen: c.courses_per_gen,
+      // Keep a sensible count to switch generated terrain back on with.
+      courses_per_gen: c.courses_per_gen > 0 ? c.courses_per_gen : 6,
       course_length_scales: c.terrain.course_length_scales,
       max_difficulty: c.terrain.max_difficulty,
       max_episode_secs: c.max_episode_secs,
@@ -187,6 +220,7 @@ export function validateForm(f: ConfigForm): FormProblem[] {
   }
   if (parseHidden(f.hidden) === null) p.push({ field: "hidden", message: "Hidden layers: up to 8 whole numbers between 1 and 1024, e.g. 32, 32." });
   if (f.start_difficulty > f.numbers.max_difficulty) p.push({ field: "start_difficulty", message: "Start difficulty is above the maximum difficulty." });
+  if (!f.generatedTerrain && f.practiceCourses.length === 0) p.push({ field: "practice", message: "Tick at least one saved course to practise on, or switch generated terrain on." });
   return p;
 }
 
@@ -208,7 +242,7 @@ export function fromForm(f: ConfigForm, base: TrainConfig): TrainConfig {
     sigma: n.sigma,
     learning_rate: n.learning_rate,
     weight_decay: n.weight_decay,
-    courses_per_gen: int(n.courses_per_gen),
+    courses_per_gen: f.generatedTerrain ? int(n.courses_per_gen) : 0,
     terrain: {
       ...base.terrain,
       features,
@@ -217,7 +251,8 @@ export function fromForm(f: ConfigForm, base: TrainConfig): TrainConfig {
       max_difficulty: n.max_difficulty,
       auto_curriculum: f.auto_curriculum,
     },
-    use_library_courses: f.use_library_courses,
+    use_library_courses: f.practiceCourses.length > 0,
+    practice_courses: f.practiceCourses.slice(),
     max_episode_secs: n.max_episode_secs,
     min_avg_speed: n.min_avg_speed,
     fitness: {

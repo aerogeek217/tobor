@@ -6,8 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { BrainSnapshot } from "../../api/types";
 import { theme } from "../../render/theme";
 import { activationColor, brainGeometry, edgesOfNode, hitNode, type BrainEdge, type BrainGeometry } from "./brainLayout";
-import { liveFrame } from "./Arena";
-import { useArena } from "./arenaStore";
+import { useArenaHandle } from "./arenaStore";
 
 const POS = "255,138,61";
 const NEG = "98,198,227";
@@ -28,6 +27,7 @@ function drawEdges(ctx: CanvasRenderingContext2D, geo: BrainGeometry, edges: Bra
 }
 
 export function BrainView({ brain, height = 380 }: { brain: BrainSnapshot | null; height?: number }) {
+  const { useArena, liveFrame } = useArenaHandle();
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [w, setW] = useState(284);
@@ -140,7 +140,7 @@ export function BrainView({ brain, height = 380 }: { brain: BrainSnapshot | null
 
   return (
     <div className="brain-view" ref={wrap} style={{ height }}>
-      {!brain && <div className="chart-empty">The brain view shows the champion's neurons as it moves. Choose “Champion” in the arena.</div>}
+      {!brain && <div className="chart-empty">The brain view shows the best brain's neurons as it moves. Choose “Best brain” in the arena.</div>}
       <canvas
         ref={canvas}
         style={{ width: "100%", height, display: brain ? "block" : "none" }}
@@ -170,6 +170,7 @@ export function BrainView({ brain, height = 380 }: { brain: BrainSnapshot | null
 }
 
 function BrainTip({ x, y, w, label, act, nAct }: { x: number; y: number; w: number; label: string; act: number; nAct: number }) {
+  const { liveFrame } = useArenaHandle();
   // Re-render while hovering so the value stays live.
   const [, setN] = useState(0);
   useEffect(() => {

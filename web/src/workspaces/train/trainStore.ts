@@ -31,8 +31,6 @@ export interface TrainState {
   startError: StartError | null;
   /** Shared chart hover position (generation), null when not hovering. */
   hoverGen: number | null;
-  /** Robot the New run form should select (set by "Train this robot" in Build). */
-  preselectRobotId: string | null;
   set(p: Partial<TrainState>): void;
 }
 
@@ -53,7 +51,6 @@ export function createTrainStore(): TrainStore {
     startPending: null,
     startError: null,
     hoverGen: null,
-    preselectRobotId: null,
     set: (p) => set(p),
   }));
 }
@@ -158,7 +155,6 @@ export function connectTrainSync(
       let merged = sortRuns(runs);
       for (const r of get().runs) if (liveDuringList.has(r.id) && !merged.some((x) => x.id === r.id)) merged = upsertSummary(merged, r);
       set({ runs: merged, runsLoaded: true, runsError: null });
-      if (!get().selectedId && merged.length) select(merged[0].id);
     } catch (e) {
       set({ runsLoaded: true, runsError: (e as Error).message });
     } finally {
@@ -184,7 +180,6 @@ export function connectTrainSync(
         // The run is gone (deleted elsewhere, or the server lost it).
         const runs = get().runs.filter((r) => r.id !== id);
         set({ runs, selectedId: null, run: null, runLoading: false, runError: null });
-        if (runs[0]) select(runs[0].id);
         return;
       }
       set({ runLoading: false, runError: (e as Error).message });
@@ -244,7 +239,6 @@ export function connectTrainSync(
     t.on("hello", (m) => {
       if (m.active_run) {
         set({ runs: upsertSummary(get().runs, m.active_run) });
-        if (!get().selectedId) select(m.active_run.id);
       }
       resync();
     }),
@@ -256,6 +250,30 @@ export function connectTrainSync(
   ];
 
   const send = (msg: ClientMsg) => t.send(msg);
+
+  /**
+   * Stop a brain that is training (or paused) and wait until the server
+   * reports it stopped. Resolves null when stopped, else an error message
+   * (a server error, a lost connection, or no answer in time).
+   */
+  const stopAndWait = (runId: string, timeoutMs = 20_000): Promise<string | null> =>
+    new Promise((resolve) => {
+      const isStopped = () => get().runs.find((r) => r.id === runId)?.status === "stopped";
+      if (isStopped()) return resolve(null);
+      let done = false;
+      const finish = (v: string | null) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        unsubStore();
+        offErr();
+        resolve(v);
+      };
+      const unsubStore = store.subscribe(() => isStopped() && finish(null));
+      const offErr = t.on("error", (m) => m.request_id === null && finish(m.message));
+      const timer = setTimeout(() => finish("The other brain did not stop in time. Try again."), timeoutMs);
+      if (!send({ type: "train_stop", run_id: runId })) finish("Not connected to the server.");
+    });
 
   return {
     refreshRuns,
@@ -277,6 +295,27 @@ export function connectTrainSync(
     unpause: (runId: string) => send({ type: "train_unpause", run_id: runId }),
     stop: (runId: string) => send({ type: "train_stop", run_id: runId }),
     resume: (runId: string) => send({ type: "train_resume", run_id: runId }),
+    stopAndWait,
+    /**
+     * Only one brain trains at a time: stop `otherId` (if given), wait for it,
+     * then start. Resolves null once the start is sent, else the error (the
+     * caller keeps its dialog open and shows it).
+     */
+    async startReplacing(otherId: string | null, robotId: string, config: TrainConfig): Promise<string | null> {
+      if (otherId) {
+        const err = await stopAndWait(otherId);
+        if (err) return err;
+      }
+      return this.start(robotId, config) ? null : (get().startError?.message ?? "Not connected to the server.");
+    },
+    /** Train a stopped brain more, stopping `otherId` first (see startReplacing). */
+    async resumeReplacing(otherId: string | null, runId: string): Promise<string | null> {
+      if (otherId && otherId !== runId) {
+        const err = await stopAndWait(otherId);
+        if (err) return err;
+      }
+      return send({ type: "train_resume", run_id: runId }) ? null : "Not connected to the server.";
+    },
     async deleteRun(runId: string): Promise<string | null> {
       const b = getBackend();
       if (!b) return "No backend.";
@@ -287,7 +326,8 @@ export function connectTrainSync(
       }
       const runs = get().runs.filter((r) => r.id !== runId);
       set({ runs });
-      if (get().selectedId === runId) select(runs[0]?.id ?? null);
+      // Train picks the next brain to show for the current robot.
+      if (get().selectedId === runId) select(null);
       return null;
     },
     dispose() {

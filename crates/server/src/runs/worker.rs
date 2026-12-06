@@ -32,6 +32,7 @@ struct Worker {
     dir: RunDir,
     meta: RunMeta,
     shared: Arc<Shared>,
+    manager: Arc<RunManager>,
     broadcast: broadcast::Sender<Broadcast>,
 }
 
@@ -52,6 +53,7 @@ pub(super) fn run(ctx: Ctx) {
         dir,
         meta,
         shared: shared.clone(),
+        manager: manager.clone(),
         broadcast: broadcast.clone(),
     };
     let outcome = catch_unwind(AssertUnwindSafe(|| w.main(&cmd, fresh)));
@@ -85,9 +87,10 @@ impl Worker {
         }
     }
 
-    /// Persists the summary and broadcasts `RunUpdate`.
+    /// Persists the summary and broadcasts `RunUpdate` (with
+    /// `robot_current` computed now).
     fn run_update(&mut self) {
-        self.meta.summary = self.shared.summary();
+        self.meta.summary = self.manager.report(self.shared.summary(), &self.meta.robot);
         let r = self.dir.write_meta(&self.meta);
         self.log_err("write run.json", r);
         self.send(ServerMsg::RunUpdate {
@@ -192,6 +195,7 @@ impl Worker {
             let r = self.dir.append(&HistoryEntry::Gen(stats.clone()));
             self.log_err("append history", r);
             self.sync_progress();
+            lock(&self.shared.summary).champion_completion = Some(stats.champion_completion);
             self.publish_champion();
             self.send(ServerMsg::Gen { stats });
 
