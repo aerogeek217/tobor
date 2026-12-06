@@ -1,0 +1,8 @@
+[package]
+name = "tobor-terrain"
+version.workspace = true
+edition.workspace = true
+description = "Procedural course generator for Tobor."
+
+[dependencies]
+tobor-model = { workspace = true }

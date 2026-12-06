@@ -1,0 +1,383 @@
+//! Validation shared by the server (which rejects invalid specs) and, through
+//! the API's error responses, the editor.
+
+use crate::course::CourseSpec;
+use crate::limits::*;
+use crate::robot::{MotorSpec, PartShape, RobotSpec, SensorSpec};
+use crate::train::TrainConfig;
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use ts_rs::TS;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum Severity {
+    /// The spec cannot be simulated.
+    Error,
+    /// The spec works but probably not as intended.
+    Warning,
+}
+
+/// What an issue is about, so the editor can highlight it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[ts(export)]
+pub enum IssueTarget {
+    Robot,
+    Part { id: u32 },
+    Joint { id: u32 },
+    Sensor { id: u32 },
+    Course,
+    Config,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Issue {
+    pub severity: Severity,
+    pub target: IssueTarget,
+    pub message: String,
+}
+
+pub fn has_errors(issues: &[Issue]) -> bool {
+    issues.iter().any(|i| i.severity == Severity::Error)
+}
+
+struct Report(Vec<Issue>);
+
+impl Report {
+    fn error(&mut self, target: IssueTarget, message: impl Into<String>) {
+        self.0.push(Issue {
+            severity: Severity::Error,
+            target,
+            message: message.into(),
+        });
+    }
+
+    fn warn(&mut self, target: IssueTarget, message: impl Into<String>) {
+        self.0.push(Issue {
+            severity: Severity::Warning,
+            target,
+            message: message.into(),
+        });
+    }
+}
+
+fn in_range(v: f32, lo: f32, hi: f32) -> bool {
+    v.is_finite() && v >= lo && v <= hi
+}
+
+pub fn validate_robot(robot: &RobotSpec) -> Vec<Issue> {
+    let mut r = Report(Vec::new());
+    let whole = IssueTarget::Robot;
+
+    if robot.parts.is_empty() {
+        r.error(whole, "The robot has no parts.");
+        return r.0;
+    }
+    if robot.parts.len() > MAX_PARTS {
+        r.error(whole, format!("Too many parts (max {MAX_PARTS})."));
+    }
+    if robot.joints.len() > MAX_JOINTS {
+        r.error(whole, format!("Too many joints (max {MAX_JOINTS})."));
+    }
+    if robot.sensors.len() > MAX_SENSORS {
+        r.error(whole, format!("Too many sensors (max {MAX_SENSORS})."));
+    }
+
+    // Parts.
+    let mut part_ids = HashSet::new();
+    for p in &robot.parts {
+        let t = IssueTarget::Part { id: p.id };
+        if !part_ids.insert(p.id) {
+            r.error(t, format!("Duplicate part id {}.", p.id));
+        }
+        let (points, radius): (Vec<_>, f32) = match p.shape {
+            PartShape::Capsule { a, b, radius } => (vec![a, b], radius),
+            PartShape::Circle { center, radius } => (vec![center], radius),
+        };
+        if points
+            .iter()
+            .any(|q| !q.is_finite() || q.x.abs() > MAX_ROBOT_EXTENT || q.y.abs() > MAX_ROBOT_EXTENT)
+        {
+            r.error(t, "Part position is out of range.");
+        }
+        if !in_range(radius, MIN_RADIUS, MAX_RADIUS) {
+            r.error(
+                t,
+                format!("Radius must be between {MIN_RADIUS} and {MAX_RADIUS} m."),
+            );
+        }
+        if !in_range(p.density, MIN_DENSITY, MAX_DENSITY) {
+            r.error(
+                t,
+                format!("Density must be between {MIN_DENSITY} and {MAX_DENSITY} kg/m²."),
+            );
+        }
+        if !in_range(p.friction, 0.0, MAX_FRICTION) {
+            r.error(t, format!("Friction must be between 0 and {MAX_FRICTION}."));
+        }
+    }
+    if !part_ids.contains(&robot.core) {
+        r.error(whole, "The core part does not exist.");
+    }
+
+    // Joints.
+    let mut joint_ids = HashSet::new();
+    for j in &robot.joints {
+        let t = IssueTarget::Joint { id: j.id };
+        if !joint_ids.insert(j.id) {
+            r.error(t, format!("Duplicate joint id {}.", j.id));
+        }
+        if j.a == j.b {
+            r.error(t, "A joint must connect two different parts.");
+        }
+        if !part_ids.contains(&j.a) || !part_ids.contains(&j.b) {
+            r.error(t, "The joint refers to a part that does not exist.");
+        }
+        if !j.anchor.is_finite() {
+            r.error(t, "Joint anchor is not a valid position.");
+        }
+        if let Some(lim) = j.limits {
+            let span = lim.max - lim.min;
+            let ok = lim.min.is_finite()
+                && lim.max.is_finite()
+                && lim.min <= 0.0
+                && lim.max >= 0.0
+                && (0.01..=2.0 * std::f32::consts::TAU).contains(&span);
+            if !ok {
+                r.error(
+                    t,
+                    "Angle limits must satisfy min ≤ 0 ≤ max and span a non-zero range.",
+                );
+            }
+        }
+        match j.motor {
+            MotorSpec::Passive { stiffness, damping } => {
+                if !in_range(stiffness, 0.0, MAX_TORQUE) || !in_range(damping, 0.0, MAX_TORQUE) {
+                    r.error(t, "Spring stiffness and damping must be 0 or more.");
+                }
+            }
+            MotorSpec::Servo {
+                max_torque,
+                max_speed,
+            }
+            | MotorSpec::Spin {
+                max_torque,
+                max_speed,
+            } => {
+                if !(max_torque > 0.0 && in_range(max_torque, 0.0, MAX_TORQUE)) {
+                    r.error(
+                        t,
+                        format!("Motor torque must be above 0 and at most {MAX_TORQUE} N·m."),
+                    );
+                }
+                if !(max_speed > 0.0 && in_range(max_speed, 0.0, MAX_MOTOR_SPEED)) {
+                    r.error(
+                        t,
+                        format!("Motor speed must be above 0 and at most {MAX_MOTOR_SPEED} rad/s."),
+                    );
+                }
+                if matches!(j.motor, MotorSpec::Servo { .. }) && j.limits.is_none() {
+                    r.error(t, "A servo needs angle limits.");
+                }
+            }
+        }
+    }
+
+    // Sensors.
+    let mut sensor_ids = HashSet::new();
+    for s in &robot.sensors {
+        let t = IssueTarget::Sensor { id: s.id() };
+        if !sensor_ids.insert(s.id()) {
+            r.error(t, format!("Duplicate sensor id {}.", s.id()));
+        }
+        if !part_ids.contains(&s.part()) {
+            r.error(t, "The sensor is attached to a part that does not exist.");
+        }
+        if let SensorSpec::Rangefinder {
+            origin,
+            angle,
+            range,
+            ..
+        } = *s
+        {
+            if !origin.is_finite() || !angle.is_finite() {
+                r.error(t, "Rangefinder position or direction is not valid.");
+            }
+            if !(range > 0.0 && in_range(range, 0.0, MAX_RANGE)) {
+                r.error(
+                    t,
+                    format!("Rangefinder range must be above 0 and at most {MAX_RANGE} m."),
+                );
+            }
+        }
+    }
+
+    // Connectivity: every part must be reachable from the core through joints.
+    if part_ids.contains(&robot.core) {
+        let mut reached: HashSet<u32> = HashSet::from([robot.core]);
+        let mut frontier = vec![robot.core];
+        while let Some(id) = frontier.pop() {
+            for j in &robot.joints {
+                let other = if j.a == id {
+                    j.b
+                } else if j.b == id {
+                    j.a
+                } else {
+                    continue;
+                };
+                if part_ids.contains(&other) && reached.insert(other) {
+                    frontier.push(other);
+                }
+            }
+        }
+        for p in &robot.parts {
+            if !reached.contains(&p.id) {
+                r.error(
+                    IssueTarget::Part { id: p.id },
+                    "This part is not connected to the core by joints.",
+                );
+            }
+        }
+    }
+
+    if robot.driven_joint_count() == 0 {
+        r.warn(whole, "No motors: the brain has nothing to control.");
+    }
+    if !robot
+        .sensors
+        .iter()
+        .any(|s| matches!(s, SensorSpec::Rangefinder { .. }))
+    {
+        r.warn(
+            whole,
+            "No rangefinders: the robot cannot see the terrain ahead.",
+        );
+    }
+
+    r.0
+}
+
+pub fn validate_course(course: &CourseSpec) -> Vec<Issue> {
+    let mut r = Report(Vec::new());
+    let t = IssueTarget::Course;
+
+    if course.terrain.is_empty() {
+        r.error(t, "The course has no terrain.");
+    }
+    if course.terrain.len() > MAX_POLYLINES {
+        r.error(t, format!("Too many terrain lines (max {MAX_POLYLINES})."));
+    }
+    if course.point_count() > MAX_COURSE_POINTS {
+        r.error(
+            t,
+            format!("Too many terrain points (max {MAX_COURSE_POINTS})."),
+        );
+    }
+    let in_extent =
+        |p: crate::geom::Vec2| p.is_finite() && p.x.abs() <= MAX_COURSE_EXTENT && p.y.abs() <= MAX_COURSE_EXTENT;
+    for pl in &course.terrain {
+        if pl.points.len() < 2 {
+            r.error(t, "A terrain line needs at least two points.");
+        }
+        if pl.points.iter().any(|&p| !in_extent(p)) {
+            r.error(t, "A terrain point is out of range.");
+        }
+    }
+    if !in_extent(course.start) || !in_extent(course.goal) {
+        r.error(t, "The start or goal is out of range.");
+    } else if course.start.distance(course.goal) < 0.5 {
+        r.error(t, "The start and goal are too close together.");
+    }
+    if !in_range(course.goal_radius, 0.05, 10.0) {
+        r.error(t, "Goal radius must be between 0.05 and 10 m.");
+    }
+
+    r.0
+}
+
+pub fn validate_train_config(c: &TrainConfig) -> Vec<Issue> {
+    let mut r = Report(Vec::new());
+    let t = IssueTarget::Config;
+
+    if c.population < 8 || c.population > MAX_POPULATION || !c.population.is_multiple_of(2) {
+        r.error(
+            t,
+            format!("Population must be an even number from 8 to {MAX_POPULATION}."),
+        );
+    }
+    if c.brain.hidden.len() > MAX_HIDDEN_LAYERS {
+        r.error(
+            t,
+            format!("At most {MAX_HIDDEN_LAYERS} hidden layers are supported."),
+        );
+    }
+    if c.brain.hidden.iter().any(|&h| h == 0 || h > MAX_HIDDEN_UNITS) {
+        r.error(
+            t,
+            format!("Hidden layers must have 1 to {MAX_HIDDEN_UNITS} units."),
+        );
+    }
+    if !in_range(c.brain.clock_hz, 0.0, 20.0) {
+        r.error(t, "Clock frequency must be between 0 and 20 Hz.");
+    }
+    if !(c.sigma > 0.0 && in_range(c.sigma, 0.0, 10.0)) {
+        r.error(t, "Sigma must be above 0.");
+    }
+    if !(c.learning_rate > 0.0 && in_range(c.learning_rate, 0.0, 10.0)) {
+        r.error(t, "Learning rate must be above 0.");
+    }
+    if !in_range(c.weight_decay, 0.0, 1.0) {
+        r.error(t, "Weight decay must be between 0 and 1.");
+    }
+    if c.courses_per_gen == 0 || c.courses_per_gen > 64 {
+        r.error(t, "Courses per generation must be from 1 to 64.");
+    }
+    if !in_range(c.max_episode_secs, 1.0, 600.0) {
+        r.error(t, "Episode time limit must be between 1 and 600 seconds.");
+    }
+    if !in_range(c.min_avg_speed, 0.0, 10.0) {
+        r.error(t, "Minimum average speed must be between 0 and 10.");
+    }
+    if !in_range(c.terrain.course_length_scales, 3.0, 500.0) {
+        r.error(t, "Course length must be between 3 and 500 robot scales.");
+    }
+    if !in_range(c.terrain.start_difficulty, 0.0, 1.0)
+        || !in_range(c.terrain.max_difficulty, 0.0, 1.0)
+        || c.terrain.start_difficulty > c.terrain.max_difficulty
+    {
+        r.error(
+            t,
+            "Difficulty must be within 0..1 and start at or below the maximum.",
+        );
+    }
+    let rz = c.randomization;
+    if !in_range(rz.motor_strength, 0.0, 0.9)
+        || !in_range(rz.friction, 0.0, 0.9)
+        || !in_range(rz.sensor_noise, 0.0, 1.0)
+    {
+        r.error(t, "Randomisation amounts are out of range.");
+    }
+    let f = c.fitness;
+    if ![
+        f.finish_bonus,
+        f.speed_bonus,
+        f.effort_penalty,
+        f.fall_penalty,
+        f.posture_penalty,
+        f.slip_penalty,
+        f.smoothness_penalty,
+    ]
+        .iter()
+        .all(|v| in_range(*v, 0.0, 100.0))
+    {
+        r.error(t, "Fitness weights must be between 0 and 100.");
+    }
+    if c.eval_every == 0 || c.checkpoint_every == 0 {
+        r.error(t, "Evaluation and checkpoint intervals must be at least 1.");
+    }
+
+    r.0
+}

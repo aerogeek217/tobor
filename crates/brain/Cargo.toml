@@ -1,0 +1,12 @@
+[package]
+name = "tobor-brain"
+version.workspace = true
+edition.workspace = true
+description = "Policy network and evolution-strategy optimiser for Tobor."
+
+[dependencies]
+tobor-model = { workspace = true }
+serde = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

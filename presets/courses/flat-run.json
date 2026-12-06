@@ -1,0 +1,9 @@
+{
+  "id": "flat-run",
+  "name": "Flat run",
+  "terrain": [ { "points": [ { "x": -10, "y": 0 }, { "x": 40, "y": 0 } ] } ],
+  "start": { "x": 0, "y": 0 },
+  "goal": { "x": 25, "y": 0 },
+  "goal_radius": 0.6,
+  "role": "train"
+}

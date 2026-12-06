@@ -1,0 +1,10 @@
+[package]
+name = "tobor-model"
+version.workspace = true
+edition.workspace = true
+description = "Shared data model and wire protocol for Tobor. The contract every other crate and the web front end build against."
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+ts-rs = "12"

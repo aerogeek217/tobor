@@ -1,0 +1,527 @@
+//! Training runs: lifecycle of the single active run, storage, listing.
+//!
+//! One run trains at a time. Its [`tobor_train::Trainer`] lives on a
+//! dedicated OS thread ([`worker`]) that blocks on the global rayon pool; the
+//! async side talks to it through a command channel plus a cancel flag (so a
+//! pause or stop abandons the generation in flight), and reads its live state
+//! (summary, latest champion) from [`Shared`] without ever waiting for it.
+//!
+//! Start, resume, stop and delete are serialised by an async lifecycle lock,
+//! so two of them can never race on the active slot or a run directory.
+
+pub mod storage;
+mod worker;
+
+use crate::state::Broadcast;
+use crate::store::check_id;
+use std::io;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc as std_mpsc;
+use std::sync::{Arc, Mutex, MutexGuard};
+use storage::{RunDir, RunMeta, latest_completions};
+use tobor_model::{
+    BrainSnapshot, CourseSpec, Issue, RobotSpec, RunDetail, RunStatus, RunSummary, Severity,
+    TrainConfig,
+};
+use tobor_train::{Checkpoint, TrainError, Trainer};
+use tokio::sync::{broadcast, oneshot};
+
+/// A failed run operation, reported to the client as `ServerMsg::Error`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpError {
+    pub message: String,
+    pub issues: Vec<Issue>,
+}
+
+impl OpError {
+    pub fn new(message: impl Into<String>) -> OpError {
+        OpError {
+            message: message.into(),
+            issues: Vec::new(),
+        }
+    }
+}
+
+impl From<io::Error> for OpError {
+    fn from(e: io::Error) -> Self {
+        OpError::new(format!("Storage error: {e}"))
+    }
+}
+
+/// Converts a trainer error, keeping only error-severity issues.
+pub fn train_error(e: TrainError) -> OpError {
+    let issues = match &e {
+        TrainError::InvalidRobot(i) | TrainError::InvalidConfig(i) | TrainError::InvalidCourse(i) => {
+            i.iter()
+                .filter(|i| i.severity == Severity::Error)
+                .cloned()
+                .collect()
+        }
+        _ => Vec::new(),
+    };
+    let message = match &e {
+        TrainError::InvalidRobot(_) => "The robot cannot be trained.".to_string(),
+        TrainError::InvalidConfig(_) => "The training settings are not valid.".to_string(),
+        TrainError::InvalidCourse(_) => "The course cannot be simulated.".to_string(),
+        other => {
+            let s = other.to_string();
+            let mut c = s.chars();
+            match c.next() {
+                Some(f) => f.to_uppercase().collect::<String>() + c.as_str() + ".",
+                None => s,
+            }
+        }
+    };
+    OpError { message, issues }
+}
+
+/// The champion as of the last completed generation, for live replays.
+#[derive(Debug, Clone)]
+pub struct LiveChampion {
+    pub brain: BrainSnapshot,
+    pub sigma: f32,
+    pub generation: u32,
+}
+
+/// State of the active run shared between its thread and the server.
+pub struct Shared {
+    pub id: String,
+    pub robot: RobotSpec,
+    pub config: TrainConfig,
+    pub summary: Mutex<RunSummary>,
+    pub champion: Mutex<Option<Arc<LiveChampion>>>,
+    /// Set to abandon the generation in flight (pause, stop).
+    pub cancel: AtomicBool,
+}
+
+impl Shared {
+    pub fn summary(&self) -> RunSummary {
+        lock(&self.summary).clone()
+    }
+}
+
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+enum Cmd {
+    Pause,
+    Unpause,
+    /// Stop, write a final checkpoint, free the slot, then reply.
+    Stop(oneshot::Sender<()>),
+    Library(Vec<CourseSpec>),
+}
+
+/// Handle to the run currently training or paused.
+pub struct ActiveRun {
+    pub shared: Arc<Shared>,
+    cmd: std_mpsc::Sender<Cmd>,
+}
+
+pub struct RunManager {
+    pub runs_dir: PathBuf,
+    active: Mutex<Option<ActiveRun>>,
+    lifecycle: tokio::sync::Mutex<()>,
+    broadcast: broadcast::Sender<Broadcast>,
+}
+
+fn now_unix() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, OpError> + Send + 'static,
+) -> Result<T, OpError> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .unwrap_or_else(|e| Err(OpError::new(format!("Internal error: {e}"))))
+}
+
+impl RunManager {
+    /// Opens the runs directory. Runs that were not stopped cleanly (the
+    /// process died while training) are rolled back to their last checkpoint
+    /// and marked `Stopped`, so they can be resumed.
+    pub fn open(runs_dir: PathBuf, broadcast: broadcast::Sender<Broadcast>) -> io::Result<RunManager> {
+        std::fs::create_dir_all(&runs_dir)?;
+        for entry in std::fs::read_dir(&runs_dir)? {
+            let entry = entry?;
+            let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if !check_id(&id) || !entry.path().is_dir() {
+                continue;
+            }
+            let dir = RunDir::new(&runs_dir, &id);
+            if let Err(e) = recover(&dir) {
+                eprintln!("tobor-server: cannot recover run {id}: {e}");
+            }
+        }
+        Ok(RunManager {
+            runs_dir,
+            active: Mutex::new(None),
+            lifecycle: tokio::sync::Mutex::new(()),
+            broadcast,
+        })
+    }
+
+    fn dir(&self, id: &str) -> RunDir {
+        RunDir::new(&self.runs_dir, id)
+    }
+
+    fn active_shared(&self) -> Option<Arc<Shared>> {
+        lock(&self.active).as_ref().map(|a| a.shared.clone())
+    }
+
+    /// The run currently training or paused, if any.
+    pub fn active_summary(&self) -> Option<RunSummary> {
+        self.active_shared().map(|s| s.summary())
+    }
+
+    /// Live champion + snapshot of the active run, if `id` is active.
+    pub fn live(&self, id: &str) -> Option<(Arc<Shared>, Option<Arc<LiveChampion>>)> {
+        let s = self.active_shared().filter(|s| s.id == id)?;
+        let c = lock(&s.champion).clone();
+        Some((s, c))
+    }
+
+    /// Hands the active run the current library at its next generation
+    /// boundary (no-op if nothing is training).
+    pub fn library_changed(&self, courses: Vec<CourseSpec>) {
+        if let Some(a) = lock(&self.active).as_ref() {
+            let _ = a.cmd.send(Cmd::Library(courses));
+        }
+    }
+
+    /// Clears the active slot if it still holds run `id` (called by the
+    /// worker as it exits).
+    fn clear_active(&self, id: &str) {
+        let mut g = lock(&self.active);
+        if g.as_ref().is_some_and(|a| a.shared.id == id) {
+            *g = None;
+        }
+    }
+
+    fn busy_error(&self) -> Option<OpError> {
+        self.active_summary().map(|s| {
+            OpError::new(format!(
+                "Run {} is {}; stop it before starting another.",
+                s.id,
+                if s.status == RunStatus::Paused { "paused" } else { "training" }
+            ))
+        })
+    }
+
+    fn launch(
+        self: &Arc<Self>,
+        trainer: Trainer,
+        dir: RunDir,
+        meta: RunMeta,
+        fresh: bool,
+    ) -> Result<RunSummary, OpError> {
+        let shared = Arc::new(Shared {
+            id: meta.summary.id.clone(),
+            robot: meta.robot.clone(),
+            config: meta.config.clone(),
+            summary: Mutex::new(meta.summary.clone()),
+            champion: Mutex::new(None),
+            cancel: AtomicBool::new(false),
+        });
+        let (tx, rx) = std_mpsc::channel();
+        *lock(&self.active) = Some(ActiveRun {
+            shared: shared.clone(),
+            cmd: tx,
+        });
+        let ctx = worker::Ctx {
+            trainer,
+            dir,
+            meta,
+            shared: shared.clone(),
+            cmd: rx,
+            manager: self.clone(),
+            broadcast: self.broadcast.clone(),
+            fresh,
+        };
+        let spawned = std::thread::Builder::new()
+            .name(format!("train-{}", shared.id))
+            .spawn(move || worker::run(ctx));
+        if let Err(e) = spawned {
+            self.clear_active(&shared.id);
+            return Err(OpError::new(format!("Cannot start the training thread: {e}")));
+        }
+        Ok(shared.summary())
+    }
+
+    /// Starts a new run of `robot` with `config` and `library`.
+    pub async fn start(
+        self: &Arc<Self>,
+        robot: RobotSpec,
+        config: TrainConfig,
+        library: Vec<CourseSpec>,
+    ) -> Result<RunSummary, OpError> {
+        let _l = self.lifecycle.lock().await;
+        if let Some(e) = self.busy_error() {
+            return Err(e);
+        }
+        let runs_dir = self.runs_dir.clone();
+        let (trainer, dir, meta) = blocking(move || {
+            let created_at = now_unix();
+            let id = storage::new_run_id(&runs_dir, &robot.id, created_at);
+            let trainer = Trainer::new(&id, robot.clone(), config.clone(), library)
+                .map_err(train_error)?;
+            let summary = RunSummary {
+                id: id.clone(),
+                robot_id: robot.id.clone(),
+                robot_name: robot.name.clone(),
+                status: RunStatus::Running,
+                generation: 0,
+                created_at,
+                elapsed_secs: 0.0,
+                difficulty: trainer.difficulty(),
+                last_checkpoint: None,
+                validation_completion: None,
+                test_completion: None,
+            };
+            let meta = RunMeta {
+                summary,
+                layout: trainer.layout().clone(),
+                config,
+                robot,
+            };
+            let dir = RunDir::new(&runs_dir, &id);
+            dir.create(&meta)?;
+            Ok((trainer, dir, meta))
+        })
+        .await?;
+        self.launch(trainer, dir, meta, true)
+    }
+
+    /// Continues a stopped run from its newest checkpoint.
+    pub async fn resume(
+        self: &Arc<Self>,
+        id: &str,
+        library: Vec<CourseSpec>,
+    ) -> Result<RunSummary, OpError> {
+        let _l = self.lifecycle.lock().await;
+        if let Some(s) = self.active_summary() {
+            return Err(if s.id == id {
+                OpError::new(format!("Run {id} is already active."))
+            } else {
+                self.busy_error().unwrap()
+            });
+        }
+        let dir = self.known_dir(id)?;
+        let (trainer, dir, meta) = blocking(move || {
+            let mut meta = dir.read_meta()?;
+            let cp = dir
+                .latest_checkpoint()?
+                .ok_or_else(|| OpError::new("This run has no checkpoint to resume from."))?;
+            let generation = cp.generation();
+            let trainer = Trainer::restore(cp, library).map_err(train_error)?;
+            dir.truncate_history(generation)?;
+            let (_, evals) = dir.history_split()?;
+            let (v, t) = latest_completions(&evals);
+            let s = &mut meta.summary;
+            s.status = RunStatus::Running;
+            s.generation = generation;
+            s.elapsed_secs = trainer.elapsed_secs();
+            s.difficulty = trainer.difficulty();
+            s.last_checkpoint = Some(generation);
+            s.validation_completion = v;
+            s.test_completion = t;
+            dir.write_meta(&meta)?;
+            Ok((trainer, dir, meta))
+        })
+        .await?;
+        self.launch(trainer, dir, meta, false)
+    }
+
+    fn known_dir(&self, id: &str) -> Result<RunDir, OpError> {
+        let dir = self.dir(id);
+        if check_id(id) && dir.exists() {
+            Ok(dir)
+        } else {
+            Err(OpError::new(format!("No run with id \"{id}\".")))
+        }
+    }
+
+    fn not_active(&self, id: &str) -> OpError {
+        match self.known_dir(id) {
+            Ok(_) => OpError::new(format!("Run {id} is not training (it is stopped).")),
+            Err(e) => e,
+        }
+    }
+
+    /// Pauses (`pause = true`) or unpauses the active run.
+    pub fn set_paused(&self, id: &str, pause: bool) -> Result<(), OpError> {
+        let g = lock(&self.active);
+        let Some(a) = g.as_ref().filter(|a| a.shared.id == id) else {
+            drop(g);
+            return Err(self.not_active(id));
+        };
+        let status = a.shared.summary().status;
+        match (pause, status) {
+            (true, RunStatus::Running) => {
+                let _ = a.cmd.send(Cmd::Pause);
+                // After the command, so the worker finds it when the
+                // abandoned generation returns.
+                a.shared.cancel.store(true, Ordering::SeqCst);
+                Ok(())
+            }
+            (false, RunStatus::Paused) => {
+                let _ = a.cmd.send(Cmd::Unpause);
+                Ok(())
+            }
+            (true, _) => Err(OpError::new(format!("Run {id} is already paused."))),
+            (false, _) => Err(OpError::new(format!("Run {id} is not paused."))),
+        }
+    }
+
+    /// Stops the active run: abandons the generation in flight, writes a
+    /// final checkpoint of the exact current state and frees the slot.
+    /// Returns once all of that is done.
+    pub async fn stop(&self, id: &str) -> Result<(), OpError> {
+        let _l = self.lifecycle.lock().await;
+        self.stop_locked(id).await
+    }
+
+    async fn stop_locked(&self, id: &str) -> Result<(), OpError> {
+        let (tx, rx) = oneshot::channel();
+        {
+            let g = lock(&self.active);
+            let Some(a) = g.as_ref().filter(|a| a.shared.id == id) else {
+                drop(g);
+                return Err(self.not_active(id));
+            };
+            let _ = a.cmd.send(Cmd::Stop(tx));
+            a.shared.cancel.store(true, Ordering::SeqCst);
+        }
+        // Err = the worker died; it has cleared the slot itself.
+        let _ = rx.await;
+        Ok(())
+    }
+
+    /// Stops whatever is active (server shutdown).
+    pub async fn stop_active(&self) {
+        let _l = self.lifecycle.lock().await;
+        if let Some(id) = self.active_shared().map(|s| s.id.clone()) {
+            let _ = self.stop_locked(&id).await;
+        }
+    }
+
+    /// Every stored run, newest first; the active run with its live summary.
+    pub fn list(&self) -> io::Result<Vec<RunSummary>> {
+        let live = self.active_summary();
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(&self.runs_dir)? {
+            let entry = entry?;
+            let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if !check_id(&id) {
+                continue;
+            }
+            match &live {
+                Some(s) if s.id == id => out.push(s.clone()),
+                _ => match self.dir(&id).read_meta() {
+                    Ok(m) => out.push(m.summary),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => eprintln!("tobor-server: ignoring run {id}: {e}"),
+                },
+            }
+        }
+        out.sort_by(|a, b| {
+            b.created_at
+                .total_cmp(&a.created_at)
+                .then_with(|| b.id.cmp(&a.id))
+        });
+        Ok(out)
+    }
+
+    /// Full detail of one run; `Ok(None)` if unknown. `id` must pass
+    /// `store::check_id`.
+    pub fn detail(&self, id: &str) -> io::Result<Option<RunDetail>> {
+        let dir = self.dir(id);
+        if !dir.exists() {
+            return Ok(None);
+        }
+        // Read the live summary first: the worker updates history and
+        // checkpoints before the summary, so everything the summary (and
+        // every broadcast so far) mentions is on disk.
+        let live = self.active_summary().filter(|s| s.id == id);
+        let meta = dir.read_meta()?;
+        let (gens, evals) = dir.history_split()?;
+        let checkpoints = dir.checkpoints()?;
+        Ok(Some(RunDetail {
+            summary: live.unwrap_or(meta.summary),
+            config: meta.config,
+            robot: meta.robot,
+            layout: meta.layout,
+            gens,
+            evals,
+            checkpoints,
+        }))
+    }
+
+    /// Deletes a stopped run. `Ok(false)` if unknown; `Err` if it is active.
+    pub async fn delete(&self, id: &str) -> Result<bool, OpError> {
+        let _l = self.lifecycle.lock().await;
+        if self.active_summary().is_some_and(|s| s.id == id) {
+            return Err(OpError::new(format!(
+                "Run {id} is active; stop it before deleting it."
+            )));
+        }
+        let dir = self.dir(id);
+        if !check_id(id) || !dir.dir.is_dir() {
+            return Ok(false);
+        }
+        blocking(move || dir.delete().map_err(OpError::from)).await?;
+        Ok(true)
+    }
+
+    /// A checkpoint of a stored run (any status); `Ok(None)` if the run or
+    /// the generation is unknown.
+    pub fn checkpoint(&self, id: &str, generation: Option<u32>) -> Result<Checkpoint, OpError> {
+        let dir = self.known_dir(id)?;
+        let cp = match generation {
+            Some(g) => dir.read_checkpoint(g)?,
+            None => dir.latest_checkpoint()?,
+        };
+        cp.ok_or_else(|| match generation {
+            Some(g) => OpError::new(format!("Run {id} has no checkpoint at generation {g}.")),
+            None => OpError::new(format!("Run {id} has no checkpoint yet.")),
+        })
+    }
+}
+
+/// Startup: a run whose `run.json` does not say `Stopped` was interrupted.
+/// Roll it back to its newest checkpoint.
+fn recover(dir: &RunDir) -> io::Result<()> {
+    let mut meta = match dir.read_meta() {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if meta.summary.status == RunStatus::Stopped {
+        return Ok(());
+    }
+    let cp = dir.latest_checkpoint()?;
+    let generation = cp.as_ref().map(|c| c.generation()).unwrap_or(0);
+    dir.truncate_history(generation)?;
+    let (_, evals) = dir.history_split()?;
+    let (v, t) = latest_completions(&evals);
+    let s = &mut meta.summary;
+    s.status = RunStatus::Stopped;
+    s.generation = generation;
+    s.last_checkpoint = cp.as_ref().map(|c| c.generation());
+    if let Some(c) = &cp {
+        s.elapsed_secs = c.elapsed_secs();
+        s.difficulty = c.difficulty();
+    }
+    s.validation_completion = v;
+    s.test_completion = t;
+    dir.write_meta(&meta)
+}

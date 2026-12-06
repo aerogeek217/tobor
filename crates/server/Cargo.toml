@@ -1,0 +1,31 @@
+[package]
+name = "tobor-server"
+version.workspace = true
+edition.workspace = true
+description = "HTTP and WebSocket server for Tobor."
+
+[lib]
+name = "tobor_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tobor-server"
+path = "src/main.rs"
+
+[dependencies]
+tobor-model = { workspace = true }
+tobor-sim = { workspace = true }
+tobor-terrain = { workspace = true }
+tobor-train = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "fs"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+clap = { version = "4", features = ["derive"] }
+mimalloc = { version = "0.1", default-features = false }
+
+[dev-dependencies]
+tokio-tungstenite = "0.30"
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+tempfile = "3"

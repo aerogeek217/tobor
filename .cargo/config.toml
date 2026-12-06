@@ -1,0 +1,10 @@
+[env]
+# ts-rs writes the generated TypeScript protocol types here on
+# `cargo test -p tobor-model`. They are then copied into `web/src/protocol/`
+# as a deliberate step (`cp target/ts-export/*.ts web/src/protocol/`), so a
+# protocol change in progress never breaks the web build underneath someone.
+TS_RS_EXPORT_DIR = { value = "target/ts-export", relative = true }
+
+[build]
+# This is a local app tuned for the machine it runs on.
+rustflags = ["-C", "target-cpu=native"]

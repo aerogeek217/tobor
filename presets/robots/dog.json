@@ -1,0 +1,35 @@
+{
+  "id": "dog",
+  "name": "Dog",
+  "parts": [
+    { "id": 1, "shape": { "type": "capsule", "a": { "x": -0.4, "y": 0.55 }, "b": { "x": 0.4, "y": 0.55 }, "radius": 0.08 }, "density": 60, "friction": 0.6, "fragile": true },
+    { "id": 2, "shape": { "type": "capsule", "a": { "x": 0.35, "y": 0.55 }, "b": { "x": 0.35, "y": 0.3 }, "radius": 0.04 }, "density": 50, "friction": 0.8, "fragile": false },
+    { "id": 3, "shape": { "type": "capsule", "a": { "x": 0.35, "y": 0.3 }, "b": { "x": 0.35, "y": 0.05 }, "radius": 0.035 }, "density": 50, "friction": 1.2, "fragile": false },
+    { "id": 4, "shape": { "type": "capsule", "a": { "x": 0.35, "y": 0.55 }, "b": { "x": 0.35, "y": 0.3 }, "radius": 0.04 }, "density": 50, "friction": 0.8, "fragile": false },
+    { "id": 5, "shape": { "type": "capsule", "a": { "x": 0.35, "y": 0.3 }, "b": { "x": 0.35, "y": 0.05 }, "radius": 0.035 }, "density": 50, "friction": 1.2, "fragile": false },
+    { "id": 6, "shape": { "type": "capsule", "a": { "x": -0.35, "y": 0.55 }, "b": { "x": -0.35, "y": 0.3 }, "radius": 0.04 }, "density": 50, "friction": 0.8, "fragile": false },
+    { "id": 7, "shape": { "type": "capsule", "a": { "x": -0.35, "y": 0.3 }, "b": { "x": -0.35, "y": 0.05 }, "radius": 0.035 }, "density": 50, "friction": 1.2, "fragile": false },
+    { "id": 8, "shape": { "type": "capsule", "a": { "x": -0.35, "y": 0.55 }, "b": { "x": -0.35, "y": 0.3 }, "radius": 0.04 }, "density": 50, "friction": 0.8, "fragile": false },
+    { "id": 9, "shape": { "type": "capsule", "a": { "x": -0.35, "y": 0.3 }, "b": { "x": -0.35, "y": 0.05 }, "radius": 0.035 }, "density": 50, "friction": 1.2, "fragile": false }
+  ],
+  "joints": [
+    { "id": 1, "a": 1, "b": 2, "anchor": { "x": 0.35, "y": 0.55 }, "limits": { "min": -1.0, "max": 1.0 }, "motor": { "type": "servo", "max_torque": 60, "max_speed": 10 } },
+    { "id": 2, "a": 2, "b": 3, "anchor": { "x": 0.35, "y": 0.3 }, "limits": { "min": -1.2, "max": 1.2 }, "motor": { "type": "servo", "max_torque": 50, "max_speed": 10 } },
+    { "id": 3, "a": 1, "b": 4, "anchor": { "x": 0.35, "y": 0.55 }, "limits": { "min": -1.0, "max": 1.0 }, "motor": { "type": "servo", "max_torque": 60, "max_speed": 10 } },
+    { "id": 4, "a": 4, "b": 5, "anchor": { "x": 0.35, "y": 0.3 }, "limits": { "min": -1.2, "max": 1.2 }, "motor": { "type": "servo", "max_torque": 50, "max_speed": 10 } },
+    { "id": 5, "a": 1, "b": 6, "anchor": { "x": -0.35, "y": 0.55 }, "limits": { "min": -1.0, "max": 1.0 }, "motor": { "type": "servo", "max_torque": 60, "max_speed": 10 } },
+    { "id": 6, "a": 6, "b": 7, "anchor": { "x": -0.35, "y": 0.3 }, "limits": { "min": -1.2, "max": 1.2 }, "motor": { "type": "servo", "max_torque": 50, "max_speed": 10 } },
+    { "id": 7, "a": 1, "b": 8, "anchor": { "x": -0.35, "y": 0.55 }, "limits": { "min": -1.0, "max": 1.0 }, "motor": { "type": "servo", "max_torque": 60, "max_speed": 10 } },
+    { "id": 8, "a": 8, "b": 9, "anchor": { "x": -0.35, "y": 0.3 }, "limits": { "min": -1.2, "max": 1.2 }, "motor": { "type": "servo", "max_torque": 50, "max_speed": 10 } }
+  ],
+  "sensors": [
+    { "type": "rangefinder", "id": 1, "part": 1, "origin": { "x": 0.48, "y": 0.58 }, "angle": -0.3, "range": 2.5 },
+    { "type": "rangefinder", "id": 2, "part": 1, "origin": { "x": 0.48, "y": 0.58 }, "angle": -0.7, "range": 2.5 },
+    { "type": "rangefinder", "id": 3, "part": 1, "origin": { "x": 0.48, "y": 0.58 }, "angle": -1.2, "range": 2.5 },
+    { "type": "contact", "id": 4, "part": 3 },
+    { "type": "contact", "id": 5, "part": 5 },
+    { "type": "contact", "id": 6, "part": 7 },
+    { "type": "contact", "id": 7, "part": 9 }
+  ],
+  "core": 1
+}

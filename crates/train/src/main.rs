@@ -1,0 +1,625 @@
+//! Headless training CLI. Run with `--help` for usage.
+
+use mimalloc::MiMalloc;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
+use tobor_model::{CourseSpec, EndReason, EvalStats, GenStats, RobotSpec, TrainConfig};
+use tobor_train::{Checkpoint, Trainer};
+
+#[global_allocator]
+static GLOBAL: MiMalloc = MiMalloc;
+
+const USAGE: &str = "\
+tobor-train: headless training
+
+USAGE:
+  tobor-train --robot ROBOT.json [options]
+  tobor-train --resume DIR [options]
+
+OPTIONS:
+  --robot PATH          robot spec (RobotSpec JSON)
+  --config PATH         TrainConfig JSON; may be partial (missing fields keep defaults)
+  --set KEY=JSON        override one config field, e.g. --set fitness.fall_penalty=0.5
+                        or --set terrain.auto_curriculum=false (repeatable)
+  --population N        shorthand for --set population=N
+  --seed N              shorthand for --set seed=N
+  --sigma X             shorthand for --set sigma=X
+  --lr X                shorthand for --set learning_rate=X
+  --courses-dir DIR     load every *.json course in DIR as the library
+  --no-library          shorthand for --set use_library_courses=false
+  --generations N       stop after N generations in total
+  --minutes M           stop after M minutes of wall-clock in this invocation
+  --threads N           rayon worker threads (default: all)
+  --out DIR             output directory (default target/train-runs/<run-id>)
+  --run-id NAME         run id (default <robot-id>-s<seed>)
+  --resume DIR          continue the run in DIR from its latest checkpoint
+  --quiet-evals         print evaluations without per-course detail
+
+OUTPUT (in --out):
+  config.json, robot.json, library.json   the run's inputs
+  history.jsonl                           one {\"type\":\"gen\"|\"eval\", ...} per line
+  checkpoint.json                         latest checkpoint
+  checkpoints/gen-NNNNNN.json             every config.checkpoint_every generations
+";
+
+struct Args {
+    robot: Option<PathBuf>,
+    config: Option<PathBuf>,
+    sets: Vec<(String, String)>,
+    courses_dir: Option<PathBuf>,
+    generations: Option<u32>,
+    minutes: Option<f64>,
+    threads: Option<usize>,
+    out: Option<PathBuf>,
+    run_id: Option<String>,
+    resume: Option<PathBuf>,
+    quiet_evals: bool,
+}
+
+fn die(msg: impl AsRef<str>) -> ! {
+    eprintln!("error: {}", msg.as_ref());
+    std::process::exit(2)
+}
+
+fn parse_args() -> Args {
+    let mut a = Args {
+        robot: None,
+        config: None,
+        sets: Vec::new(),
+        courses_dir: None,
+        generations: None,
+        minutes: None,
+        threads: None,
+        out: None,
+        run_id: None,
+        resume: None,
+        quiet_evals: false,
+    };
+    let mut it = std::env::args().skip(1);
+    while let Some(flag) = it.next() {
+        let mut val = || it.next().unwrap_or_else(|| die(format!("{flag} needs a value")));
+        let num = |s: String| -> f64 { s.parse().unwrap_or_else(|_| die(format!("bad number {s}"))) };
+        match flag.as_str() {
+            "-h" | "--help" => {
+                print!("{USAGE}");
+                std::process::exit(0);
+            }
+            "--robot" => a.robot = Some(val().into()),
+            "--config" => a.config = Some(val().into()),
+            "--set" => {
+                let s = val();
+                let (k, v) = s.split_once('=').unwrap_or_else(|| die("--set needs KEY=JSON"));
+                a.sets.push((k.to_string(), v.to_string()));
+            }
+            "--population" => a.sets.push(("population".into(), val())),
+            "--seed" => a.sets.push(("seed".into(), val())),
+            "--sigma" => a.sets.push(("sigma".into(), val())),
+            "--lr" => a.sets.push(("learning_rate".into(), val())),
+            "--no-library" => a.sets.push(("use_library_courses".into(), "false".into())),
+            "--courses-dir" => a.courses_dir = Some(val().into()),
+            "--generations" => a.generations = Some(num(val()) as u32),
+            "--minutes" => a.minutes = Some(num(val())),
+            "--threads" => a.threads = Some(num(val()) as usize),
+            "--out" => a.out = Some(val().into()),
+            "--run-id" => a.run_id = Some(val()),
+            "--resume" => a.resume = Some(val().into()),
+            "--quiet-evals" => a.quiet_evals = true,
+            other => die(format!("unknown option {other} (see --help)")),
+        }
+    }
+    a
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> T {
+    let text = fs::read_to_string(path)
+        .unwrap_or_else(|e| die(format!("cannot read {}: {e}", path.display())));
+    serde_json::from_str(&text).unwrap_or_else(|e| die(format!("cannot parse {}: {e}", path.display())))
+}
+
+fn write_json<T: serde::Serialize>(path: &Path, v: &T) {
+    let text = serde_json::to_string_pretty(v).expect("serialisable");
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, text)
+        .and_then(|_| fs::rename(&tmp, path))
+        .unwrap_or_else(|e| die(format!("cannot write {}: {e}", path.display())));
+}
+
+/// Recursively overlays `over` onto `base` (objects merge, anything else
+/// replaces).
+fn merge(base: &mut serde_json::Value, over: serde_json::Value) {
+    match (base, over) {
+        (serde_json::Value::Object(b), serde_json::Value::Object(o)) => {
+            for (k, v) in o {
+                match b.get_mut(&k) {
+                    Some(slot) => merge(slot, v),
+                    None => {
+                        b.insert(k, v);
+                    }
+                }
+            }
+        }
+        (b, o) => *b = o,
+    }
+}
+
+fn build_config(base: TrainConfig, file: Option<&Path>, sets: &[(String, String)]) -> TrainConfig {
+    let mut v = serde_json::to_value(base).expect("serialisable");
+    if let Some(p) = file {
+        let over: serde_json::Value = read_json(p);
+        merge(&mut v, over);
+    }
+    for (key, raw) in sets {
+        let val: serde_json::Value = serde_json::from_str(raw)
+            .unwrap_or_else(|_| serde_json::Value::String(raw.clone()));
+        let mut over = val;
+        for part in key.rsplit('.') {
+            let mut m = serde_json::Map::new();
+            m.insert(part.to_string(), over);
+            over = serde_json::Value::Object(m);
+        }
+        merge(&mut v, over);
+    }
+    serde_json::from_value(v).unwrap_or_else(|e| die(format!("invalid config: {e}")))
+}
+
+fn load_courses(dir: &Path) -> Vec<CourseSpec> {
+    let mut paths: Vec<PathBuf> = fs::read_dir(dir)
+        .unwrap_or_else(|e| die(format!("cannot read {}: {e}", dir.display())))
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    paths.sort();
+    let mut out = Vec::new();
+    for p in paths {
+        match fs::read_to_string(&p).map(|t| serde_json::from_str::<CourseSpec>(&t)) {
+            Ok(Ok(c)) => out.push(c),
+            Ok(Err(e)) => eprintln!("warning: skipping {}: {e}", p.display()),
+            Err(e) => eprintln!("warning: skipping {}: {e}", p.display()),
+        }
+    }
+    out
+}
+
+fn end_code(e: EndReason) -> &'static str {
+    match e {
+        EndReason::Reached => "reached",
+        EndReason::Fell => "fell",
+        EndReason::Stalled => "stalled",
+        EndReason::TimeUp => "time_up",
+        EndReason::OutOfBounds => "oob",
+    }
+}
+
+fn gen_line(s: &GenStats, sigma: f32) -> String {
+    format!(
+        "gen {:>5} | fit best {:>7.3} mean {:>7.3} med {:>7.3} champ {:>7.3} | champ done {:>5.1}% pop {:>5.1}% | diff {:.2} | sigma {:.4} | {:>4.0}k steps/s {:>5.0}x real | t {:>7.1}s",
+        s.generation,
+        s.fitness_best,
+        s.fitness_mean,
+        s.fitness_median,
+        s.champion_fitness,
+        100.0 * s.champion_completion,
+        100.0 * s.population_completion,
+        s.difficulty,
+        sigma,
+        s.steps_per_sec / 1000.0,
+        if s.steps_per_sec > 0.0 { s.sim_secs as f64 * s.steps_per_sec as f64 / s.sim_steps.max(1.0) } else { 0.0 },
+        s.elapsed_secs,
+    )
+}
+
+fn eval_lines(e: &EvalStats, t: &Trainer, quiet: bool) -> String {
+    let frac = |v: &tobor_model::SetScore| format!("{}/{}", (v.completion * v.n as f32).round() as u32, v.n);
+    let v = e.validation;
+    let vt = e.validation_trained;
+    let mut s = format!(
+        "EVAL {:>4} | trained {:>5} = {:>5.1}% | all {:>5} = {:>5.1}% progress {:.3}",
+        e.generation,
+        frac(&vt),
+        100.0 * vt.completion,
+        frac(&v),
+        100.0 * v.completion,
+        v.progress,
+    );
+    if let Some(ts) = e.test {
+        s += &format!(" | test {} = {:>5.1}% progress {:.3}", frac(&ts), 100.0 * ts.completion, ts.progress);
+    } else {
+        s += " | test none";
+    }
+    s += " | bins";
+    for b in &e.validation_bins {
+        s += &format!(" {}", frac(b));
+    }
+    // End reasons, from a no-randomization re-run (deterministic, so
+    // identical to the evaluation above).
+    let detail = t.validation_detail();
+    let mut ends = std::collections::BTreeMap::new();
+    for (_, r) in &detail {
+        *ends.entry(end_code(r.end)).or_insert(0u32) += 1;
+    }
+    s += " | ends";
+    for (k, n) in ends {
+        s += &format!(" {k}:{n}");
+    }
+    if !quiet {
+        for c in &e.test_courses {
+            s += &format!(
+                "
+     test {:<28} {:<8} progress {:.3} {:>5.1}s",
+                c.course_id.as_deref().unwrap_or("?"),
+                end_code(c.result.end),
+                c.result.progress,
+                c.result.secs
+            );
+        }
+    }
+    s
+}
+
+fn append_history(path: &Path, kind: &str, v: &impl serde::Serialize) {
+    let mut obj = serde_json::to_value(v).expect("serialisable");
+    if let serde_json::Value::Object(m) = &mut obj {
+        m.insert("type".into(), serde_json::Value::String(kind.into()));
+    }
+    let mut f = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .unwrap_or_else(|e| die(format!("cannot open {}: {e}", path.display())));
+    writeln!(f, "{}", serde_json::to_string(&obj).expect("serialisable"))
+        .unwrap_or_else(|e| die(format!("cannot write {}: {e}", path.display())));
+}
+
+/// On resume: drop history entries newer than the checkpoint.
+fn truncate_history(path: &Path, generation: u32) {
+    let Ok(text) = fs::read_to_string(path) else {
+        return;
+    };
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|l| {
+            serde_json::from_str::<serde_json::Value>(l)
+                .ok()
+                .and_then(|v| v.get("generation").and_then(|g| g.as_u64()))
+                .is_some_and(|g| g <= generation as u64)
+        })
+        .collect();
+    let mut out = kept.join("\n");
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    fs::write(path, out).unwrap_or_else(|e| die(format!("cannot write {}: {e}", path.display())));
+}
+
+fn save_checkpoint(out: &Path, t: &Trainer) {
+    let cp = t.checkpoint();
+    let dir = out.join("checkpoints");
+    fs::create_dir_all(&dir).unwrap_or_else(|e| die(format!("cannot create {}: {e}", dir.display())));
+    write_json(&dir.join(format!("gen-{:06}.json", t.generation())), &cp);
+    write_json(&out.join("checkpoint.json"), &cp);
+}
+
+const GAIT_USAGE: &str = "\
+tobor-train gait: replay a checkpoint's champion and measure its gait
+
+USAGE:
+  tobor-train gait --checkpoint FILE [options]
+
+OPTIONS:
+  --checkpoint PATH     checkpoint JSON (a run's checkpoint.json or checkpoints/gen-*.json);
+                        a run directory also works (uses its checkpoint.json)
+  --courses-dir DIR     also measure every *.json course in DIR (default: the run's library.json)
+  --html PATH           write a filmstrip (default: <checkpoint dir>/gait-gen<N>.html)
+  --film LIST           comma-separated courses for the filmstrip: library ids, or vN for
+                        validation course N (default: first library course, v8,v16,v24)
+  --every N             frames between poses on the filmstrip track (default 12)
+
+Prints gait metrics for the run's validation set by difficulty quartile, overall, and per
+library course. Columns: done = completion, m/s = mean horizontal speed, v/vr = speed /
+speed_ref(scale); tilt/peak/range/rate = core rotation from rest (mean |θ|, max, 5–95 %
+range, RMS rate per s); height = core height above ground / rest; bounce = std of vertical
+core speed (m/s); flight = ticks with nothing touching; slip = contact ticks whose contact
+point slides faster than 1.5 % of speed_ref, slipv = mean contact-point speed (m/s);
+strHz = touchdowns per second per foot; duty = least / most time any foot is on the ground
+(1 = feet share the load, near 0 = one foot drags or stays planted while another taps); rockHz = core pitch oscillation; jerk = mean
+|Δaction| per tick; sat = |action| > 0.95; limit = joint-ticks within 5 % of a limit.
+";
+
+fn gait_main(argv: Vec<String>) {
+    use tobor_train::gait;
+    let mut checkpoint: Option<PathBuf> = None;
+    let mut courses_dir: Option<PathBuf> = None;
+    let mut html: Option<PathBuf> = None;
+    let mut film: Option<String> = None;
+    let mut every = 12usize;
+    let mut it = argv.into_iter();
+    while let Some(flag) = it.next() {
+        let mut val = || it.next().unwrap_or_else(|| die(format!("{flag} needs a value")));
+        match flag.as_str() {
+            "-h" | "--help" => {
+                print!("{GAIT_USAGE}");
+                std::process::exit(0);
+            }
+            "--checkpoint" => checkpoint = Some(val().into()),
+            "--courses-dir" => courses_dir = Some(val().into()),
+            "--html" => html = Some(val().into()),
+            "--film" => film = Some(val()),
+            "--every" => every = val().parse().unwrap_or_else(|_| die("bad --every")),
+            other => die(format!("unknown option {other} (see gait --help)")),
+        }
+    }
+    let mut cp_path = checkpoint.unwrap_or_else(|| die("--checkpoint is required (see gait --help)"));
+    if cp_path.is_dir() {
+        cp_path = cp_path.join("checkpoint.json");
+    }
+    let cp: Checkpoint = read_json(&cp_path);
+    let run_dir = {
+        let parent = cp_path.parent().unwrap_or(Path::new("."));
+        if parent.file_name().is_some_and(|n| n == "checkpoints") {
+            parent.parent().unwrap_or(parent).to_path_buf()
+        } else {
+            parent.to_path_buf()
+        }
+    };
+    let library: Vec<CourseSpec> = match &courses_dir {
+        Some(d) => load_courses(d),
+        None => {
+            let p = run_dir.join("library.json");
+            if p.exists() { read_json(&p) } else { Vec::new() }
+        }
+    };
+    let robot = cp.robot().clone();
+    let config = cp.config().clone();
+    let brain = cp.brain();
+    let robot_bp = tobor_sim::RobotBlueprint::new(&robot, &brain.spec).unwrap_or_else(|e| die(e.to_string()));
+    let scale = robot.scale();
+
+    // Validation set, then library courses.
+    let vparams = tobor_train::validation_params(&robot, &config);
+    let mut courses: Vec<(String, Option<f32>, CourseSpec)> = vparams
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (format!("v{i}"), Some(p.difficulty), tobor_terrain::generate(p)))
+        .collect();
+    for c in &library {
+        courses.push((c.id.clone(), None, c.clone()));
+    }
+    let max_d = config.terrain.max_difficulty.max(1e-6);
+    let results: Vec<(gait::GaitAccum, gait::GaitTrace)> = {
+        use rayon::prelude::*;
+        courses
+            .par_iter()
+            .map(|(_, _, spec)| {
+                let bp = tobor_sim::CourseBlueprint::new(spec).unwrap_or_else(|e| die(e.to_string()));
+                let max_secs = tobor_train::episode_time_limit(&config, scale, spec);
+                gait::analyze(&robot, &robot_bp, &brain, &bp, max_secs)
+            })
+            .collect()
+    };
+    let mut quart = vec![gait::GaitAccum::default(); 4];
+    let mut all_val = gait::GaitAccum::default();
+    let mut rows: Vec<(String, gait::GaitSummary)> = Vec::new();
+    for ((_, d, _), (acc, _)) in courses.iter().zip(&results) {
+        if let Some(d) = d {
+            let b = ((d / max_d) * 4.0).floor().clamp(0.0, 3.0) as usize;
+            quart[b].merge(acc);
+            all_val.merge(acc);
+        }
+    }
+    for (i, q) in quart.iter().enumerate() {
+        rows.push((format!("validation q{}", i + 1), q.summary(scale)));
+    }
+    rows.push(("validation all".into(), all_val.summary(scale)));
+    for ((name, d, _), (acc, _)) in courses.iter().zip(&results) {
+        if d.is_none() {
+            rows.push((format!("lib {name}"), acc.summary(scale)));
+        }
+    }
+    println!(
+        "gait | run {} | robot {} (scale {:.2} m, speed_ref {:.2} m/s) | generation {} | difficulty {:.2}",
+        cp.run_id(),
+        robot.id,
+        scale,
+        tobor_model::speed_ref(scale),
+        cp.generation(),
+        cp.difficulty()
+    );
+    print!("{}", gait::table(&rows));
+    // Where failed validation episodes ended: the first obstacle whose far
+    // end is beyond the core's final position (or "open ground").
+    let mut blame: std::collections::BTreeMap<String, (u32, u32)> = std::collections::BTreeMap::new();
+    let tuning = tobor_terrain::Tuning::default();
+    for (p, (_, tr)) in vparams.iter().zip(&results) {
+        let lay = tobor_terrain::generate_layout(p, &tuning);
+        for o in &lay.obstacles {
+            blame.entry(format!("{:?}", o.feature).to_lowercase()).or_default().1 += 1;
+        }
+        if tr.result.reached {
+            continue;
+        }
+        let x = tr.result.final_x;
+        let what = lay
+            .obstacles
+            .iter()
+            .find(|o| o.x_end + 0.3 * scale >= x)
+            .map(|o| format!("{:?}", o.feature).to_lowercase())
+            .unwrap_or_else(|| "open ground".into());
+        blame.entry(what).or_default().0 += 1;
+    }
+    let mut line = String::from("validation failures at (failed / obstacles of that kind in the set):");
+    for (k, (f, n)) in &blame {
+        line += &format!(" {k} {f}/{n}");
+    }
+    println!("{line}");
+
+    // Filmstrip.
+    let film_list: Vec<String> = match film {
+        Some(f) => f.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
+        None => {
+            let mut v = Vec::new();
+            if let Some(c) = library.first() {
+                v.push(c.id.clone());
+            }
+            v.extend(["v8", "v16", "v24"].map(String::from));
+            v
+        }
+    };
+    let mut film_rows = Vec::new();
+    for name in &film_list {
+        let Some(idx) = courses.iter().position(|(n, _, _)| n == name) else {
+            eprintln!("warning: no course {name} for the filmstrip");
+            continue;
+        };
+        let (n, d, spec) = &courses[idx];
+        let title = match d {
+            Some(d) => format!("Validation course {n} (difficulty {d:.2})"),
+            None => format!("{} ({n})", spec.name),
+        };
+        film_rows.push(gait::FilmRow {
+            title,
+            trace: &results[idx].1,
+            summary: results[idx].0.summary(scale),
+        });
+    }
+    if let Some(first) = film_rows.first() {
+        println!("gait diagram, {} (3–5 s, one column per 2 ticks):", first.title);
+        print!("{}", gait::ascii_diagram(&robot, first.trace, 3.0, 2.0));
+    }
+    let out = html.unwrap_or_else(|| run_dir.join(format!("gait-gen{}.html", cp.generation())));
+    let title = format!("{} · {} · generation {}", robot.name, cp.run_id(), cp.generation());
+    let page = gait::filmstrip_html(&title, &robot, &film_rows, every);
+    fs::write(&out, page).unwrap_or_else(|e| die(format!("cannot write {}: {e}", out.display())));
+    println!("filmstrip: {}", out.display());
+}
+
+fn main() {
+    let mut argv: Vec<String> = std::env::args().skip(1).collect();
+    if argv.first().is_some_and(|a| a == "gait") {
+        argv.remove(0);
+        gait_main(argv);
+        return;
+    }
+    let args = parse_args();
+    if let Some(n) = args.threads {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .build_global()
+            .unwrap_or_else(|e| die(format!("cannot start thread pool: {e}")));
+    }
+
+    let (mut trainer, out, fresh) = if let Some(dir) = &args.resume {
+        let cp: Checkpoint = read_json(&dir.join("checkpoint.json"));
+        let library = match &args.courses_dir {
+            Some(d) => load_courses(d),
+            None => {
+                let p = dir.join("library.json");
+                if p.exists() { read_json(&p) } else { Vec::new() }
+            }
+        };
+        if !args.sets.is_empty() || args.config.is_some() {
+            eprintln!("warning: config overrides are ignored when resuming");
+        }
+        let t = Trainer::restore(cp, library).unwrap_or_else(|e| die(e.to_string()));
+        truncate_history(&dir.join("history.jsonl"), t.generation());
+        (t, dir.clone(), false)
+    } else {
+        let robot_path = args.robot.as_deref().unwrap_or_else(|| die("--robot is required (see --help)"));
+        let robot: RobotSpec = read_json(robot_path);
+        let config = build_config(TrainConfig::default(), args.config.as_deref(), &args.sets);
+        let library = args.courses_dir.as_deref().map(load_courses).unwrap_or_default();
+        let run_id = args
+            .run_id
+            .clone()
+            .unwrap_or_else(|| format!("{}-s{}", robot.id, config.seed));
+        let out = args
+            .out
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("target/train-runs").join(&run_id));
+        fs::create_dir_all(&out).unwrap_or_else(|e| die(format!("cannot create {}: {e}", out.display())));
+        let _ = fs::remove_file(out.join("history.jsonl"));
+        write_json(&out.join("config.json"), &config);
+        write_json(&out.join("robot.json"), &robot);
+        write_json(&out.join("library.json"), &library);
+        let t = Trainer::new(&run_id, robot, config, library).unwrap_or_else(|e| die(e.to_string()));
+        (t, out, true)
+    };
+
+    let history = out.join("history.jsonl");
+    let cfg = trainer.config().clone();
+    let lib = trainer.library();
+    println!(
+        "run {} | robot {} (scale {:.2} m, {} inputs, {} outputs) | brain {:?} clock {} Hz, {} params | pop {} sigma {} lr {} wd {} | {} courses/gen x {:.0} scales, {} s limit | library train {} test {} (use: {}) | {} threads | out {}",
+        trainer.run_id(),
+        trainer.robot().id,
+        trainer.robot().scale(),
+        trainer.layout().n_inputs(),
+        trainer.layout().n_outputs(),
+        cfg.brain.hidden,
+        cfg.brain.clock_hz,
+        trainer.champion().params.len(),
+        cfg.population,
+        cfg.sigma,
+        cfg.learning_rate,
+        cfg.weight_decay,
+        cfg.courses_per_gen,
+        cfg.terrain.course_length_scales,
+        cfg.max_episode_secs,
+        lib.iter().filter(|c| c.role == tobor_model::CourseRole::Train).count(),
+        lib.iter().filter(|c| c.role == tobor_model::CourseRole::Test).count(),
+        cfg.use_library_courses,
+        rayon::current_num_threads(),
+        out.display(),
+    );
+
+    if fresh {
+        let e = trainer.evaluate();
+        println!("{}", eval_lines(&e, &trainer, args.quiet_evals));
+        append_history(&history, "eval", &e);
+    }
+
+    let started = Instant::now();
+    let cancel = AtomicBool::new(false);
+    let mut last_eval = trainer.generation();
+    let mut last_cp = trainer.generation();
+    loop {
+        if args.generations.is_some_and(|n| trainer.generation() >= n) {
+            break;
+        }
+        if args.minutes.is_some_and(|m| started.elapsed().as_secs_f64() >= m * 60.0) {
+            break;
+        }
+        let Some(stats) = trainer.step(&cancel) else { break };
+        println!("{}", gen_line(&stats, trainer.sigma()));
+        append_history(&history, "gen", &stats);
+        let g = trainer.generation();
+        if g % cfg.eval_every == 0 {
+            let e = trainer.evaluate();
+            println!("{}", eval_lines(&e, &trainer, args.quiet_evals));
+            append_history(&history, "eval", &e);
+            last_eval = g;
+        }
+        if g % cfg.checkpoint_every == 0 {
+            save_checkpoint(&out, &trainer);
+            last_cp = g;
+        }
+    }
+    let g = trainer.generation();
+    if last_eval != g {
+        let e = trainer.evaluate();
+        println!("{}", eval_lines(&e, &trainer, args.quiet_evals));
+        append_history(&history, "eval", &e);
+    }
+    if last_cp != g || !out.join("checkpoint.json").exists() {
+        save_checkpoint(&out, &trainer);
+    }
+    println!(
+        "done | {} generations | difficulty {:.2} | training time {:.1}s | wall {:.1}s",
+        g,
+        trainer.difficulty(),
+        trainer.elapsed_secs(),
+        started.elapsed().as_secs_f64()
+    );
+}

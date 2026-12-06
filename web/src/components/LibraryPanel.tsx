@@ -1,0 +1,186 @@
+import { useState } from "react";
+import type { CourseSpec, RobotSpec } from "../api/types";
+import { useApp } from "../state/appStore";
+import { useRobotEditor } from "../state/robotStore";
+import { useCourseEditor } from "../state/courseStore";
+import * as lib from "../state/library";
+import { Icon } from "./icons";
+import { robotBounds } from "../model/robot";
+import { courseBounds } from "../model/course";
+
+function RobotThumb({ r }: { r: RobotSpec }) {
+  const b = robotBounds(r);
+  if (!Number.isFinite(b.minX)) return <svg className="lib-thumb" />;
+  const w = Math.max(b.maxX - b.minX, 0.01);
+  const h = Math.max(b.maxY - b.minY, 0.01);
+  const s = Math.min(28 / w, 18 / h);
+  const X = (x: number) => 15 + (x - (b.minX + b.maxX) / 2) * s;
+  const Y = (y: number) => 10 - (y - (b.minY + b.maxY) / 2) * s;
+  return (
+    <svg className="lib-thumb" viewBox="0 0 30 20">
+      {r.parts.map((p) =>
+        p.shape.type === "capsule" ? (
+          <line
+            key={p.id}
+            x1={X(p.shape.a.x)}
+            y1={Y(p.shape.a.y)}
+            x2={X(p.shape.b.x)}
+            y2={Y(p.shape.b.y)}
+            stroke={p.id === r.core ? "var(--accent)" : "var(--text-2)"}
+            strokeWidth={Math.max(1, p.shape.radius * 2 * s)}
+            strokeLinecap="round"
+            opacity={0.85}
+          />
+        ) : (
+          <circle key={p.id} cx={X(p.shape.center.x)} cy={Y(p.shape.center.y)} r={Math.max(0.8, p.shape.radius * s)} fill="var(--text-2)" opacity={0.85} />
+        ),
+      )}
+    </svg>
+  );
+}
+
+function CourseThumb({ c }: { c: CourseSpec }) {
+  const b = courseBounds(c);
+  const w = Math.max(b.maxX - b.minX, 0.01);
+  const h = Math.max(b.maxY - b.minY, 0.01);
+  const s = Math.min(28 / w, 14 / h, 28 / 4);
+  const X = (x: number) => 1 + (x - b.minX) * s;
+  const Y = (y: number) => 17 - (y - b.minY) * s;
+  return (
+    <svg className="lib-thumb" viewBox="0 0 30 20">
+      {c.terrain.map((pl, i) => (
+        <polyline key={i} points={pl.points.map((p) => `${X(p.x)},${Y(p.y)}`).join(" ")} fill="none" stroke="var(--text-2)" strokeWidth={1.2} />
+      ))}
+      <circle cx={X(c.goal.x)} cy={Y(c.goal.y) - 2} r={1.6} fill="var(--accent)" />
+    </svg>
+  );
+}
+
+function Item<T extends { id: string; name: string }>(p: {
+  item: T;
+  open: boolean;
+  thumb: React.ReactNode;
+  meta?: React.ReactNode;
+  onOpen(): void;
+  onRename(name: string): void;
+  onDuplicate(): void;
+  onDelete(): void;
+}) {
+  const [editing, setEditing] = useState(false);
+  return (
+    <div className={`lib-item${p.open ? " open" : ""}`} onClick={() => !editing && p.onOpen()} onDoubleClick={() => setEditing(true)} title={p.item.id}>
+      {p.thumb}
+      {editing ? (
+        <input
+          autoFocus
+          defaultValue={p.item.name}
+          onClick={(e) => e.stopPropagation()}
+          onBlur={(e) => {
+            setEditing(false);
+            if (e.target.value.trim() && e.target.value !== p.item.name) p.onRename(e.target.value);
+          }}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+            if (e.key === "Escape") setEditing(false);
+          }}
+        />
+      ) : (
+        <span className="name">{p.item.name}</span>
+      )}
+      {!editing && (
+        <>
+          {p.meta && <span className="meta">{p.meta}</span>}
+          <span className="acts" onClick={(e) => e.stopPropagation()}>
+            <button className="icon-btn" title="Rename" onClick={() => setEditing(true)}>
+              {Icon.rename}
+            </button>
+            <button className="icon-btn" title="Duplicate" onClick={p.onDuplicate}>
+              {Icon.copy}
+            </button>
+            <button className="icon-btn danger" title="Delete" onClick={p.onDelete}>
+              {Icon.trash}
+            </button>
+          </span>
+        </>
+      )}
+    </div>
+  );
+}
+
+export function LibraryPanel() {
+  const robots = useApp((s) => s.robots);
+  const courses = useApp((s) => s.courses);
+  const open = useApp((s) => s.libraryOpen);
+  const kind = useApp((s) => s.backendKind);
+  const setApp = useApp((s) => s.set);
+  const robotId = useRobotEditor((s) => s.history.present.id);
+  const courseId = useCourseEditor((s) => s.history.present.id);
+
+  if (!open) {
+    return (
+      <aside className="library collapsed">
+        <button className="icon-btn" style={{ margin: "10px 6px" }} title="Show library" onClick={() => setApp({ libraryOpen: true })}>
+          {Icon.library}
+        </button>
+      </aside>
+    );
+  }
+  return (
+    <aside className="library">
+      <div className="lib-section">
+        <div className="lib-head">
+          <span className="label">Robots · {robots.length}</span>
+          <span>
+            <button className="icon-btn" title="New robot" onClick={lib.newRobot}>
+              {Icon.plus}
+            </button>
+            <button className="icon-btn" title="Hide library" onClick={() => setApp({ libraryOpen: false })} style={{ transform: "rotate(180deg)" }}>
+              {Icon.chevron}
+            </button>
+          </span>
+        </div>
+        <div className="lib-list">
+          {robots.map((r) => (
+            <Item
+              key={r.id}
+              item={r}
+              open={r.id === robotId}
+              thumb={<RobotThumb r={r} />}
+              meta={`${r.parts.length}p`}
+              onOpen={() => void lib.openRobot(r.id)}
+              onRename={(n) => void lib.renameRobot(r.id, n)}
+              onDuplicate={() => void lib.duplicateRobot(r.id)}
+              onDelete={() => void lib.deleteRobot(r.id, r.name)}
+            />
+          ))}
+          {robots.length === 0 && kind !== "probing" && <p className="note" style={{ padding: "0 8px" }}>No robots yet.</p>}
+        </div>
+      </div>
+      <div className="lib-section" style={{ borderTop: "1px solid var(--line)" }}>
+        <div className="lib-head">
+          <span className="label">Courses · {courses.length}</span>
+          <button className="icon-btn" title="New course" onClick={lib.newCourse}>
+            {Icon.plus}
+          </button>
+        </div>
+        <div className="lib-list">
+          {courses.map((c) => (
+            <Item
+              key={c.id}
+              item={c}
+              open={c.id === courseId}
+              thumb={<CourseThumb c={c} />}
+              meta={<span className={`role-chip ${c.role}`}>{c.role}</span>}
+              onOpen={() => void lib.openCourse(c.id)}
+              onRename={(n) => void lib.renameCourse(c.id, n)}
+              onDuplicate={() => void lib.duplicateCourse(c.id)}
+              onDelete={() => void lib.deleteCourse(c.id, c.name)}
+            />
+          ))}
+          {courses.length === 0 && kind !== "probing" && <p className="note" style={{ padding: "0 8px" }}>No courses yet.</p>}
+        </div>
+      </div>
+    </aside>
+  );
+}

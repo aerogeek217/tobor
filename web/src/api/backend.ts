@@ -1,0 +1,207 @@
+// Library backend abstraction. `HttpBackend` talks to the Rust server's REST
+// API (crates/model/src/protocol.rs); `LocalBackend` keeps everything in
+// localStorage so the editors work with no server at all.
+import type {
+  ApiError,
+  CourseSpec,
+  GenParams,
+  Issue,
+  RobotSpec,
+  RunDetail,
+  RunSummary,
+  TrainConfig,
+} from "./types";
+import { hasErrors, validateCourse, validateRobot } from "../model/validate";
+import { presetCourses, presetRobots } from "./presets";
+
+export type BackendKind = "server" | "local";
+
+export class BackendError extends Error {
+  readonly status: number;
+  readonly issues: Issue[];
+  constructor(message: string, status = 0, issues: Issue[] = []) {
+    super(message);
+    this.status = status;
+    this.issues = issues;
+  }
+}
+
+export interface Backend {
+  readonly kind: BackendKind;
+  listRobots(): Promise<RobotSpec[]>;
+  getRobot(id: string): Promise<RobotSpec>;
+  putRobot(robot: RobotSpec): Promise<RobotSpec>;
+  deleteRobot(id: string): Promise<void>;
+  listCourses(): Promise<CourseSpec[]>;
+  getCourse(id: string): Promise<CourseSpec>;
+  putCourse(course: CourseSpec): Promise<CourseSpec>;
+  deleteCourse(id: string): Promise<void>;
+  /** Server only: a procedurally generated (unsaved) course. */
+  generateCourse(params: GenParams): Promise<CourseSpec>;
+  /** Server only. */
+  trainDefaults(): Promise<TrainConfig>;
+  listRuns(): Promise<RunSummary[]>;
+  getRun(id: string): Promise<RunDetail>;
+  deleteRun(id: string): Promise<void>;
+}
+
+// ---------------------------------------------------------------------------
+
+type FetchFn = typeof fetch;
+
+export class HttpBackend implements Backend {
+  readonly kind = "server" as const;
+  private readonly base: string;
+  private readonly fetchFn: FetchFn;
+
+  constructor(base = "/api", fetchFn: FetchFn = (...a) => fetch(...a)) {
+    this.base = base;
+    this.fetchFn = fetchFn;
+  }
+
+  private async req<T>(method: string, path: string, body?: unknown): Promise<T> {
+    let res: Response;
+    try {
+      res = await this.fetchFn(this.base + path, {
+        method,
+        headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    } catch (e) {
+      throw new BackendError(`Cannot reach the server (${(e as Error).message}).`, 0);
+    }
+    if (!res.ok) {
+      let err: ApiError | null = null;
+      try {
+        err = (await res.json()) as ApiError;
+      } catch {
+        /* not JSON */
+      }
+      throw new BackendError(err?.message ?? `${method} ${path} failed (${res.status})`, res.status, err?.issues ?? []);
+    }
+    if (res.status === 204) return undefined as T;
+    const text = await res.text();
+    return (text ? JSON.parse(text) : undefined) as T;
+  }
+
+  listRobots = () => this.req<RobotSpec[]>("GET", "/robots");
+  getRobot = (id: string) => this.req<RobotSpec>("GET", `/robots/${encodeURIComponent(id)}`);
+  putRobot = (r: RobotSpec) => this.req<RobotSpec>("PUT", `/robots/${encodeURIComponent(r.id)}`, r);
+  deleteRobot = (id: string) => this.req<void>("DELETE", `/robots/${encodeURIComponent(id)}`);
+  listCourses = () => this.req<CourseSpec[]>("GET", "/courses");
+  getCourse = (id: string) => this.req<CourseSpec>("GET", `/courses/${encodeURIComponent(id)}`);
+  putCourse = (c: CourseSpec) => this.req<CourseSpec>("PUT", `/courses/${encodeURIComponent(c.id)}`, c);
+  deleteCourse = (id: string) => this.req<void>("DELETE", `/courses/${encodeURIComponent(id)}`);
+  generateCourse = (p: GenParams) => this.req<CourseSpec>("POST", "/generate-course", p);
+  trainDefaults = () => this.req<TrainConfig>("GET", "/train-defaults");
+  listRuns = () => this.req<RunSummary[]>("GET", "/runs");
+  getRun = (id: string) => this.req<RunDetail>("GET", `/runs/${encodeURIComponent(id)}`);
+  deleteRun = (id: string) => this.req<void>("DELETE", `/runs/${encodeURIComponent(id)}`);
+}
+
+// ---------------------------------------------------------------------------
+
+export interface KeyValueStore {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+const ROBOTS_KEY = "tobor.library.robots";
+const COURSES_KEY = "tobor.library.courses";
+const serverOnly = (what: string) =>
+  Promise.reject(new BackendError(`${what} needs the Tobor server, which is not running.`, 0));
+
+/**
+ * Library in localStorage, seeded with the presets the first time. Validates
+ * like the server does, so saving behaves the same in both modes.
+ */
+export class LocalBackend implements Backend {
+  readonly kind = "local" as const;
+  private readonly store: KeyValueStore;
+
+  constructor(store: KeyValueStore = globalThis.localStorage) {
+    this.store = store;
+    if (this.store.getItem(ROBOTS_KEY) === null) this.write(ROBOTS_KEY, presetRobots());
+    if (this.store.getItem(COURSES_KEY) === null) this.write(COURSES_KEY, presetCourses());
+  }
+
+  private read<T>(key: string): T[] {
+    try {
+      return JSON.parse(this.store.getItem(key) ?? "[]") as T[];
+    } catch {
+      return [];
+    }
+  }
+  private write<T>(key: string, items: T[]) {
+    this.store.setItem(key, JSON.stringify(items));
+  }
+
+  private get<T extends { id: string }>(key: string, id: string, what: string): Promise<T> {
+    const item = this.read<T>(key).find((x) => x.id === id);
+    return item ? Promise.resolve(item) : Promise.reject(new BackendError(`No ${what} with id "${id}".`, 404));
+  }
+
+  private put<T extends { id: string }>(key: string, item: T, issues: Issue[]): Promise<T> {
+    if (hasErrors(issues)) {
+      return Promise.reject(
+        new BackendError(
+          "The spec is not valid.",
+          422,
+          issues.filter((i) => i.severity === "error"),
+        ),
+      );
+    }
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(item.id)) {
+      return Promise.reject(new BackendError("Ids may only contain letters, digits, '-' and '_'.", 400));
+    }
+    const items = this.read<T>(key);
+    const i = items.findIndex((x) => x.id === item.id);
+    const copy = JSON.parse(JSON.stringify(item)) as T;
+    if (i >= 0) items[i] = copy;
+    else items.push(copy);
+    this.write(key, items);
+    return Promise.resolve(copy);
+  }
+
+  private del(key: string, id: string): Promise<void> {
+    this.write(
+      key,
+      this.read<{ id: string }>(key).filter((x) => x.id !== id),
+    );
+    return Promise.resolve();
+  }
+
+  listRobots = () => Promise.resolve(this.read<RobotSpec>(ROBOTS_KEY));
+  getRobot = (id: string) => this.get<RobotSpec>(ROBOTS_KEY, id, "robot");
+  putRobot = (r: RobotSpec) =>
+    this.put(
+      ROBOTS_KEY,
+      r,
+      validateRobot(r, { hints: false }),
+    );
+  deleteRobot = (id: string) => this.del(ROBOTS_KEY, id);
+  listCourses = () => Promise.resolve(this.read<CourseSpec>(COURSES_KEY));
+  getCourse = (id: string) => this.get<CourseSpec>(COURSES_KEY, id, "course");
+  putCourse = (c: CourseSpec) => this.put(COURSES_KEY, c, validateCourse(c));
+  deleteCourse = (id: string) => this.del(COURSES_KEY, id);
+  generateCourse = () => serverOnly("Generating courses");
+  trainDefaults = () => serverOnly("Training");
+  listRuns = () => Promise.resolve([] as RunSummary[]);
+  getRun = () => serverOnly("Training runs");
+  deleteRun = () => serverOnly("Training runs");
+}
+
+/** Probe the server; fall back to the local library if it does not answer. */
+export async function detectBackend(timeoutMs = 1500, fetchFn: FetchFn = (...a) => fetch(...a)): Promise<Backend> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetchFn("/api/robots", { signal: ctrl.signal });
+    if (res.ok && (res.headers.get("content-type") ?? "").includes("json")) return new HttpBackend("/api", fetchFn);
+  } catch {
+    /* unreachable */
+  } finally {
+    clearTimeout(timer);
+  }
+  return new LocalBackend();
+}

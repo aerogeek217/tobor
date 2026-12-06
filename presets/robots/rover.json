@@ -1,0 +1,19 @@
+{
+  "id": "rover",
+  "name": "Rover",
+  "parts": [
+    { "id": 1, "shape": { "type": "capsule", "a": { "x": -0.45, "y": 0.3 }, "b": { "x": 0.45, "y": 0.3 }, "radius": 0.1 }, "density": 50, "friction": 0.6, "fragile": false },
+    { "id": 2, "shape": { "type": "circle", "center": { "x": -0.45, "y": 0.25 }, "radius": 0.25 }, "density": 50, "friction": 1.2, "fragile": false },
+    { "id": 3, "shape": { "type": "circle", "center": { "x": 0.45, "y": 0.25 }, "radius": 0.25 }, "density": 50, "friction": 1.2, "fragile": false }
+  ],
+  "joints": [
+    { "id": 1, "a": 2, "b": 1, "anchor": { "x": -0.45, "y": 0.25 }, "limits": null, "motor": { "type": "spin", "max_torque": 60, "max_speed": 12 } },
+    { "id": 2, "a": 3, "b": 1, "anchor": { "x": 0.45, "y": 0.25 }, "limits": null, "motor": { "type": "spin", "max_torque": 60, "max_speed": 12 } }
+  ],
+  "sensors": [
+    { "type": "rangefinder", "id": 1, "part": 1, "origin": { "x": 0.55, "y": 0.35 }, "angle": 0.0, "range": 3.0 },
+    { "type": "rangefinder", "id": 2, "part": 1, "origin": { "x": 0.55, "y": 0.35 }, "angle": -0.5, "range": 3.0 },
+    { "type": "rangefinder", "id": 3, "part": 1, "origin": { "x": 0.55, "y": 0.35 }, "angle": -1.0, "range": 3.0 }
+  ],
+  "core": 1
+}

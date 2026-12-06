@@ -1,0 +1,96 @@
+// Barrel over the generated protocol types (web/src/protocol is generated from
+// crates/model by ts-rs: never edit those files) plus the protocol constants,
+// which ts-rs does not export.
+export type { Aabb } from "../protocol/Aabb";
+export type { AngleLimits } from "../protocol/AngleLimits";
+export type { ApiError } from "../protocol/ApiError";
+export type { BrainSnapshot } from "../protocol/BrainSnapshot";
+export type { BrainSpec } from "../protocol/BrainSpec";
+export type { ClientMsg } from "../protocol/ClientMsg";
+export type { CourseRef } from "../protocol/CourseRef";
+export type { CourseRole } from "../protocol/CourseRole";
+export type { CourseScore } from "../protocol/CourseScore";
+export type { CourseSpec } from "../protocol/CourseSpec";
+export type { EndReason } from "../protocol/EndReason";
+export type { EpisodeResult } from "../protocol/EpisodeResult";
+export type { EvalStats } from "../protocol/EvalStats";
+export type { FitnessWeights } from "../protocol/FitnessWeights";
+export type { GenParams } from "../protocol/GenParams";
+export type { GenStats } from "../protocol/GenStats";
+export type { IoGroup } from "../protocol/IoGroup";
+export type { IoLabel } from "../protocol/IoLabel";
+export type { IoLayout } from "../protocol/IoLayout";
+export type { Issue } from "../protocol/Issue";
+export type { IssueTarget } from "../protocol/IssueTarget";
+export type { JointSpec } from "../protocol/JointSpec";
+export type { MotorSpec } from "../protocol/MotorSpec";
+export type { PartShape } from "../protocol/PartShape";
+export type { PartSpec } from "../protocol/PartSpec";
+export type { Polyline } from "../protocol/Polyline";
+export type { Randomization } from "../protocol/Randomization";
+export type { ReplayHeader } from "../protocol/ReplayHeader";
+export type { ReplayRobotInfo } from "../protocol/ReplayRobotInfo";
+export type { ReplayWho } from "../protocol/ReplayWho";
+export type { RobotSpec } from "../protocol/RobotSpec";
+export type { RunDetail } from "../protocol/RunDetail";
+export type { RunStatus } from "../protocol/RunStatus";
+export type { RunSummary } from "../protocol/RunSummary";
+export type { SensorSpec } from "../protocol/SensorSpec";
+export type { ServerMsg } from "../protocol/ServerMsg";
+export type { SetScore } from "../protocol/SetScore";
+export type { Severity } from "../protocol/Severity";
+export type { TerrainConfig } from "../protocol/TerrainConfig";
+export type { TerrainFeature } from "../protocol/TerrainFeature";
+export type { TrainConfig } from "../protocol/TrainConfig";
+export type { Vec2 } from "../protocol/Vec2";
+
+import type { TerrainFeature } from "../protocol/TerrainFeature";
+
+// Constants mirrored from crates/model/src/protocol.rs, layout.rs and limits.rs.
+export const PROTOCOL_VERSION = 1;
+export const TRAJ_MAGIC = 0x314a5254; // "TRJ1" little-endian
+export const TRAJ_HEADER_BYTES = 32;
+export const TRAJ_KIND_REPLAY = 0;
+export const TRAJ_KIND_PLAYGROUND = 1;
+export const TRAJ_FPS = 60;
+export const DEFAULT_PORT = 7717;
+/** Metres. Terrain lines are solid ribbons this far to each side of the
+ *  authored polyline (TERRAIN_HALF_THICKNESS in crates/model/src/course.rs). */
+export const TERRAIN_HALF_THICKNESS = 0.02;
+
+export const ANGULAR_SPEED_REF = 10;
+export const GOAL_DIST_SCALES = 20;
+export const OBS_CLAMP = 3;
+export const GRAVITY = 9.81;
+
+/** `BrainSpec::default()` in train.rs. */
+export const DEFAULT_CLOCK_HZ = 1.5;
+export const DEFAULT_HIDDEN = [32, 32];
+
+export const ALL_TERRAIN_FEATURES: TerrainFeature[] = [
+  "flat",
+  "slope",
+  "rough",
+  "step",
+  "stairs",
+  "gap",
+  "hurdle",
+];
+
+export const LIMITS = {
+  MAX_PARTS: 32,
+  MAX_JOINTS: 48,
+  MAX_SENSORS: 24,
+  MIN_RADIUS: 0.01,
+  MAX_RADIUS: 5.0,
+  MAX_ROBOT_EXTENT: 20.0,
+  MIN_DENSITY: 1.0,
+  MAX_DENSITY: 2000.0,
+  MAX_FRICTION: 4.0,
+  MAX_TORQUE: 20000.0,
+  MAX_MOTOR_SPEED: 60.0,
+  MAX_RANGE: 30.0,
+  MAX_POLYLINES: 256,
+  MAX_COURSE_POINTS: 20000,
+  MAX_COURSE_EXTENT: 2000.0,
+} as const;

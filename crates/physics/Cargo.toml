@@ -1,0 +1,14 @@
+[package]
+name = "tobor-physics"
+version.workspace = true
+edition.workspace = true
+description = "Purpose-built 2D physics for Tobor: one articulated robot against static terrain, tuned for millions of tiny independent worlds."
+
+[dependencies]
+tobor-model = { workspace = true }
+
+[dev-dependencies]
+tobor-sim = { workspace = true }
+tobor-terrain = { workspace = true }
+rayon = { workspace = true }
+serde_json = { workspace = true }

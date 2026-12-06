@@ -1,0 +1,85 @@
+# Tobor
+
+A 2D side-view robot sandbox. Build a robot from bones, joints and motors,
+draw terrain with a start and a goal, and let an evolution strategy train a
+neural-network brain to cross it — and courses it has never seen.
+
+The design and the reasoning behind it are in [PLAN.md](PLAN.md).
+
+## Run
+
+Needs Rust (stable) and Node 22.
+
+On Windows, double-click `tobor.bat`: it builds whatever is missing, starts
+the server and opens the browser. (`tobor.bat rebuild` rebuilds the web
+front end first — use it after changing anything under `web/`.)
+
+By hand:
+
+```powershell
+npm --prefix web install
+npm --prefix web run build
+cargo run --release -p tobor-server
+```
+
+Then open <http://127.0.0.1:7717>. The server listens on this machine only.
+Your robots, courses and training runs are stored in `./data`; the starter
+robots and courses come from `./presets`.
+
+Server options: `--port N`, `--data-dir DIR`, `--presets-dir DIR`,
+`--web-dir DIR`.
+
+## Develop
+
+```powershell
+cargo run --release -p tobor-server   # backend on 7717
+npm --prefix web run dev              # front end on 7718, proxies to 7717
+```
+
+`npm --prefix web run mock` starts a fake backend (port 7727) with synthetic
+motion, for working on the interface without the real server.
+
+The wire types are defined once in `crates/model` and generated as
+TypeScript. After changing them:
+
+```powershell
+cargo test -p tobor-model
+Copy-Item target/ts-export/*.ts web/src/protocol/
+```
+
+## Test
+
+```powershell
+cargo test --workspace
+cargo test -p tobor-sim --features backend-rapier   # reference physics engine
+npm --prefix web test
+```
+
+## Train without the browser
+
+```powershell
+cargo run --release -p tobor-train -- --robot presets/robots/biped.json --courses-dir presets/courses --minutes 5
+```
+
+It prints one line per generation and an `EVAL` line every ten, and writes
+the run to `target/train-runs/<run-id>`. `--help` lists the options.
+
+To measure and draw a trained champion's gait (writes an HTML filmstrip):
+
+```powershell
+cargo run --release -p tobor-train -- gait --checkpoint target/train-runs/biped-s1 --courses-dir presets/courses
+```
+
+## Layout
+
+| Path | What |
+|---|---|
+| `crates/model` | Shared types, validation, wire protocol |
+| `crates/physics` | Purpose-built physics engine (default) |
+| `crates/sim` | Episodes: motors, sensors, termination; also runs on Rapier2D |
+| `crates/terrain` | Procedural course generator |
+| `crates/brain` | Neural network and optimisers |
+| `crates/train` | Trainer, curriculum, evaluation, replays, CLI |
+| `crates/server` | HTTP and WebSocket server |
+| `web` | Browser front end (React, Canvas) |
+| `presets` | Starter robots and courses |

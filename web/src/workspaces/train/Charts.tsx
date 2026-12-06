@@ -1,0 +1,389 @@
+// Live training charts on a shared generation axis with linked hover:
+// generalisation (the headline: seen vs never-seen completion), fitness, and
+// curriculum difficulty. Canvas-drawn, decimated for long runs.
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { RunDetail } from "../../api/types";
+import { theme } from "../../render/theme";
+import { decimate, generationDomain, generationTicks, linearScale, nearestIndex, niceTicks, paddedExtent } from "./chartMath";
+import { formatRate, headlineValidation, latestGen, pct } from "./runModel";
+import { trainStore, useTrain } from "./trainStore";
+
+/** Validated categorical slots (dark surface): seen / never-seen validation / never-seen test. */
+export const SERIES = {
+  seen: "#d96a1e",
+  validation: "#2a8fb3",
+  test: "#9a74e8",
+  context: "#5d6c76",
+};
+
+export interface Series {
+  key: string;
+  label: string;
+  color: string;
+  dash?: number[];
+  width?: number;
+  /** Draw dots at points (sparse series). */
+  markers?: boolean;
+  /** Faint raw line under the main one (noisy series). */
+  faint?: boolean;
+  n: number;
+  x(i: number): number;
+  y(i: number): number;
+  format(v: number): string;
+  /** Hide from the tooltip / legend. */
+  hidden?: boolean;
+  /** Step line (value holds until the next point). */
+  step?: boolean;
+}
+
+interface ChartProps {
+  title: ReactNode;
+  subtitle?: ReactNode;
+  right?: ReactNode;
+  series: Series[];
+  xDomain: [number, number];
+  yDomain: [number, number];
+  yTicks: number[];
+  yFormat(v: number): string;
+  /** Redraw key (run version). */
+  version: number;
+  onPick?(generation: number): void;
+  empty?: ReactNode;
+}
+
+const PAD = { l: 34, r: 10, t: 6, b: 18 };
+
+function LineChart(p: ChartProps) {
+  const wrap = useRef<HTMLDivElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const [size, setSize] = useState({ w: 300, h: 140, dpr: 1 });
+  const hoverGen = useTrain((s) => s.hoverGen);
+  const [mine, setMine] = useState(false);
+
+  useEffect(() => {
+    const el = wrap.current!;
+    const ro = new ResizeObserver(() => {
+      const r = el.getBoundingClientRect();
+      setSize({ w: Math.max(50, Math.round(r.width)), h: Math.max(40, Math.round(r.height)), dpr: window.devicePixelRatio || 1 });
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const xs = useMemo(() => linearScale(p.xDomain, [PAD.l, size.w - PAD.r]), [p.xDomain, size.w]);
+  const ys = useMemo(() => linearScale(p.yDomain, [size.h - PAD.b, PAD.t]), [p.yDomain, size.h]);
+
+  useEffect(() => {
+    const c = canvas.current;
+    if (!c) return;
+    c.width = Math.round(size.w * size.dpr);
+    c.height = Math.round(size.h * size.dpr);
+    const ctx = c.getContext("2d");
+    if (!ctx) return;
+    ctx.setTransform(size.dpr, 0, 0, size.dpr, 0, 0);
+    ctx.clearRect(0, 0, size.w, size.h);
+    ctx.font = `10px ${theme.font}`;
+
+    // Grid + y labels.
+    ctx.strokeStyle = "rgba(140,180,205,0.08)";
+    ctx.lineWidth = 1;
+    ctx.fillStyle = theme.muted;
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    for (const t of p.yTicks) {
+      const y = Math.round(ys(t)) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(PAD.l, y);
+      ctx.lineTo(size.w - PAD.r, y);
+      ctx.stroke();
+      ctx.fillText(p.yFormat(t), PAD.l - 5, y);
+    }
+    // x labels.
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    for (const g of generationTicks(p.xDomain[0], p.xDomain[1], Math.max(2, Math.floor(size.w / 70)))) {
+      const x = xs(g);
+      if (x < PAD.l - 1 || x > size.w - PAD.r + 1) continue;
+      ctx.fillText(String(g), x, size.h - PAD.b + 4);
+    }
+    // Baseline.
+    ctx.strokeStyle = "rgba(160,200,225,0.22)";
+    ctx.beginPath();
+    ctx.moveTo(PAD.l, Math.round(size.h - PAD.b) + 0.5);
+    ctx.lineTo(size.w - PAD.r, Math.round(size.h - PAD.b) + 0.5);
+    ctx.stroke();
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(PAD.l, 0, size.w - PAD.l - PAD.r, size.h);
+    ctx.clip();
+    const plotW = size.w - PAD.l - PAD.r;
+    for (const s of p.series) {
+      if (s.n === 0) continue;
+      const idx = decimate(s.n, s.x, s.y, p.xDomain[0], p.xDomain[1], plotW);
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+      const path = () => {
+        ctx.beginPath();
+        idx.forEach((i, k) => {
+          const x = xs(s.x(i));
+          const y = ys(s.y(i));
+          if (k === 0) ctx.moveTo(x, y);
+          else if (s.step) {
+            ctx.lineTo(x, ys(s.y(idx[k - 1])));
+            ctx.lineTo(x, y);
+          } else ctx.lineTo(x, y);
+        });
+      };
+      if (s.faint) {
+        path();
+        ctx.globalAlpha = 0.28;
+        ctx.strokeStyle = s.color;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([]);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+        continue;
+      }
+      path();
+      ctx.strokeStyle = s.color;
+      ctx.lineWidth = s.width ?? 2;
+      ctx.setLineDash(s.dash ?? []);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      // Dots for sparse series, or when there are only a few points.
+      if (s.markers || idx.length <= 24) {
+        const r = idx.length <= 24 ? 3.5 : 2.5;
+        for (const i of idx) {
+          ctx.beginPath();
+          ctx.arc(xs(s.x(i)), ys(s.y(i)), r, 0, Math.PI * 2);
+          ctx.fillStyle = s.color;
+          ctx.fill();
+          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = "#11161a";
+          ctx.stroke();
+        }
+      }
+    }
+    // Crosshair.
+    if (hoverGen !== null) {
+      const x = Math.round(xs(hoverGen)) + 0.5;
+      ctx.strokeStyle = "rgba(223,231,236,0.35)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x, PAD.t);
+      ctx.lineTo(x, size.h - PAD.b);
+      ctx.stroke();
+      for (const s of p.series) {
+        if (s.hidden || s.faint || s.n === 0) continue;
+        const i = nearestIndex(s.n, s.x, hoverGen);
+        const sx = xs(s.x(i));
+        if (Math.abs(s.x(i) - hoverGen) > Math.max(2, (p.xDomain[1] - p.xDomain[0]) * 0.03) && !s.markers) continue;
+        ctx.beginPath();
+        ctx.arc(sx, ys(s.y(i)), 4, 0, Math.PI * 2);
+        ctx.fillStyle = s.color;
+        ctx.fill();
+        ctx.strokeStyle = "#11161a";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [size, xs, ys, p.series, p.version, p.yTicks, p.xDomain, hoverGen]);
+
+  const tooltip = useMemo(() => {
+    if (hoverGen === null || !mine) return null;
+    const rows = p.series
+      .filter((s) => !s.hidden && !s.faint && s.n > 0)
+      .map((s) => {
+        const i = nearestIndex(s.n, s.x, hoverGen);
+        return { s, i, gx: s.x(i) };
+      });
+    if (!rows.length) return null;
+    return rows;
+  }, [hoverGen, p.series, mine]);
+
+  const hx = hoverGen === null ? 0 : xs(hoverGen);
+
+  return (
+    <div className="chart">
+      <div className="chart-head">
+        <div>
+          <div className="chart-title">{p.title}</div>
+          {p.subtitle && <div className="chart-sub" title={typeof p.subtitle === "string" ? p.subtitle : undefined}>{p.subtitle}</div>}
+        </div>
+        {p.right}
+      </div>
+      <div className="chart-legend">
+        {p.series
+          .filter((s) => !s.hidden && !s.faint)
+          .map((s) => (
+            <span key={s.key} className="leg">
+              <svg width="18" height="8">
+                <line x1="1" y1="4" x2="17" y2="4" stroke={s.color} strokeWidth="2" strokeDasharray={s.dash?.join(" ")} strokeLinecap="round" />
+                {s.markers && <circle cx="9" cy="4" r="2.6" fill={s.color} />}
+              </svg>
+              {s.label}
+              <b>{s.n ? s.format(s.y(s.n - 1)) : "—"}</b>
+            </span>
+          ))}
+      </div>
+      <div
+        className="chart-plot"
+        ref={wrap}
+        onPointerEnter={() => setMine(true)}
+        onPointerMove={(e) => {
+          if (!mine) setMine(true);
+          const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+          const px = e.clientX - r.left;
+          if (px < PAD.l || px > size.w - PAD.r) {
+            trainStore.getState().set({ hoverGen: null });
+            return;
+          }
+          const g = Math.round(xs.invert(px));
+          if (g !== trainStore.getState().hoverGen) trainStore.getState().set({ hoverGen: Math.max(p.xDomain[0], Math.min(p.xDomain[1], g)) });
+        }}
+        onPointerLeave={() => {
+          setMine(false);
+          trainStore.getState().set({ hoverGen: null });
+        }}
+        onClick={() => {
+          const g = trainStore.getState().hoverGen;
+          if (g !== null) p.onPick?.(g);
+        }}
+        style={{ cursor: p.onPick ? "pointer" : "crosshair" }}
+      >
+        <canvas ref={canvas} style={{ width: "100%", height: "100%", display: "block" }} title={p.onPick ? "Click to watch the champion at the nearest checkpoint" : undefined} />
+        {p.series.every((s) => s.n === 0) && p.empty && <div className="chart-empty">{p.empty}</div>}
+        {tooltip && (
+          <div className="chart-tip" style={{ left: hx > size.w * 0.6 ? undefined : hx + 12, right: hx > size.w * 0.6 ? size.w - hx + 12 : undefined }}>
+            <div className="tip-gen">gen {hoverGen}</div>
+            {tooltip.map(({ s, i, gx }) => (
+              <div key={s.key} className="tip-row">
+                <i style={{ background: s.color }} />
+                <span>{s.label}</span>
+                <b>
+                  {s.format(s.y(i))}
+                  {gx !== hoverGen && <small> @{gx}</small>}
+                </b>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Trailing moving average whose window grows with the run (1 = raw for short
+ * runs, at most 10). Real runs can go from 0 to 100 % in a handful of
+ * generations, so a fixed slow average would lag far behind the truth.
+ */
+export function trailingMean(values: number[]): number[] {
+  const w = Math.max(1, Math.min(10, Math.round(values.length / 25)));
+  const out = new Array<number>(values.length);
+  let sum = 0;
+  for (let i = 0; i < values.length; i++) {
+    sum += values[i];
+    if (i >= w) sum -= values[i - w];
+    out[i] = sum / Math.min(i + 1, w);
+  }
+  return out;
+}
+
+const fmtPct = (v: number) => pct(v);
+const pctTicks = [0, 0.25, 0.5, 0.75, 1];
+const unitTicks = [0, 0.5, 1];
+const UNIT: [number, number] = [0, 1];
+const fmtNum = (v: number) => (Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2));
+
+export function TrainCharts({ run, version, onPick }: { run: RunDetail; version: number; onPick?(g: number): void }) {
+  const gens = run.gens;
+  const evals = run.evals;
+  const last = latestGen(run);
+  const maxGen = Math.max(last?.generation ?? 0, evals.length ? evals[evals.length - 1].generation : 0);
+  // Round the axis up a little so the line does not hug the right edge.
+  const xDomain = useMemo<[number, number]>(() => {
+    const [lo, hi] = generationDomain(maxGen);
+    const step = hi < 50 ? 5 : hi < 200 ? 10 : hi < 1000 ? 50 : 100;
+    return [lo, Math.ceil((hi + 1) / step) * step];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [Math.ceil(maxGen / 5)]);
+
+  const smoothSeen = useMemo(() => trailingMean(gens.map((g) => g.champion_completion)), [gens]);
+  const testEvals = useMemo(() => evals.filter((e) => e.test !== null), [evals]);
+
+  const gx = (i: number) => gens[i].generation;
+  const anyTrained = evals.some((e) => headlineValidation(e).trainedRange);
+  const genSeries = useMemo<Series[]>(
+    () => [
+      { key: "seen-raw", label: "seen (raw)", color: SERIES.seen, faint: true, hidden: true, n: gens.length, x: gx, y: (i) => gens[i].champion_completion, format: fmtPct },
+      { key: "seen", label: "Training courses · seen", color: SERIES.seen, n: gens.length, x: gx, y: (i) => smoothSeen[i], format: fmtPct },
+      { key: "val", label: anyTrained ? "Unseen · at trained difficulty" : "Unseen · all difficulties", color: SERIES.validation, markers: true, n: evals.length, x: (i) => evals[i].generation, y: (i) => headlineValidation(evals[i]).score.completion, format: fmtPct },
+      ...(anyTrained
+        ? [{ key: "valall", label: "Unseen · all difficulties", color: SERIES.validation, dash: [2, 3], width: 1.25, n: evals.length, x: (i: number) => evals[i].generation, y: (i: number) => evals[i].validation.completion, format: fmtPct }]
+        : []),
+      { key: "test", label: "Your test courses", color: SERIES.test, dash: [5, 4], markers: true, n: testEvals.length, x: (i) => testEvals[i].generation, y: (i) => testEvals[i].test!.completion, format: fmtPct },
+    ],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [version],
+  );
+
+  const fitSeries = useMemo<Series[]>(
+    () => [
+      { key: "best", label: "Best", color: SERIES.test, width: 1.5, n: gens.length, x: gx, y: (i) => gens[i].fitness_best, format: fmtNum },
+      { key: "mean", label: "Mean", color: SERIES.context, width: 1.5, n: gens.length, x: gx, y: (i) => gens[i].fitness_mean, format: fmtNum },
+      { key: "champ", label: "Champion", color: SERIES.seen, n: gens.length, x: gx, y: (i) => gens[i].champion_fitness, format: fmtNum },
+    ],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [version],
+  );
+  const fitDomain = useMemo(() => {
+    const vals: number[] = [];
+    for (const g of gens) vals.push(g.fitness_best, g.fitness_mean, g.champion_fitness);
+    return paddedExtent(vals);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [version]);
+  const fitTicks = useMemo(() => niceTicks(fitDomain[0], fitDomain[1], 3), [fitDomain]);
+
+  const diffSeries = useMemo<Series[]>(
+    () => [{ key: "diff", label: "Difficulty", color: "#9fb0bb", step: true, width: 1.5, n: gens.length, x: gx, y: (i) => gens[i].difficulty, format: (v) => v.toFixed(2) }],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [version],
+  );
+
+  const waiting = <>Waiting for the first generation…</>;
+
+  return (
+    <div className="charts">
+      <LineChart
+        title="Generalisation"
+        subtitle="How often the champion finishes — courses it trained on vs. courses it has never seen"
+        series={genSeries}
+        xDomain={xDomain}
+        yDomain={UNIT}
+        yTicks={pctTicks}
+        yFormat={(v) => `${Math.round(v * 100)}%`}
+        version={version}
+        onPick={onPick}
+        empty={waiting}
+      />
+      <LineChart title="Fitness" subtitle="Per attempt: (progress + finish bonus) ÷ gait penalties − effort, falls" series={fitSeries} xDomain={xDomain} yDomain={fitDomain} yTicks={fitTicks} yFormat={fmtNum} version={version} onPick={onPick} empty={waiting} />
+      <LineChart
+        title="Curriculum"
+        subtitle="Training course difficulty"
+        right={<span className="chart-aside" title="Physics steps simulated per wall-clock second (latest generation)">{last ? `${formatRate(last.steps_per_sec)} steps/s` : ""}</span>}
+        series={diffSeries}
+        xDomain={xDomain}
+        yDomain={UNIT}
+        yTicks={unitTicks}
+        yFormat={(v) => v.toFixed(1)}
+        version={version}
+        onPick={onPick}
+        empty={waiting}
+      />
+    </div>
+  );
+}

@@ -1,0 +1,257 @@
+// The "New run" settings form: a flat, editable view of TrainConfig with
+// plain-language help per field, plus the brain-shape summary. Pure so the
+// form <-> TrainConfig mapping can be tested.
+import type { BrainSpec, IoLayout, TerrainFeature, TrainConfig } from "../../api/types";
+import { ALL_TERRAIN_FEATURES } from "../../api/types";
+
+/**
+ * A copy of `TrainConfig::default()` (crates/model/src/train.rs), used only
+ * when the server is not reachable (browsing the form in local mode). Runs
+ * always start from `GET /api/train-defaults`.
+ */
+export const FALLBACK_TRAIN_DEFAULTS: TrainConfig = {
+  seed: 1,
+  brain: { hidden: [32, 32], clock_hz: 1.5 },
+  population: 512,
+  sigma: 0.08,
+  learning_rate: 0.02,
+  weight_decay: 0.002,
+  courses_per_gen: 6,
+  terrain: {
+    features: ALL_TERRAIN_FEATURES.slice(),
+    course_length_scales: 30,
+    start_difficulty: 0,
+    max_difficulty: 1,
+    auto_curriculum: true,
+  },
+  use_library_courses: true,
+  max_episode_secs: 120,
+  min_avg_speed: 0.05,
+  fitness: { finish_bonus: 1, speed_bonus: 0.5, effort_penalty: 0.05, fall_penalty: 0.1, posture_penalty: 4, slip_penalty: 2, smoothness_penalty: 1 },
+  randomization: { motor_strength: 0.1, friction: 0.2, sensor_noise: 0.02 },
+  eval_every: 10,
+  checkpoint_every: 10,
+};
+
+export const FEATURE_HELP: Record<TerrainFeature, { label: string; help: string }> = {
+  flat: { label: "Flat", help: "Level ground. Always included." },
+  slope: { label: "Slopes", help: "Ramps up and down." },
+  rough: { label: "Rough", help: "Continuous small bumps underfoot." },
+  step: { label: "Steps", help: "A single ledge up or down." },
+  stairs: { label: "Stairs", help: "A run of steps in a row." },
+  gap: { label: "Gaps", help: "A pit that has to be crossed." },
+  hurdle: { label: "Hurdles", help: "A low wall or bump to get over." },
+};
+
+/** Numeric fields shown under "Advanced", in display order. */
+export interface NumericFieldDef {
+  key: NumericKey;
+  label: string;
+  help: string;
+  min: number;
+  max: number;
+  step: number;
+  precision: number;
+  unit?: string;
+  integer?: boolean;
+  group: "optimiser" | "episodes" | "fitness" | "gait" | "randomisation" | "bookkeeping";
+}
+
+export type NumericKey =
+  | "sigma"
+  | "learning_rate"
+  | "weight_decay"
+  | "clock_hz"
+  | "courses_per_gen"
+  | "course_length_scales"
+  | "max_difficulty"
+  | "max_episode_secs"
+  | "min_avg_speed"
+  | "finish_bonus"
+  | "speed_bonus"
+  | "effort_penalty"
+  | "fall_penalty"
+  | "posture_penalty"
+  | "slip_penalty"
+  | "smoothness_penalty"
+  | "motor_strength"
+  | "friction"
+  | "sensor_noise"
+  | "eval_every"
+  | "checkpoint_every"
+  | "seed";
+
+export const ADVANCED_FIELDS: NumericFieldDef[] = [
+  { key: "sigma", group: "optimiser", label: "Exploration (sigma)", help: "How far each trial brain strays from the current best guess. Larger explores more but learns noisier.", min: 0.001, max: 1, step: 0.005, precision: 3 },
+  { key: "learning_rate", group: "optimiser", label: "Learning rate", help: "How big a step the brain takes toward better trials each generation.", min: 0.0001, max: 0.5, step: 0.005, precision: 4 },
+  { key: "weight_decay", group: "optimiser", label: "Weight decay", help: "Gently pulls weights toward zero so the brain stays simple and generalises.", min: 0, max: 0.1, step: 0.001, precision: 4 },
+  { key: "clock_hz", group: "optimiser", label: "Clock", help: "Frequency of the rhythmic clock inputs, a metronome for gaits. 0 removes them.", min: 0, max: 10, step: 0.1, precision: 2, unit: "Hz" },
+  { key: "courses_per_gen", group: "episodes", label: "Courses per generation", help: "Fresh generated courses every trial brain runs each generation. More is fairer but slower.", min: 1, max: 64, step: 1, precision: 0, integer: true },
+  { key: "course_length_scales", group: "episodes", label: "Course length", help: "Start-to-goal distance of generated courses, in robot heights.", min: 2, max: 500, step: 1, precision: 1, unit: "× size" },
+  { key: "max_difficulty", group: "episodes", label: "Max difficulty", help: "The curriculum never goes above this level.", min: 0, max: 1, step: 0.05, precision: 2 },
+  { key: "min_avg_speed", group: "episodes", label: "Slowest allowed pace", help: "Each attempt gets the time it takes to cover its course at this average speed (a fraction of the robot's natural walking speed). 0 = always use the cap below.", min: 0, max: 2, step: 0.01, precision: 3, unit: "× ref" },
+  { key: "max_episode_secs", group: "episodes", label: "Time limit cap", help: "No attempt lasts longer than this, however slow the pace setting allows.", min: 1, max: 600, step: 1, precision: 1, unit: "s" },
+  { key: "finish_bonus", group: "fitness", label: "Finish bonus", help: "Reward for reaching the goal at all.", min: 0, max: 10, step: 0.1, precision: 2 },
+  { key: "speed_bonus", group: "fitness", label: "Speed bonus", help: "Extra reward for reaching the goal quickly.", min: 0, max: 10, step: 0.1, precision: 2 },
+  { key: "effort_penalty", group: "fitness", label: "Effort penalty", help: "Cost of motor effort: higher values favour calmer, efficient gaits.", min: 0, max: 2, step: 0.01, precision: 3 },
+  { key: "fall_penalty", group: "fitness", label: "Fall penalty", help: "Cost of touching the ground with a fragile part.", min: 0, max: 5, step: 0.05, precision: 2 },
+  { key: "posture_penalty", group: "gait", label: "Upright posture", help: "Rewards keeping the body upright and at its designed height instead of pitching, rocking or crouching. 0 switches it off.", min: 0, max: 20, step: 0.1, precision: 2 },
+  { key: "slip_penalty", group: "gait", label: "Planted feet", help: "Rewards feet and wheels that grip instead of skating, scuffing or spinning. 0 switches it off.", min: 0, max: 20, step: 0.1, precision: 2 },
+  { key: "smoothness_penalty", group: "gait", label: "Smooth motor commands", help: "Rewards smooth motor commands over jittery ones. 0 switches it off.", min: 0, max: 20, step: 0.1, precision: 2 },
+  { key: "motor_strength", group: "randomisation", label: "Motor strength jitter", help: "Each attempt scales motor torque by up to ± this fraction, so the brain cannot rely on exact strength.", min: 0, max: 0.9, step: 0.01, precision: 2, unit: "±" },
+  { key: "friction", group: "randomisation", label: "Friction jitter", help: "Each attempt scales friction by up to ± this fraction.", min: 0, max: 0.9, step: 0.01, precision: 2, unit: "±" },
+  { key: "sensor_noise", group: "randomisation", label: "Sensor noise", help: "Random noise added to every input, in input units.", min: 0, max: 1, step: 0.01, precision: 3 },
+  { key: "eval_every", group: "bookkeeping", label: "Evaluate every", help: "Test the champion on never-seen courses every this many generations.", min: 1, max: 1000, step: 1, precision: 0, integer: true, unit: "gens" },
+  { key: "checkpoint_every", group: "bookkeeping", label: "Checkpoint every", help: "Save the brain every this many generations. Replays and the timeline use checkpoints.", min: 1, max: 1000, step: 1, precision: 0, integer: true, unit: "gens" },
+  { key: "seed", group: "bookkeeping", label: "Seed", help: "Random seed. The same seed and settings reproduce the same run.", min: 0, max: 4294967295, step: 1, precision: 0, integer: true },
+];
+
+export const GROUP_LABELS: Record<NumericFieldDef["group"], string> = {
+  optimiser: "Learning",
+  episodes: "Courses & episodes",
+  fitness: "Fitness (what counts as good)",
+  gait: "Gait quality (divides what an attempt earned, so moving always beats standing still)",
+  randomisation: "Randomisation",
+  bookkeeping: "Evaluation & checkpoints",
+};
+
+/** The editable form. Everything is a plain value; `hidden` is text like "32, 32". */
+export interface ConfigForm {
+  population: number;
+  features: TerrainFeature[];
+  auto_curriculum: boolean;
+  start_difficulty: number;
+  use_library_courses: boolean;
+  hidden: string;
+  numbers: Record<NumericKey, number>;
+}
+
+export function toForm(c: TrainConfig): ConfigForm {
+  return {
+    population: c.population,
+    features: c.terrain.features.slice(),
+    auto_curriculum: c.terrain.auto_curriculum,
+    start_difficulty: c.terrain.start_difficulty,
+    use_library_courses: c.use_library_courses,
+    hidden: c.brain.hidden.join(", "),
+    numbers: {
+      sigma: c.sigma,
+      learning_rate: c.learning_rate,
+      weight_decay: c.weight_decay,
+      clock_hz: c.brain.clock_hz,
+      courses_per_gen: c.courses_per_gen,
+      course_length_scales: c.terrain.course_length_scales,
+      max_difficulty: c.terrain.max_difficulty,
+      max_episode_secs: c.max_episode_secs,
+      min_avg_speed: c.min_avg_speed,
+      finish_bonus: c.fitness.finish_bonus,
+      speed_bonus: c.fitness.speed_bonus,
+      effort_penalty: c.fitness.effort_penalty,
+      fall_penalty: c.fitness.fall_penalty,
+      posture_penalty: c.fitness.posture_penalty,
+      slip_penalty: c.fitness.slip_penalty,
+      smoothness_penalty: c.fitness.smoothness_penalty,
+      motor_strength: c.randomization.motor_strength,
+      friction: c.randomization.friction,
+      sensor_noise: c.randomization.sensor_noise,
+      eval_every: c.eval_every,
+      checkpoint_every: c.checkpoint_every,
+      seed: c.seed,
+    },
+  };
+}
+
+/** Parse "32, 32" / "64 32" / "" into layer widths; null if malformed. */
+export function parseHidden(text: string): number[] | null {
+  const t = text.trim();
+  if (t === "") return [];
+  const parts = t.split(/[\s,x×]+/).filter(Boolean);
+  const out: number[] = [];
+  for (const p of parts) {
+    const n = Number(p);
+    if (!Number.isInteger(n) || n < 1 || n > 1024) return null;
+    out.push(n);
+  }
+  return out.length > 8 ? null : out;
+}
+
+export interface FormProblem {
+  field: string;
+  message: string;
+}
+
+export function validateForm(f: ConfigForm): FormProblem[] {
+  const p: FormProblem[] = [];
+  if (!Number.isInteger(f.population) || f.population < 2 || f.population % 2 !== 0) {
+    p.push({ field: "population", message: "Population must be an even number of at least 2 (trial brains come in mirrored pairs)." });
+  }
+  if (parseHidden(f.hidden) === null) p.push({ field: "hidden", message: "Hidden layers: up to 8 whole numbers between 1 and 1024, e.g. 32, 32." });
+  if (f.start_difficulty > f.numbers.max_difficulty) p.push({ field: "start_difficulty", message: "Start difficulty is above the maximum difficulty." });
+  return p;
+}
+
+/**
+ * Build a TrainConfig from the form. Fields the form does not show are taken
+ * from `base` (normally the server defaults). Throws if the form is invalid.
+ */
+export function fromForm(f: ConfigForm, base: TrainConfig): TrainConfig {
+  const hidden = parseHidden(f.hidden);
+  if (hidden === null) throw new Error("invalid hidden layers");
+  const n = f.numbers;
+  const int = (v: number) => Math.round(v);
+  const features = ALL_TERRAIN_FEATURES.filter((x) => f.features.includes(x));
+  return {
+    ...base,
+    seed: int(n.seed),
+    brain: { ...base.brain, hidden, clock_hz: n.clock_hz },
+    population: int(f.population),
+    sigma: n.sigma,
+    learning_rate: n.learning_rate,
+    weight_decay: n.weight_decay,
+    courses_per_gen: int(n.courses_per_gen),
+    terrain: {
+      ...base.terrain,
+      features,
+      course_length_scales: n.course_length_scales,
+      start_difficulty: f.start_difficulty,
+      max_difficulty: n.max_difficulty,
+      auto_curriculum: f.auto_curriculum,
+    },
+    use_library_courses: f.use_library_courses,
+    max_episode_secs: n.max_episode_secs,
+    min_avg_speed: n.min_avg_speed,
+    fitness: {
+      ...base.fitness,
+      finish_bonus: n.finish_bonus,
+      speed_bonus: n.speed_bonus,
+      effort_penalty: n.effort_penalty,
+      fall_penalty: n.fall_penalty,
+      posture_penalty: n.posture_penalty,
+      slip_penalty: n.slip_penalty,
+      smoothness_penalty: n.smoothness_penalty,
+    },
+    randomization: { motor_strength: n.motor_strength, friction: n.friction, sensor_noise: n.sensor_noise },
+    eval_every: int(n.eval_every),
+    checkpoint_every: int(n.checkpoint_every),
+  };
+}
+
+/** Widths of every layer including input and output (`BrainSpec::layer_sizes`). */
+export function layerSizes(spec: BrainSpec, nInputs: number, nOutputs: number): number[] {
+  return [nInputs, ...spec.hidden, nOutputs];
+}
+
+/** `BrainSpec::param_count`. */
+export function paramCount(spec: BrainSpec, nInputs: number, nOutputs: number): number {
+  const s = layerSizes(spec, nInputs, nOutputs);
+  let total = 0;
+  for (let i = 0; i + 1 < s.length; i++) total += s[i] * s[i + 1] + s[i + 1];
+  return total;
+}
+
+export function brainSummary(spec: BrainSpec, layout: IoLayout): { sizes: number[]; params: number } {
+  return {
+    sizes: layerSizes(spec, layout.inputs.length, layout.outputs.length),
+    params: paramCount(spec, layout.inputs.length, layout.outputs.length),
+  };
+}

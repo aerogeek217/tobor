@@ -1,0 +1,685 @@
+mod common;
+
+use common::{Client, In, TestServer, preset_course};
+use futures_util::StreamExt;
+use reqwest::StatusCode;
+use std::time::Duration;
+use tobor_model::{
+    ApiError, ClientMsg, CourseRef, CourseRole, CourseSpec, EvalStats, GenParams, GenStats,
+    IssueTarget, ReplayHeader, ReplayWho, RunDetail, RunStatus, RunSummary, ServerMsg,
+    TRAJ_HEADER_BYTES, TRAJ_KIND_REPLAY, TerrainFeature, TrainConfig, TrajHeader,
+};
+use tokio_tungstenite::tungstenite::Message;
+
+const T: Duration = Duration::from_secs(60);
+
+/// A configuration small enough that a generation takes milliseconds.
+fn tiny() -> TrainConfig {
+    let mut c = TrainConfig::default();
+    c.seed = 7;
+    c.population = 16;
+    c.courses_per_gen = 1;
+    c.terrain.course_length_scales = 3.0;
+    c.max_episode_secs = 3.0;
+    c.eval_every = 2;
+    c.checkpoint_every = 3;
+    c.use_library_courses = false;
+    c.brain.hidden = vec![8];
+    c
+}
+
+fn start_msg() -> ClientMsg {
+    ClientMsg::TrainStart {
+        robot_id: "rover".into(),
+        config: tiny(),
+    }
+}
+
+async fn wait_update(c: &mut Client, f: impl Fn(&RunSummary) -> bool) -> RunSummary {
+    c.until(T, |m| match m {
+        ServerMsg::RunUpdate { run } if f(run) => Some(run.clone()),
+        _ => None,
+    })
+    .await
+}
+
+async fn wait_gen(c: &mut Client, at_least: u32) -> GenStats {
+    c.until(T, |m| match m {
+        ServerMsg::Gen { stats } if stats.generation >= at_least => Some(stats.clone()),
+        _ => None,
+    })
+    .await
+}
+
+async fn wait_error(c: &mut Client) -> (String, Option<u32>, Vec<tobor_model::Issue>) {
+    c.until(T, |m| match m {
+        ServerMsg::Error {
+            message,
+            request_id,
+            issues,
+        } => Some((message.clone(), *request_id, issues.clone())),
+        _ => None,
+    })
+    .await
+}
+
+async fn detail(s: &TestServer, id: &str) -> RunDetail {
+    let res = reqwest::get(s.url(&format!("/api/runs/{id}"))).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    res.json().await.unwrap()
+}
+
+async fn list(s: &TestServer) -> Vec<RunSummary> {
+    reqwest::get(s.url("/api/runs"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+/// Starts a tiny rover run and returns its creation `RunUpdate`.
+async fn start_run(c: &mut Client) -> RunSummary {
+    c.send(&start_msg()).await;
+    wait_update(c, |r| r.status == RunStatus::Running).await
+}
+
+async fn stop_run(c: &mut Client, id: &str) -> RunSummary {
+    c.send(&ClientMsg::TrainStop { run_id: id.into() }).await;
+    wait_update(c, |r| r.id == id && r.status == RunStatus::Stopped).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_lifecycle_broadcasts_and_persistence() {
+    let s = TestServer::start().await;
+    let mut a = Client::connect(&s).await;
+    let mut b = Client::connect(&s).await;
+
+    a.send(&start_msg()).await;
+    // Creation: RunUpdate, then the generation-0 evaluation and checkpoint.
+    let created = match a.json().await {
+        ServerMsg::RunUpdate { run } => run,
+        other => panic!("expected run_update first, got {other:?}"),
+    };
+    assert_eq!(created.status, RunStatus::Running);
+    assert_eq!(created.generation, 0);
+    assert_eq!(created.robot_id, "rover");
+    assert_eq!(created.last_checkpoint, None);
+    let id = created.id.clone();
+    assert!(tobor_server::store::check_id(&id), "{id}");
+    let headline = match a.json().await {
+        ServerMsg::Eval { stats } => {
+            assert_eq!(stats.generation, 0);
+            assert_eq!(stats.run_id, id);
+            assert_eq!(stats.validation.n, tobor_train::VALIDATION_COURSES);
+            // Generation 0 is at difficulty 0: the trained range is the
+            // easiest few courses; the bins cover the whole set.
+            assert_eq!(stats.validation_trained.n, tobor_model::VALIDATION_TRAINED_MIN);
+            assert_eq!(stats.validation_bins.len(), tobor_train::VALIDATION_BINS);
+            assert_eq!(stats.validation_bins.iter().map(|b| b.n).sum::<u32>(), stats.validation.n);
+            // Presets: ledges and westward are test courses.
+            assert_eq!(stats.test.unwrap().n, 2);
+            stats.validation_trained.completion
+        }
+        other => panic!("expected eval, got {other:?}"),
+    };
+    match a.json().await {
+        ServerMsg::RunUpdate { run } => {
+            assert_eq!(run.last_checkpoint, Some(0));
+            // The summary carries the trained-range completion.
+            assert_eq!(run.validation_completion, Some(headline));
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // The broadcast reaches the other socket too.
+    let rb = wait_update(&mut b, |r| r.id == id).await;
+    assert_eq!(rb.generation, 0);
+
+    // Gen stream with increasing generations; evals every 2, checkpoints every 3.
+    let mut gens = Vec::new();
+    let mut evals = vec![0u32];
+    let mut cps = vec![0u32];
+    while gens.len() < 7 {
+        match a.json().await {
+            ServerMsg::Gen { stats } => gens.push(stats.generation),
+            ServerMsg::Eval { stats } => evals.push(stats.generation),
+            ServerMsg::RunUpdate { run } => {
+                if let Some(c) = run.last_checkpoint
+                    && cps.last() != Some(&c)
+                {
+                    cps.push(c);
+                }
+                assert_eq!(run.status, RunStatus::Running);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(gens, (1..=7).collect::<Vec<_>>());
+    assert!(evals.starts_with(&[0, 2, 4, 6]), "{evals:?}");
+    assert!(cps.starts_with(&[0, 3, 6]), "{cps:?}");
+
+    // A socket connecting mid-run learns about it from Hello.
+    let (mut c, active) = Client::connect_hello(&s).await;
+    assert_eq!(active.unwrap().id, id);
+
+    // Only one run at a time; deleting an active run is refused.
+    c.send(&start_msg()).await;
+    let (msg, rid, _) = wait_error(&mut c).await;
+    assert!(msg.contains(&id), "{msg}");
+    assert_eq!(rid, None);
+    let res = reqwest::Client::new()
+        .delete(s.url(&format!("/api/runs/{id}")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    res.json::<ApiError>().await.unwrap();
+    // The list shows the live summary.
+    let l = list(&s).await;
+    assert_eq!(l.len(), 1);
+    assert_eq!(l[0].status, RunStatus::Running);
+
+    // Pause: a Paused update, then no more generations.
+    a.send(&ClientMsg::TrainPause { run_id: id.clone() }).await;
+    let paused = wait_update(&mut a, |r| r.status == RunStatus::Paused).await;
+    // A generation abandoned for the pause is not reported, but one that
+    // finished just before it may still be in the socket.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    while let Some(m) = a.try_recv(Duration::from_millis(50)).await {
+        if let In::Json(ServerMsg::Gen { stats }) = &m {
+            assert!(stats.generation <= paused.generation, "{m:?}");
+        }
+    }
+    let quiet = a.try_recv(Duration::from_millis(600)).await;
+    assert!(quiet.is_none(), "message while paused: {quiet:?}");
+    let (_, active) = Client::connect_hello(&s).await;
+    assert_eq!(active.unwrap().status, RunStatus::Paused);
+    a.send(&ClientMsg::TrainPause { run_id: id.clone() }).await;
+    assert!(wait_error(&mut a).await.0.contains("already paused"));
+
+    // Unpause: Running again and generations resume where they stopped.
+    a.send(&ClientMsg::TrainUnpause { run_id: id.clone() }).await;
+    wait_update(&mut a, |r| r.status == RunStatus::Running).await;
+    let g = wait_gen(&mut a, 0).await;
+    assert_eq!(g.generation, paused.generation + 1);
+
+    // Stop: Stopped, final checkpoint of the exact state on disk.
+    wait_gen(&mut a, paused.generation + 4).await;
+    let stopped = stop_run(&mut a, &id).await;
+    assert_eq!(stopped.last_checkpoint, Some(stopped.generation));
+    let cp_file = s
+        .data_dir
+        .join("runs")
+        .join(&id)
+        .join("checkpoints")
+        .join(format!("gen-{:06}.json", stopped.generation));
+    assert!(cp_file.is_file(), "{cp_file:?}");
+    a.send(&ClientMsg::TrainStop { run_id: id.clone() }).await;
+    assert!(wait_error(&mut a).await.0.contains("not training"));
+    let (_, active) = Client::connect_hello(&s).await;
+    assert!(active.is_none());
+
+    // Detail matches what was broadcast.
+    let d = detail(&s, &id).await;
+    assert_eq!(d.summary, stopped);
+    assert_eq!(d.gens.len() as u32, stopped.generation);
+    assert!(
+        d.gens
+            .iter()
+            .enumerate()
+            .all(|(i, g)| g.generation == i as u32 + 1)
+    );
+    assert_eq!(d.evals[0].generation, 0);
+    assert!(d.evals.iter().all(|e| e.generation % 2 == 0));
+    assert_eq!(d.evals.len() as u32, stopped.generation / 2 + 1);
+    let mut want_cps: Vec<u32> = (0..=stopped.generation).step_by(3).collect();
+    if *want_cps.last().unwrap() != stopped.generation {
+        want_cps.push(stopped.generation);
+    }
+    assert_eq!(d.checkpoints, want_cps);
+    assert_eq!(d.robot.id, "rover");
+    assert_eq!(d.config, tiny());
+    assert_eq!(d.layout.n_outputs(), 2);
+
+    // Resume continues from the stopped generation.
+    a.send(&ClientMsg::TrainResume { run_id: id.clone() }).await;
+    let resumed = wait_update(&mut a, |r| r.status == RunStatus::Running).await;
+    assert_eq!(resumed.generation, stopped.generation);
+    let g = wait_gen(&mut a, 0).await;
+    assert_eq!(g.generation, stopped.generation + 1);
+    a.send(&ClientMsg::TrainResume { run_id: id.clone() }).await;
+    assert!(wait_error(&mut a).await.0.contains("already active"));
+    stop_run(&mut a, &id).await;
+
+    // Delete after stop.
+    let res = reqwest::Client::new()
+        .delete(s.url(&format!("/api/runs/{id}")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    assert!(!s.data_dir.join("runs").join(&id).exists());
+    assert!(list(&s).await.is_empty());
+    let res = reqwest::get(s.url(&format!("/api/runs/{id}"))).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
+
+/// Everything but timing.
+fn gen_key(g: &GenStats) -> (u32, [u32; 7], u32, u64) {
+    (
+        g.generation,
+        [
+            g.fitness_best.to_bits(),
+            g.fitness_mean.to_bits(),
+            g.fitness_median.to_bits(),
+            g.champion_fitness.to_bits(),
+            g.champion_completion.to_bits(),
+            g.population_completion.to_bits(),
+            g.difficulty.to_bits(),
+        ],
+        g.episodes,
+        g.sim_steps.to_bits(),
+    )
+}
+
+fn eval_key(e: &EvalStats) -> String {
+    let mut e = e.clone();
+    e.run_id.clear();
+    serde_json::to_string(&e).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_and_resume_matches_an_uninterrupted_run() {
+    const N: u32 = 12;
+    let s = TestServer::start().await;
+    let mut c = Client::connect(&s).await;
+
+    let a = start_run(&mut c).await;
+    wait_gen(&mut c, N).await;
+    stop_run(&mut c, &a.id).await;
+
+    let b = start_run(&mut c).await;
+    wait_gen(&mut c, 4).await;
+    let mid = stop_run(&mut c, &b.id).await;
+    assert!(mid.generation < N);
+    c.send(&ClientMsg::TrainResume {
+        run_id: b.id.clone(),
+    })
+    .await;
+    wait_gen(&mut c, N).await;
+    stop_run(&mut c, &b.id).await;
+
+    let da = detail(&s, &a.id).await;
+    let db = detail(&s, &b.id).await;
+    let ka: Vec<_> = da.gens.iter().take(N as usize).map(gen_key).collect();
+    let kb: Vec<_> = db.gens.iter().take(N as usize).map(gen_key).collect();
+    assert_eq!(ka.len(), N as usize);
+    assert_eq!(ka, kb, "resumed run diverged (stopped at {})", mid.generation);
+    let ea: Vec<_> = da.evals.iter().filter(|e| e.generation <= N).map(eval_key).collect();
+    let eb: Vec<_> = db.evals.iter().filter(|e| e.generation <= N).map(eval_key).collect();
+    assert_eq!(ea, eb);
+    // Newest first.
+    let l = list(&s).await;
+    assert_eq!(l.len(), 2);
+    assert!(l[0].created_at >= l[1].created_at);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn invalid_training_requests_are_errors() {
+    let s = TestServer::start().await;
+    let mut c = Client::connect(&s).await;
+
+    c.send(&ClientMsg::TrainStart {
+        robot_id: "nope".into(),
+        config: tiny(),
+    })
+    .await;
+    assert!(wait_error(&mut c).await.0.contains("nope"));
+    c.send(&ClientMsg::TrainStart {
+        robot_id: "../rover".into(),
+        config: tiny(),
+    })
+    .await;
+    wait_error(&mut c).await;
+
+    let mut bad = tiny();
+    bad.population = 7;
+    c.send(&ClientMsg::TrainStart {
+        robot_id: "rover".into(),
+        config: bad,
+    })
+    .await;
+    let (_, rid, issues) = wait_error(&mut c).await;
+    assert_eq!(rid, None);
+    assert!(
+        issues.iter().any(|i| i.target == IssueTarget::Config),
+        "{issues:?}"
+    );
+
+    // A robot with no motors saves (warning) but cannot be trained.
+    let mut robot = common::preset_robot("rover");
+    robot.id = "lazy".into();
+    for j in &mut robot.joints {
+        j.motor = tobor_model::MotorSpec::Passive {
+            stiffness: 0.0,
+            damping: 0.0,
+        };
+    }
+    let res = reqwest::Client::new()
+        .put(s.url("/api/robots/lazy"))
+        .json(&robot)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    c.send(&ClientMsg::TrainStart {
+        robot_id: "lazy".into(),
+        config: tiny(),
+    })
+    .await;
+    let (msg, _, issues) = wait_error(&mut c).await;
+    assert!(!issues.is_empty() || msg.contains("robot"), "{msg} {issues:?}");
+
+    for msg in [
+        ClientMsg::TrainPause { run_id: "x".into() },
+        ClientMsg::TrainUnpause { run_id: "x".into() },
+        ClientMsg::TrainStop { run_id: "x".into() },
+        ClientMsg::TrainResume { run_id: "x".into() },
+    ] {
+        c.send(&msg).await;
+        assert!(wait_error(&mut c).await.0.contains("No run"));
+    }
+    assert!(list(&s).await.is_empty());
+    assert!(s.state.runs.active_summary().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_and_restart_leave_a_resumable_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let web = tmp.path().join("web");
+
+    let s = TestServer::start_with(data.clone(), web.clone()).await;
+    let mut c = Client::connect(&s).await;
+    let run = start_run(&mut c).await;
+    let id = run.id.clone();
+    wait_gen(&mut c, 5).await;
+    // Graceful shutdown while training: final checkpoint, status Stopped.
+    s.shutdown().await;
+
+    let s = TestServer::start_with(data.clone(), web.clone()).await;
+    let l = list(&s).await;
+    assert_eq!(l.len(), 1);
+    let r = &l[0];
+    assert_eq!(r.id, id);
+    assert_eq!(r.status, RunStatus::Stopped);
+    assert!(r.generation >= 5);
+    assert_eq!(r.last_checkpoint, Some(r.generation));
+    let d = detail(&s, &id).await;
+    assert_eq!(d.gens.len() as u32, r.generation);
+    let generation = r.generation;
+    s.shutdown().await;
+
+    // Simulate a crash: run.json still says Running and the history has
+    // work beyond the last checkpoint.
+    let run_dir = data.join("runs").join(&id);
+    let meta_path = run_dir.join("run.json");
+    let mut meta: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&meta_path).unwrap()).unwrap();
+    meta["summary"]["status"] = "running".into();
+    meta["summary"]["generation"] = (generation + 2).into();
+    std::fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
+    let mut extra = d.gens.last().unwrap().clone();
+    extra.generation = generation + 1;
+    let mut line = serde_json::to_value(&extra).unwrap();
+    line["type"] = "gen".into();
+    let mut hist = std::fs::read_to_string(run_dir.join("history.jsonl")).unwrap();
+    hist.push_str(&serde_json::to_string(&line).unwrap());
+    hist.push_str("\n{\"type\":\"gen\",\"trunc");
+    std::fs::write(run_dir.join("history.jsonl"), hist).unwrap();
+
+    let s = TestServer::start_with(data, web).await;
+    let r = list(&s).await.remove(0);
+    assert_eq!(r.status, RunStatus::Stopped);
+    assert_eq!(r.generation, generation);
+    let d2 = detail(&s, &id).await;
+    assert_eq!(d2.gens, d.gens);
+    assert_eq!(d2.evals, d.evals);
+
+    // Resumable.
+    let mut c = Client::connect(&s).await;
+    c.send(&ClientMsg::TrainResume { run_id: id.clone() }).await;
+    let g = wait_gen(&mut c, 0).await;
+    assert_eq!(g.generation, generation + 1);
+    stop_run(&mut c, &id).await;
+}
+
+/// Sends a replay request; returns the header and the binary that must
+/// follow it immediately.
+async fn replay(c: &mut Client, req: ClientMsg) -> (ReplayHeader, TrajHeader, Vec<u8>) {
+    let ClientMsg::ReplayRequest { request_id, .. } = &req else {
+        unreachable!()
+    };
+    let rid = *request_id;
+    c.send(&req).await;
+    let header = c
+        .until(T, |m| match m {
+            ServerMsg::Replay { request_id, header } => {
+                assert_eq!(*request_id, rid);
+                Some(header.clone())
+            }
+            ServerMsg::Error {
+                request_id: Some(r),
+                message,
+                ..
+            } if *r == rid => panic!("replay {rid} failed: {message}"),
+            _ => None,
+        })
+        .await;
+    // The very next WebSocket message is the binary.
+    let next = tokio::time::timeout(T, c.ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let Message::Binary(bytes) = next else {
+        panic!("expected the binary right after the replay header, got {next:?}")
+    };
+    let h = TrajHeader::from_bytes(&bytes).unwrap();
+    assert_eq!(bytes.len(), TRAJ_HEADER_BYTES + 4 * h.data_len());
+    assert_eq!(h.id, header.replay_id);
+    assert_eq!(h.kind, TRAJ_KIND_REPLAY);
+    assert_eq!(h.n_parts, header.n_parts);
+    assert_eq!(h.n_frames, header.n_frames);
+    assert_eq!(h.extra, header.extra);
+    assert_eq!(h.n_robots as usize, header.robots.len());
+    assert_eq!(h.fps, header.fps);
+    (header, h, bytes.to_vec())
+}
+
+fn req(request_id: u32, run_id: &str, generation: Option<u32>, course: CourseRef, who: ReplayWho) -> ClientMsg {
+    ClientMsg::ReplayRequest {
+        request_id,
+        run_id: run_id.into(),
+        generation,
+        course,
+        who,
+    }
+}
+
+fn lib(id: &str) -> CourseRef {
+    CourseRef::Library { id: id.into() }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replays() {
+    let s = TestServer::start().await;
+    let mut c = Client::connect(&s).await;
+    let run = start_run(&mut c).await;
+    let id = run.id.clone();
+    wait_gen(&mut c, 4).await;
+
+    // Live champion on a library course.
+    let (h, _, _) = replay(&mut c, req(1, &id, None, lib("flat-run"), ReplayWho::Champion)).await;
+    assert_eq!(h.run_id, id);
+    assert!(h.generation >= 4);
+    assert_eq!(h.course, preset_course("flat-run"));
+    assert!(!h.mirrored);
+    assert_eq!(h.n_parts, 3);
+    assert_eq!(h.robots.len(), 1);
+    let brain = h.brain.clone().unwrap();
+    let neurons: usize = brain.layout.n_inputs() + 8 + brain.layout.n_outputs();
+    assert_eq!(h.extra as usize, neurons);
+    assert!(h.robots[0].frames >= 1 && h.robots[0].frames <= h.n_frames);
+    let first_id = h.replay_id;
+
+    // Swarm at a checkpoint, on a generated course.
+    let params = GenParams {
+        seed: 3,
+        difficulty: 0.3,
+        scale: 0.6,
+        length: 4.0,
+        features: TerrainFeature::ALL.to_vec(),
+    };
+    let (h, th, _) = replay(
+        &mut c,
+        req(2, &id, Some(3), CourseRef::Generated { params: params.clone() }, ReplayWho::Swarm { count: 5 }),
+    )
+    .await;
+    assert_eq!(h.generation, 3);
+    assert_eq!(h.robots.len(), 5);
+    assert_eq!(th.n_robots, 5);
+    assert_eq!(h.extra, 0);
+    assert!(h.brain.is_none());
+    assert_eq!(h.course, tobor_terrain::generate(&params));
+    assert_ne!(h.replay_id, first_id);
+
+    // Inline mirrored course; oversized swarm is capped.
+    let (h, _, _) = replay(
+        &mut c,
+        req(
+            3,
+            &id,
+            Some(0),
+            CourseRef::Inline { course: preset_course("westward") },
+            ReplayWho::Swarm { count: 100_000 },
+        ),
+    )
+    .await;
+    assert!(h.mirrored);
+    assert_eq!(h.generation, 0);
+    assert_eq!(h.robots.len() as u32, tobor_train::MAX_SWARM);
+
+    // Errors carry the request id.
+    let mut bad_course = preset_course("flat-run");
+    bad_course.terrain.clear();
+    for (rid, r) in [
+        (10, req(10, "no-such-run", None, lib("flat-run"), ReplayWho::Champion)),
+        (11, req(11, &id, Some(999), lib("flat-run"), ReplayWho::Champion)),
+        (12, req(12, &id, None, lib("missing"), ReplayWho::Champion)),
+        (13, req(13, &id, None, CourseRef::Inline { course: bad_course.clone() }, ReplayWho::Champion)),
+    ] {
+        c.send(&r).await;
+        let issues = c
+            .until(T, |m| match m {
+                ServerMsg::Error {
+                    request_id: Some(x),
+                    issues,
+                    ..
+                } if *x == rid => Some(issues.clone()),
+                ServerMsg::Replay { request_id, .. } if *request_id == rid => {
+                    panic!("request {rid} should have failed")
+                }
+                _ => None,
+            })
+            .await;
+        if rid == 13 {
+            assert!(issues.iter().any(|i| i.target == IssueTarget::Course));
+        }
+    }
+
+    // After stop: `None` = the last checkpoint.
+    let stopped = stop_run(&mut c, &id).await;
+    let (h, _, _) = replay(&mut c, req(20, &id, None, lib("ledges"), ReplayWho::Champion)).await;
+    assert_eq!(h.generation, stopped.generation);
+    let (h, _, _) = replay(&mut c, req(21, &id, None, lib("ledges"), ReplayWho::Swarm { count: 3 })).await;
+    assert_eq!(h.robots.len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_requests_are_bounded_per_connection() {
+    let s = TestServer::start().await;
+    let mut c = Client::connect(&s).await;
+    let run = start_run(&mut c).await;
+    wait_gen(&mut c, 1).await;
+    let id = run.id;
+    let n = 40u32;
+    for i in 0..n {
+        c.send(&req(100 + i, &id, Some(0), lib("ledges"), ReplayWho::Swarm { count: 64 }))
+            .await;
+    }
+    let mut answered = 0;
+    let mut refused = 0;
+    while answered + refused < n {
+        match c.recv().await {
+            In::Json(ServerMsg::Replay { .. }) => answered += 1,
+            In::Json(ServerMsg::Error { request_id: Some(_), message, .. }) => {
+                assert!(message.contains("Too many"), "{message}");
+                refused += 1;
+            }
+            _ => {}
+        }
+    }
+    assert!(refused > 0, "no request was refused");
+    assert!(answered >= 2);
+    stop_run(&mut c, &id).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn library_edits_reach_the_trainer() {
+    let s = TestServer::start().await;
+    let mut c = Client::connect(&s).await;
+    let run = start_run(&mut c).await;
+    wait_gen(&mut c, 2).await;
+
+    let mut course: CourseSpec = preset_course("flat-run");
+    course.id = "extra-test".into();
+    course.name = "Extra test".into();
+    course.role = CourseRole::Test;
+    let res = reqwest::Client::new()
+        .put(s.url("/api/courses/extra-test"))
+        .json(&course)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let e = c
+        .until(T, |m| match m {
+            ServerMsg::Eval { stats }
+                if stats
+                    .test_courses
+                    .iter()
+                    .any(|t| t.course_id.as_deref() == Some("extra-test")) =>
+            {
+                Some(stats.clone())
+            }
+            _ => None,
+        })
+        .await;
+    assert_eq!(e.test.unwrap().n, 3);
+
+    // And deleting it removes it again.
+    let res = reqwest::Client::new()
+        .delete(s.url("/api/courses/extra-test"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    c.until(T, |m| match m {
+        ServerMsg::Eval { stats } if stats.test.map(|t| t.n) == Some(2) => Some(()),
+        _ => None,
+    })
+    .await;
+    stop_run(&mut c, &run.id).await;
+}

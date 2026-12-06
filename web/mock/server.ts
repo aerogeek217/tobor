@@ -1,0 +1,501 @@
+// Mock Tobor server for developing the Train workspace without the Rust
+// backend. Implements the REST + WebSocket protocol of
+// crates/model/src/protocol.rs closely enough to exercise every Train
+// feature with believable, deterministic data.
+//
+//   npm run mock                      # port 7727
+//   TOBOR_MOCK_PORT=7730 npm run mock
+//   TOBOR_MOCK_GEN_MS=150 npm run mock    # faster generations (default 400 ms)
+//   TOBOR_MOCK_EMPTY=1 npm run mock       # start with no runs (empty state)
+//   curl -X POST http://127.0.0.1:7727/api/__drop-sockets   # test reconnects
+//
+// Then: TOBOR_BACKEND=http://127.0.0.1:7727 npm run dev -- --port 7728
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { readFileSync, readdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import type {
+  ClientMsg,
+  CourseRef,
+  CourseSpec,
+  EvalStats,
+  GenStats,
+  Issue,
+  RobotSpec,
+  RunDetail,
+  RunSummary,
+  ServerMsg,
+  TrainConfig,
+} from "../src/api/types";
+import { ALL_TERRAIN_FEATURES, PROTOCOL_VERSION, TRAJ_KIND_REPLAY } from "../src/api/types";
+import { encodeTrajectory } from "../src/api/trajectory";
+import { ioLayout } from "../src/model/layout";
+import { robotScale } from "../src/model/robot";
+import { acceptWebSocket, type MockSocket } from "./wsServer";
+import { completionChance, courseDifficulty, episodeOutcome, generateCourse, hash, rng, skillAt, synthReplay } from "./sim";
+
+const PORT = Number(process.env.TOBOR_MOCK_PORT ?? 7727);
+const GEN_MS = Number(process.env.TOBOR_MOCK_GEN_MS ?? 400);
+const START_EMPTY = process.env.TOBOR_MOCK_EMPTY === "1";
+/** Simulated wall-clock seconds per generation (so elapsed times look real). */
+const SIM_SECS_PER_GEN = 3.2;
+
+const presetsDir = fileURLToPath(new URL("../../presets/", import.meta.url));
+const loadDir = <T>(sub: string): T[] =>
+  readdirSync(join(presetsDir, sub))
+    .filter((f) => f.endsWith(".json"))
+    .map((f) => JSON.parse(readFileSync(join(presetsDir, sub, f), "utf8")) as T);
+
+const robots = new Map<string, RobotSpec>(loadDir<RobotSpec>("robots").map((r) => [r.id, r]));
+const courses = new Map<string, CourseSpec>(loadDir<CourseSpec>("courses").map((c) => [c.id, c]));
+
+const DEFAULTS: TrainConfig = {
+  seed: 1,
+  brain: { hidden: [32, 32], clock_hz: 1.5 },
+  population: 512,
+  sigma: 0.08,
+  learning_rate: 0.02,
+  weight_decay: 0.002,
+  courses_per_gen: 6,
+  terrain: { features: ALL_TERRAIN_FEATURES.slice(), course_length_scales: 30, start_difficulty: 0, max_difficulty: 1, auto_curriculum: true },
+  use_library_courses: true,
+  max_episode_secs: 120,
+  min_avg_speed: 0.05,
+  fitness: { finish_bonus: 1, speed_bonus: 0.5, effort_penalty: 0.05, fall_penalty: 0.1, posture_penalty: 4, slip_penalty: 2, smoothness_penalty: 1 },
+  randomization: { motor_strength: 0.1, friction: 0.2, sensor_noise: 0.02 },
+  eval_every: 10,
+  checkpoint_every: 10,
+};
+
+// ------------------------------------------------------------------ runs
+
+interface Run {
+  detail: RunDetail;
+  seed: number;
+  difficulty: number;
+  /** Rolling champion completion for the curriculum. */
+  recent: number[];
+}
+
+const runs = new Map<string, Run>();
+const clients = new Set<MockSocket>();
+let timer: ReturnType<typeof setInterval> | null = null;
+
+const broadcast = (m: ServerMsg) => {
+  const s = JSON.stringify(m);
+  for (const c of clients) c.sendText(s);
+};
+
+const activeRun = (): Run | undefined => [...runs.values()].find((r) => r.detail.summary.status !== "stopped");
+
+function testCourses(): CourseSpec[] {
+  return [...courses.values()].filter((c) => c.role === "test");
+}
+
+function newRun(robot: RobotSpec, config: TrainConfig, createdAt = Date.now() / 1000): Run {
+  const id = `run-${robot.id}-${Math.floor(createdAt).toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`;
+  const layout = ioLayout(robot, config.brain);
+  return {
+    seed: hash(id),
+    difficulty: config.terrain.start_difficulty,
+    recent: [],
+    detail: {
+      summary: {
+        id,
+        robot_id: robot.id,
+        robot_name: robot.name,
+        status: "running",
+        generation: 0,
+        created_at: createdAt,
+        elapsed_secs: 0,
+        difficulty: config.terrain.start_difficulty,
+        last_checkpoint: null,
+        validation_completion: null,
+        test_completion: null,
+      },
+      config,
+      robot: JSON.parse(JSON.stringify(robot)) as RobotSpec,
+      layout,
+      gens: [],
+      evals: [],
+      checkpoints: [],
+    },
+  };
+}
+
+/** Generation 0: the untrained brain is evaluated and checkpointed before training starts. */
+function initRun(run: Run): void {
+  const d = run.detail;
+  d.checkpoints.push(0);
+  const ev = evaluate(run, 0);
+  d.evals.push(ev);
+  d.summary = { ...d.summary, last_checkpoint: 0, validation_completion: ev.validation_trained.completion, test_completion: ev.test ? ev.test.completion : null };
+}
+
+/** Advance a run by one generation; returns the messages to broadcast. */
+function step(run: Run): ServerMsg[] {
+  const d = run.detail;
+  const cfg = d.config;
+  // Generation numbers count generations completed (train.rs): the first GenStats is 1.
+  const g = d.summary.generation + 1;
+  const r = rng(hash(run.seed, g));
+  const noise = () => (r() - 0.5) * 2;
+  const skill = skillAt(d.robot, cfg, g);
+  const diff = run.difficulty;
+  const comp = Math.max(0, Math.min(1, completionChance(skill, diff) + noise() * 0.12));
+  const champComp = Math.round(comp * cfg.courses_per_gen) / cfg.courses_per_gen;
+  const progress = Math.min(1, 0.06 + skill * 0.85 - diff * 0.2 + noise() * 0.04);
+  // Same shape as the real fitness: earned ÷ gait penalties − effort.
+  const gaitDiv = 1 + cfg.fitness.posture_penalty * 0.5 * (1 - skill) + cfg.fitness.slip_penalty * 0.3 * (1 - skill) + cfg.fitness.smoothness_penalty * 0.25 * (1 - skill);
+  const champFit = (progress + champComp * (cfg.fitness.finish_bonus + cfg.fitness.speed_bonus * 0.4 * skill)) / gaitDiv - cfg.fitness.effort_penalty * 0.4;
+  const sps = 405_000 + noise() * 30_000;
+  const stats: GenStats = {
+    run_id: d.summary.id,
+    generation: g,
+    elapsed_secs: d.summary.elapsed_secs + SIM_SECS_PER_GEN * (0.9 + 0.2 * r()),
+    fitness_best: champFit * 1.12 + 0.08 + Math.abs(noise()) * 0.1,
+    fitness_mean: champFit * 0.55 + noise() * 0.03,
+    fitness_median: champFit * 0.5 + noise() * 0.03,
+    champion_fitness: champFit,
+    champion_completion: champComp,
+    population_completion: Math.max(0, comp * 0.55 + noise() * 0.05),
+    difficulty: diff,
+    episodes: cfg.population * cfg.courses_per_gen,
+    sim_steps: sps * SIM_SECS_PER_GEN,
+    steps_per_sec: sps,
+    // Every attempt's simulated seconds: population × courses × ~4–12 s each.
+    sim_secs: cfg.population * cfg.courses_per_gen * (4 + 8 * skill) * (0.9 + 0.2 * r()),
+  };
+  d.gens.push(stats);
+  d.summary = { ...d.summary, generation: g, elapsed_secs: stats.elapsed_secs, difficulty: diff };
+  const out: ServerMsg[] = [{ type: "gen", stats }];
+
+  // Curriculum.
+  run.recent.push(champComp);
+  if (run.recent.length > 6) run.recent.shift();
+  if (cfg.terrain.auto_curriculum && run.recent.length >= 6 && run.recent.reduce((a, b) => a + b, 0) / run.recent.length > 0.7) {
+    run.difficulty = Math.min(cfg.terrain.max_difficulty, run.difficulty + 0.04);
+    run.recent = [];
+  }
+
+  let changed = false;
+  if (g % cfg.checkpoint_every === 0) {
+    d.checkpoints.push(g);
+    d.summary.last_checkpoint = g;
+    changed = true;
+  }
+  if (g % cfg.eval_every === 0) {
+    const ev = evaluate(run, g);
+    d.evals.push(ev);
+    d.summary.validation_completion = ev.validation_trained.completion;
+    d.summary.test_completion = ev.test ? ev.test.completion : null;
+    out.push({ type: "eval", stats: ev });
+    changed = true;
+  }
+  if (changed) out.push({ type: "run_update", run: d.summary });
+  return out;
+}
+
+function evaluate(run: Run, g: number): EvalStats {
+  const d = run.detail;
+  const skill = skillAt(d.robot, d.config, g);
+  const scale = robotScale(d.robot);
+  const maxD = d.config.terrain.max_difficulty;
+  // A fixed validation set of 32 courses spread over [0, max_difficulty], like the server.
+  const n = 32;
+  const results: Array<{ difficulty: number; reached: boolean; progress: number }> = [];
+  for (let i = 0; i < n; i++) {
+    const difficulty = (maxD * i) / (n - 1);
+    const c = generateCourse({ seed: 900_000 + i, difficulty, scale, length: d.config.terrain.course_length_scales * scale, features: d.config.terrain.features });
+    const o = episodeOutcome(d.robot, d.config, skill, c, difficulty, 0, true);
+    results.push({ difficulty, reached: o.result.reached, progress: o.result.progress });
+  }
+  const score = (xs: typeof results) => ({
+    n: xs.length,
+    completion: xs.length ? xs.filter((x) => x.reached).length / xs.length : 0,
+    progress: xs.length ? xs.reduce((a, x) => a + x.progress, 0) / xs.length : 0,
+  });
+  // Trained range: at or below the curriculum level, never fewer than the 4 easiest.
+  let trained = results.filter((x) => x.difficulty <= run.difficulty + 1e-9);
+  if (trained.length < 4) trained = results.slice(0, 4);
+  // Four equal bins over [0, max]; a boundary course belongs to the harder bin, max to the last.
+  const bins = [0, 1, 2, 3].map((b) => score(results.filter((x) => Math.min(3, Math.floor((x.difficulty / (maxD || 1)) * 4 + 1e-9)) === b)));
+  const tests = testCourses().map((c) => {
+    const o = episodeOutcome(d.robot, d.config, skill, c, courseDifficulty(c, scale), 0, true);
+    return { course_id: c.id, name: c.name, difficulty: null, result: o.result };
+  });
+  return {
+    run_id: d.summary.id,
+    generation: g,
+    validation: score(results),
+    validation_trained: score(trained),
+    validation_bins: bins,
+    test: tests.length ? { n: tests.length, completion: tests.filter((t) => t.result.reached).length / tests.length, progress: tests.reduce((a, t) => a + t.result.progress, 0) / tests.length } : null,
+    test_courses: tests,
+  };
+}
+
+function ensureTimer() {
+  if (timer) return;
+  timer = setInterval(() => {
+    const run = activeRun();
+    if (!run || run.detail.summary.status !== "running") return;
+    for (const m of step(run)) broadcast(m);
+  }, GEN_MS);
+}
+
+function setStatus(run: Run, status: RunSummary["status"]) {
+  run.detail.summary = { ...run.detail.summary, status };
+  broadcast({ type: "run_update", run: run.detail.summary });
+}
+
+// Seed: one finished demo run with history, so the list is not empty.
+if (!START_EMPTY) {
+  const rover = robots.get("rover");
+  if (rover) {
+    const run = newRun(rover, { ...DEFAULTS, population: 256 }, Date.now() / 1000 - 3 * 3600);
+    run.detail.summary.id = "demo-rover";
+    run.seed = hash("demo-rover");
+    initRun(run);
+    for (let i = 0; i < 360; i++) step(run);
+    run.detail.summary.status = "stopped";
+    runs.set(run.detail.summary.id, run);
+  }
+}
+
+// ------------------------------------------------------------------ replays
+
+function resolveCourse(ref: CourseRef, run: Run): CourseSpec | null {
+  if (ref.type === "library") return courses.get(ref.id) ?? null;
+  if (ref.type === "generated") return generateCourse(ref.params);
+  if (ref.type === "run_generated") {
+    const d = run.detail;
+    const scale = robotScale(d.robot);
+    return generateCourse({ seed: ref.seed, difficulty: ref.difficulty, scale, length: d.config.terrain.course_length_scales * scale, features: d.config.terrain.features });
+  }
+  return ref.course;
+}
+
+let replaySeq = 1;
+
+function handleReplay(sock: MockSocket, m: Extract<ClientMsg, { type: "replay_request" }>) {
+  const err = (message: string) => sock.sendText(JSON.stringify({ type: "error", message, request_id: m.request_id, issues: [] } satisfies ServerMsg));
+  const run = runs.get(m.run_id);
+  if (!run) return err(`No run "${m.run_id}".`);
+  const d = run.detail;
+  let gen: number;
+  if (m.generation === null) {
+    if (d.summary.status !== "stopped") gen = d.summary.generation;
+    else if (d.summary.last_checkpoint !== null) gen = d.summary.last_checkpoint;
+    else return err("This run has no checkpoint yet.");
+  } else {
+    if (!d.checkpoints.includes(m.generation)) return err(`Generation ${m.generation} has no checkpoint.`);
+    gen = m.generation;
+  }
+  const course = resolveCourse(m.course, run);
+  if (!course) return err("Unknown course.");
+  const scale = robotScale(d.robot);
+  const skill = skillAt(d.robot, d.config, gen);
+  const difficulty = m.course.type === "generated" ? m.course.params.difficulty : m.course.type === "run_generated" ? m.course.difficulty : courseDifficulty(course, scale);
+  const count = m.who.type === "champion" ? 1 : Math.max(1, Math.min(512, m.who.count));
+  const r = rng(hash("swarm", gen, m.run_id));
+  const members = Array.from({ length: count }, (_, i) => ({
+    skill: i === 0 ? skill : Math.max(0, Math.min(0.995, skill - Math.abs((r() - 0.3) * 0.35) * (0.3 + skill))),
+    memberSeed: i,
+  }));
+  const unseen = m.course.type !== "library" || course.role === "test";
+  const t0 = Date.now();
+  const rep = synthReplay({ robot: d.robot, cfg: d.config, layout: d.layout, runSeed: run.seed, course, difficulty, members, champion: m.who.type === "champion", unseen });
+  const id = replaySeq++;
+  const header: Extract<ServerMsg, { type: "replay" }> = {
+    type: "replay",
+    request_id: m.request_id,
+    header: {
+      replay_id: id,
+      run_id: m.run_id,
+      generation: gen,
+      course,
+      mirrored: rep.mirrored,
+      fps: rep.fps,
+      n_parts: d.robot.parts.length,
+      n_frames: rep.nFrames,
+      extra: rep.extra,
+      robots: rep.robots,
+      brain: rep.brain,
+    },
+  };
+  const bin = encodeTrajectory({ id, nRobots: count, nParts: d.robot.parts.length, nFrames: rep.nFrames, extra: rep.extra, fps: rep.fps, kind: TRAJ_KIND_REPLAY }, rep.data);
+  // A little latency so loading states are visible.
+  const delay = Math.max(0, 120 + Math.random() * 250 - (Date.now() - t0));
+  setTimeout(() => {
+    sock.sendText(JSON.stringify(header));
+    sock.sendBinary(bin);
+  }, delay);
+}
+
+// ------------------------------------------------------------------ ws
+
+function validateStart(robotId: string, cfg: TrainConfig): Issue[] {
+  const issues: Issue[] = [];
+  const bad = (message: string) => issues.push({ severity: "error", target: { type: "config" }, message });
+  if (!robots.has(robotId)) issues.push({ severity: "error", target: { type: "robot" }, message: `No robot "${robotId}" in the library.` });
+  if (cfg.population < 2 || cfg.population % 2 !== 0) bad("Population must be even and at least 2.");
+  if (cfg.population > 8192) bad("Population is limited to 8192.");
+  if (!cfg.terrain.features.length) bad("Choose at least one terrain feature.");
+  if (cfg.sigma <= 0) bad("Sigma must be positive.");
+  if (cfg.eval_every < 1 || cfg.checkpoint_every < 1) bad("Evaluation and checkpoint intervals must be at least 1.");
+  if (cfg.terrain.start_difficulty > cfg.terrain.max_difficulty) bad("Start difficulty is above the maximum difficulty.");
+  return issues;
+}
+
+function onMessage(sock: MockSocket, text: string) {
+  const m = JSON.parse(text) as ClientMsg;
+  const send = (x: ServerMsg) => sock.sendText(JSON.stringify(x));
+  const error = (message: string, issues: Issue[] = []) => send({ type: "error", message, request_id: null, issues });
+  const runOf = (id: string) => runs.get(id);
+  switch (m.type) {
+    case "train_start": {
+      if (activeRun()) return error("Another run is already training. Stop it first.");
+      const issues = validateStart(m.robot_id, m.config);
+      if (issues.length) return error("The training settings are not valid.", issues);
+      const run = newRun(robots.get(m.robot_id)!, m.config);
+      initRun(run);
+      runs.set(run.detail.summary.id, run);
+      broadcast({ type: "run_update", run: run.detail.summary });
+      ensureTimer();
+      return;
+    }
+    case "train_pause": {
+      const run = runOf(m.run_id);
+      if (run && run.detail.summary.status === "running") setStatus(run, "paused");
+      return;
+    }
+    case "train_unpause": {
+      const run = runOf(m.run_id);
+      if (run && run.detail.summary.status === "paused") setStatus(run, "running");
+      return;
+    }
+    case "train_stop": {
+      const run = runOf(m.run_id);
+      if (run && run.detail.summary.status !== "stopped") setStatus(run, "stopped");
+      return;
+    }
+    case "train_resume": {
+      const run = runOf(m.run_id);
+      if (!run) return error(`No run "${m.run_id}".`);
+      const other = activeRun();
+      if (other && other !== run) return error("Another run is already training. Stop it first.");
+      // Stop checkpoints the exact state, so resume continues with the next
+      // generation and the history is unchanged (protocol.rs, TrainResume).
+      run.detail.summary = { ...run.detail.summary, status: "running" };
+      broadcast({ type: "run_update", run: run.detail.summary });
+      ensureTimer();
+      return;
+    }
+    case "replay_request":
+      return handleReplay(sock, m);
+    case "playground_start":
+      return error("The mock server does not simulate the playground; use the real server for test drive.");
+    case "playground_input":
+    case "playground_reset":
+      return;
+    case "playground_stop":
+      return send({ type: "playground_stopped" });
+  }
+}
+
+// ------------------------------------------------------------------ http
+
+function json(res: ServerResponse, status: number, body?: unknown) {
+  if (body === undefined) {
+    res.writeHead(status);
+    res.end();
+    return;
+  }
+  res.writeHead(status, { "Content-Type": "application/json" });
+  res.end(JSON.stringify(body));
+}
+
+async function readBody(req: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  for await (const c of req) chunks.push(c as Buffer);
+  const t = Buffer.concat(chunks).toString("utf8");
+  return t ? JSON.parse(t) : undefined;
+}
+
+function libraryRoute<T extends { id: string }>(store: Map<string, T>, method: string, id: string | undefined, res: ServerResponse, body: () => Promise<unknown>) {
+  if (!id) {
+    if (method === "GET") return json(res, 200, [...store.values()]);
+    return json(res, 405, { message: "method not allowed", issues: [] });
+  }
+  if (method === "GET") return store.has(id) ? json(res, 200, store.get(id)) : json(res, 404, { message: `No item "${id}".`, issues: [] });
+  if (method === "PUT") {
+    return void body().then((b) => {
+      const item = b as T;
+      store.set(id, { ...item, id });
+      json(res, 200, store.get(id));
+    });
+  }
+  if (method === "DELETE") {
+    store.delete(id);
+    return json(res, 204);
+  }
+  return json(res, 405, { message: "method not allowed", issues: [] });
+}
+
+const server = createServer((req, res) => {
+  const url = new URL(req.url ?? "/", "http://x");
+  const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+  const method = req.method ?? "GET";
+  if (parts[0] !== "api") return json(res, 404, { message: "not found", issues: [] });
+  const [, what, id] = parts;
+  // Mock-only: drop every WebSocket, to test the client's reconnect + re-sync.
+  if (what === "__drop-sockets") {
+    for (const c of [...clients]) c.close();
+    return json(res, 204);
+  }
+  try {
+    switch (what) {
+      case "robots":
+        return libraryRoute(robots, method, id, res, () => readBody(req));
+      case "courses":
+        return libraryRoute(courses, method, id, res, () => readBody(req));
+      case "generate-course":
+        return void readBody(req).then((p) => json(res, 200, generateCourse(p as Parameters<typeof generateCourse>[0])));
+      case "train-defaults":
+        return json(res, 200, DEFAULTS);
+      case "runs": {
+        if (!id) return json(res, 200, [...runs.values()].map((r) => r.detail.summary));
+        const run = runs.get(id);
+        if (!run) return json(res, 404, { message: `No run "${id}".`, issues: [] });
+        if (method === "DELETE") {
+          if (run.detail.summary.status !== "stopped") return json(res, 409, { message: "Stop the run before deleting it.", issues: [] });
+          runs.delete(id);
+          return json(res, 204);
+        }
+        return json(res, 200, run.detail);
+      }
+    }
+  } catch (e) {
+    return json(res, 500, { message: String(e), issues: [] });
+  }
+  json(res, 404, { message: "not found", issues: [] });
+});
+
+server.on("upgrade", (req, socket) => {
+  if (!(req.url ?? "").startsWith("/ws")) {
+    socket.destroy();
+    return;
+  }
+  const ws = acceptWebSocket(req, socket);
+  if (!ws) return;
+  clients.add(ws);
+  ws.onClose = () => clients.delete(ws);
+  ws.onText = (t) => onMessage(ws, t);
+  const active = activeRun();
+  ws.sendText(JSON.stringify({ type: "hello", protocol_version: PROTOCOL_VERSION, threads: 16, active_run: active ? active.detail.summary : null } satisfies ServerMsg));
+});
+
+server.listen(PORT, "127.0.0.1", () => {
+  console.log(`tobor mock server on http://127.0.0.1:${PORT}  (generation every ${GEN_MS} ms${START_EMPTY ? ", no runs" : ""})`);
+});

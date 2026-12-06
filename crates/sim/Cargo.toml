@@ -1,0 +1,25 @@
+[package]
+name = "tobor-sim"
+version.workspace = true
+edition.workspace = true
+description = "Physics simulation for Tobor: world construction, motors, sensors, episodes."
+
+# `backend-physics` (the purpose-built tobor-physics engine) is the default.
+# `backend-rapier` is the reference engine; enabling it overrides the default
+# (see src/lib.rs), so `--features backend-rapier` selects it for any build.
+[features]
+default = ["backend-physics"]
+# Rapier2D: the reference backend.
+backend-rapier = ["dep:rapier2d"]
+# tobor-physics: the purpose-built engine (~10× faster).
+backend-physics = ["dep:tobor-physics"]
+
+[dependencies]
+tobor-model = { workspace = true }
+rapier2d = { version = "0.36", optional = true }
+tobor-physics = { workspace = true, optional = true }
+
+[dev-dependencies]
+rayon = { workspace = true }
+serde_json = { workspace = true }
+mimalloc = { version = "0.1", default-features = false }

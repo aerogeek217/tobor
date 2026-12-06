@@ -1,0 +1,23 @@
+[package]
+name = "tobor-train"
+version.workspace = true
+edition.workspace = true
+description = "Training loop for Tobor: rollouts, fitness, curriculum, evaluation, checkpoints."
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "tobor-train"
+path = "src/main.rs"
+
+[dependencies]
+tobor-model = { workspace = true }
+tobor-sim = { workspace = true }
+tobor-terrain = { workspace = true }
+tobor-brain = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+rayon = { workspace = true }
+# Only the binary installs it as the global allocator; the library does not.
+mimalloc = { version = "0.1", default-features = false }
