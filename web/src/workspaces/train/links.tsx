@@ -52,7 +52,7 @@ export function TrainThisRobotButton() {
       className="btn small"
       disabled={!ready || invalid}
       onClick={() => void trainThisRobot()}
-      title={!ready ? "Training needs the Tobor server" : invalid ? "Fix the robot's errors first (see Issues)" : "Save if needed, then start a training session for this robot"}
+      title={!ready ? "Training needs the Tobor server" : invalid ? "Fix the robot's errors first (see Issues)" : "Save if needed, then train a new brain for this robot"}
     >
       Train this robot ›
     </button>

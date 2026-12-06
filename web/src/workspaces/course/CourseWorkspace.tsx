@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Inspector } from "../../components/Inspector";
 import type { CourseSpec, GenParams, RobotSpec, TerrainFeature } from "../../api/types";
 import { ALL_TERRAIN_FEATURES } from "../../api/types";
 import { useCourseEditor, type CourseTool } from "../../state/courseStore";
@@ -479,12 +480,12 @@ export function CourseWorkspace() {
           <ToolOptions />
         </div>
       </div>
-      <aside className="inspector">
+      <Inspector label="Course settings">
         <CourseInspector />
         <Section title="Issues" collapsible right={<IssueBadges issues={issues} />}>
           <IssuesList issues={issues} />
         </Section>
-      </aside>
+      </Inspector>
     </div>
   );
 }

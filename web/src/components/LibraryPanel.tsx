@@ -1,4 +1,6 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { selectWide, useLayout } from "../state/layout";
+import { Tip } from "./Tip";
 import type { CourseSpec, RobotSpec } from "../api/types";
 import { useApp } from "../state/appStore";
 import { useRobotEditor } from "../state/robotStore";
@@ -125,7 +127,77 @@ function Item<T extends { id: string; name: string }>(p: {
   );
 }
 
+/**
+ * At 1200 px and up the library sits beside the content (expanded or collapsed,
+ * remembered). Below that it is a rail with one button that opens the library
+ * as a slide-over drawer: it overlays the content, and closes on Escape, on the
+ * backdrop, and on picking something. Focus is not trapped.
+ */
 export function LibraryPanel() {
+  const wide = useLayout(selectWide);
+  const drawer = useLayout((s) => s.libraryDrawer);
+  const open = useApp((s) => s.libraryOpen);
+  const ref = useRef<HTMLElement | null>(null);
+  const close = () => {
+    // Focus goes back to the rail button instead of being lost in a hidden drawer.
+    if (ref.current?.contains(document.activeElement)) document.querySelector<HTMLElement>(".library.collapsed button")?.focus();
+    useLayout.getState().set({ libraryDrawer: false });
+  };
+
+  useEffect(() => {
+    if (wide || !drawer) return;
+    const k = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    window.addEventListener("keydown", k);
+    // Move focus into the drawer so keyboard users land in it.
+    ref.current?.querySelector<HTMLElement>(".lib-head button")?.focus();
+    return () => window.removeEventListener("keydown", k);
+  }, [wide, drawer]);
+
+  if (wide) {
+    if (!open) return <LibraryRail onShow={() => setLibraryOpen(true)} />;
+    return <LibraryContent onHide={() => setLibraryOpen(false)} />;
+  }
+  return (
+    <>
+      <LibraryRail onShow={() => useLayout.getState().set({ libraryDrawer: !drawer, panelDrawer: false })} expanded={drawer} />
+      {drawer && <div className="drawer-backdrop lib-backdrop" onClick={close} />}
+      <LibraryContent drawer open={drawer} onHide={close} onPicked={close} innerRef={ref} />
+    </>
+  );
+}
+
+function LibraryRail({ onShow, expanded }: { onShow(): void; expanded?: boolean }) {
+  return (
+    <aside className="library collapsed">
+      <Tip text={expanded ? "Hide library" : "Show library"}>
+        <button className="icon-btn" style={{ margin: "10px 6px" }} aria-label="Library" aria-expanded={expanded} onClick={onShow}>
+          {Icon.library}
+        </button>
+      </Tip>
+    </aside>
+  );
+}
+
+function LibraryContent({
+  onHide,
+  onPicked,
+  drawer,
+  open = true,
+  innerRef,
+}: {
+  onHide(): void;
+  onPicked?(): void;
+  drawer?: boolean;
+  open?: boolean;
+  innerRef?: React.Ref<HTMLElement>;
+}) {
+  const picked = (p: Promise<unknown> | void) => {
+    if (!onPicked) return;
+    // Stays open when the pick was cancelled (e.g. "discard unsaved changes?" → no).
+    void Promise.resolve(p).then((ok) => ok !== false && onPicked());
+  };
   const robots = useApp((s) => s.robots);
   const courses = useApp((s) => s.courses);
   const runs = useTrain((s) => s.runs);
@@ -135,30 +207,20 @@ export function LibraryPanel() {
   const trainOverride = trainArena.useArena((s) => s.course?.kind === "generated");
   const runOverride = runArena.useArena((s) => s.course?.kind === "generated");
   const courseDimmed = (ws === "train" && trainOverride) || (ws === "run" && runOverride);
-  const open = useApp((s) => s.libraryOpen);
   const kind = useApp((s) => s.backendKind);
   const robotId = useRobotEditor((s) => s.history.present.id);
   const courseId = useCourseEditor((s) => s.history.present.id);
 
-  if (!open) {
-    return (
-      <aside className="library collapsed">
-        <button className="icon-btn" style={{ margin: "10px 6px" }} title="Show library" onClick={() => setLibraryOpen(true)}>
-          {Icon.library}
-        </button>
-      </aside>
-    );
-  }
   return (
-    <aside className="library">
+    <aside ref={innerRef} className={`library${drawer ? " drawer" : ""}${drawer && open ? " open" : ""}`} inert={drawer && !open} aria-label="Library">
       <div className="lib-section">
         <div className="lib-head">
           <span className="label">Robots · {robots.length}</span>
           <span>
-            <button className="icon-btn" title="New robot" onClick={lib.newRobot}>
+            <button className="icon-btn" title="New robot" onClick={() => picked(lib.newRobot())}>
               {Icon.plus}
             </button>
-            <button className="icon-btn" title="Hide library" onClick={() => setLibraryOpen(false)} style={{ transform: "rotate(180deg)" }}>
+            <button className="icon-btn" title="Hide library" onClick={onHide} style={{ transform: "rotate(180deg)" }}>
               {Icon.chevron}
             </button>
           </span>
@@ -173,7 +235,7 @@ export function LibraryPanel() {
               meta={`${r.parts.length}p`}
               sub={trainingShort(robotTraining(r.id, runs))}
               subTitle={trainingText(robotTraining(r.id, runs))}
-              onOpen={() => void lib.openRobot(r.id)}
+              onOpen={() => picked(lib.openRobot(r.id))}
               onRename={(n) => void lib.renameRobot(r.id, n)}
               onDuplicate={() => void lib.duplicateRobot(r.id)}
               onDelete={() => void lib.deleteRobot(r.id, r.name)}
@@ -185,7 +247,7 @@ export function LibraryPanel() {
       <div className="lib-section" style={{ borderTop: "1px solid var(--line)" }}>
         <div className="lib-head">
           <span className="label">Courses · {courses.length}</span>
-          <button className="icon-btn" title="New course" onClick={lib.newCourse}>
+          <button className="icon-btn" title="New course" onClick={() => picked(lib.newCourse())}>
             {Icon.plus}
           </button>
         </div>
@@ -204,7 +266,7 @@ export function LibraryPanel() {
                   </span>
                 ) : undefined
               }
-              onOpen={() => void lib.openCourse(c.id)}
+              onOpen={() => picked(lib.openCourse(c.id))}
               onRename={(n) => void lib.renameCourse(c.id, n)}
               onDuplicate={() => void lib.duplicateCourse(c.id)}
               onDelete={() => void lib.deleteCourse(c.id, c.name)}

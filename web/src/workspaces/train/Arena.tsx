@@ -3,7 +3,7 @@
 // from the activation block, an outcome badge, playback controls and the
 // generation timeline. Every component drives the arena given by
 // ArenaContext (Train's by default; the Run tab provides its own).
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { EndReason, RobotSpec, RunStatus } from "../../api/types";
 import { WorldCanvas } from "../../components/WorldCanvas";
 import { Icon } from "../../components/icons";
@@ -187,7 +187,7 @@ export const ArenaCanvas = memo(function ArenaCanvas({ robot, runId, status }: {
       draw={draw}
       continuous
     >
-      <ArenaOverlays training={status === "running"} followCam={followCam} />
+      <ArenaOverlays training={status !== "stopped"} followCam={followCam} />
     </WorldCanvas>
   );
 });
@@ -266,19 +266,25 @@ function ArenaOverlays({ training, followCam }: { training: boolean; followCam: 
   const error = useArena((s) => s.error);
   const replay = useArena((s) => s.replay);
   const h = replay?.header;
+  const { rowRef, iconsOnly } = useFitHeader();
   return (
     <>
-      <div className="overlay-top">
-        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-          <div className="seg">
-            <Tip text="The best brain so far, alone">
-              <button className={who === "champion" ? "on" : ""} onClick={() => updateArena({ who: "champion" })}>
-                Best brain
+      {/* One line at every width: the Replay tag up to the generation always
+          shows; the course name truncates; when it would be cut to almost
+          nothing, the view switch shrinks to icons first. */}
+      <div className="overlay-top" ref={rowRef}>
+        <div className="ot-left">
+          <div className={`seg view-seg${iconsOnly ? " icons" : ""}`}>
+            <Tip text="Best brain: the best brain so far, alone">
+              <button className={who === "champion" ? "on" : ""} aria-label="Best brain" onClick={() => updateArena({ who: "champion" })}>
+                <BestGlyph />
+                <span className="seg-label">Best brain</span>
               </button>
             </Tip>
-            <Tip text="Variations of the brain that training tries, as ghosts, with the best one highlighted">
-              <button className={who === "swarm" ? "on" : ""} onClick={() => updateArena({ who: "swarm" })}>
-                Variations
+            <Tip text="Variations: the variations of the brain that training tries, as ghosts, with the best one highlighted">
+              <button className={who === "swarm" ? "on" : ""} aria-label="Variations" onClick={() => updateArena({ who: "swarm" })}>
+                <SwarmGlyph />
+                <span className="seg-label">Variations</span>
               </button>
             </Tip>
             {who === "swarm" &&
@@ -289,36 +295,46 @@ function ArenaOverlays({ training, followCam }: { training: boolean; followCam: 
               ))}
           </div>
           {h && (
-            <Tip text="A replay: one recorded attempt by a saved brain, played back. Nothing here is training; training runs in the background on the server.">
-              <span className="floating arena-tag" tabIndex={0}>
+            <Tip
+              text={
+                <>
+                  A replay: one recorded attempt by a saved brain, played back, on <b>{h.course.name}</b>. Nothing here is training; training runs in the background on the server.
+                </>
+              }
+            >
+              <span className="floating arena-tag replay-tag" tabIndex={0}>
                 <b className="replay-word">Replay</b>
                 <span className="sep" />
-                <span>{who === "swarm" ? "variations" : follow && training ? "newest brain" : "best brain"}</span>
+                <span className="fixed">{who === "swarm" ? "variations" : follow && training ? "newest brain" : "best brain"}</span>
                 <span className="sep" />
-                <span className="mono">generation {h.generation}</span>
+                <span className="mono fixed">generation {h.generation}</span>
                 <span className="sep" />
                 <span className="mono name">{h.course.name}</span>
-                {h.mirrored && <span className="role-chip">mirrored</span>}
+                {h.mirrored && <span className="role-chip fixed">mirrored</span>}
               </span>
             </Tip>
           )}
         </div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+        <div className="ot-right">
           {loading && <LoadingTag />}
-          {!loading && <NewerBrain />}
+          {!loading && !follow && training && <ShowNewest />}
           {training && (
-            <Tip text={follow ? "Showing each new brain as training improves it. Click to stay on the generation shown." : "Show the newest brain, and keep switching to newer ones as training improves it"}>
-            <button
-              className={`floating follow-btn${follow ? " on" : ""}`}
-              onClick={() => {
-                const on = !follow;
-                if (on) pickGeneration(null);
-                useArena.getState().set({ follow: on });
-              }}
-            >
-              {follow ? <span className="live-dot" /> : <span className="led-off" />}
-              {follow ? "Live · always the newest brain" : "Go live · newest brain"}
-            </button>
+            <Tip text={follow ? "Live: always show the newest brain. Click to stay on the generation shown." : "Live: always show the newest brain, switching as training improves it"}>
+              <button
+                className={`floating live-switch${follow ? " on" : ""}`}
+                role="switch"
+                aria-checked={follow}
+                onClick={() => {
+                  const on = !follow;
+                  if (on) pickGeneration(null);
+                  useArena.getState().set({ follow: on });
+                }}
+              >
+                <span className="live-track">
+                  <i />
+                </span>
+                Live
+              </button>
             </Tip>
           )}
         </div>
@@ -341,6 +357,57 @@ function ArenaOverlays({ training, followCam }: { training: boolean; followCam: 
   );
 }
 
+/** Course-name width below which the view switch gives up its labels. */
+const NAME_MIN_PX = 72;
+
+/**
+ * Keeps the arena header on one line: measures the course name in the Replay
+ * tag and, when it would be cut below NAME_MIN_PX, shows the view switch as
+ * icons. Switches back once the labels fit again with that much name showing.
+ */
+function useFitHeader() {
+  const rowRef = useRef<HTMLDivElement | null>(null);
+  const [iconsOnly, setIconsOnly] = useState(false);
+  const saved = useRef(0); // width the labels need beyond the icons
+  const check = useCallback(() => {
+    const row = rowRef.current;
+    if (!row) return;
+    const name = row.querySelector<HTMLElement>(".replay-tag .name");
+    const seg = row.querySelector<HTMLElement>(".view-seg");
+    if (!name || !seg) return;
+    const natural = name.scrollWidth;
+    const shown = name.clientWidth;
+    const want = Math.min(natural, NAME_MIN_PX);
+    const segW = seg.getBoundingClientRect().width;
+    setIconsOnly((icons) => {
+      if (!icons) {
+        if (shown + 1 >= want) return false;
+        saved.current = segW;
+        return true;
+      }
+      // Labels back only if, after they take their width again, the name
+      // still shows at least `want`. Free space = row minus everything in it.
+      const tag = row.querySelector<HTMLElement>(".replay-tag");
+      const right = row.querySelector<HTMLElement>(".ot-right");
+      const used = segW + (tag?.getBoundingClientRect().width ?? 0) + (right?.getBoundingClientRect().width ?? 0) + 2 * 10;
+      const free = Math.max(0, row.clientWidth - used);
+      const extra = Math.max(0, saved.current - segW);
+      return shown + free - extra < want;
+    });
+  }, []);
+  // Re-check on every render and whenever the row, the right-hand controls
+  // (e.g. "Show newest" appearing) or the course name change size.
+  useLayoutEffect(() => {
+    check();
+    const row = rowRef.current;
+    if (!row || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(check);
+    for (const el of [row, row.querySelector(".ot-right"), row.querySelector(".replay-tag")]) if (el) ro.observe(el);
+    return () => ro.disconnect();
+  });
+  return { rowRef, iconsOnly };
+}
+
 /** Spinner with elapsed time: swarm replays can take several seconds while the run trains. */
 function LoadingTag() {
   const { useArena, useRunMeta } = useArenaHandle();
@@ -351,28 +418,48 @@ function LoadingTag() {
   useTicker(2);
   const secs = (performance.now() - t0) / 1000;
   return (
-    <span className="floating arena-tag">
-      <span className="spinner" /> simulating {who === "swarm" ? `${count} variations` : "the attempt"}…{secs >= 1.5 ? ` ${Math.floor(secs)} s` : ""}
-      {secs >= 3 && training ? " (sharing the CPU with training)" : ""}
-    </span>
+    <Tip text={`Simulating ${who === "swarm" ? `${count} variations` : "the attempt"}${training ? " (sharing the CPU with training)" : ""}`}>
+      <span className="floating arena-tag loading-tag" tabIndex={0}>
+        <span className="spinner" /> simulating…{secs >= 1.5 ? ` ${Math.floor(secs)} s` : ""}
+      </span>
+    </Tip>
   );
 }
 
-/** While live: says a newer brain exists and lets the user switch to it now. */
-function NewerBrain() {
-  const { useArena, useRunMeta, clock, requestReplay } = useArenaHandle();
-  const follow = useArena((s) => s.follow);
+/**
+ * With Live off: a newer brain than the one shown exists. With Live on this is
+ * never shown — the arena moves on by itself.
+ */
+function ShowNewest() {
+  const { useArena, useRunMeta, pickGeneration } = useArenaHandle();
   const replay = useArena((s) => s.replay);
-  const { generation: runGen, status } = useRunMeta();
-  if (!follow || status !== "running" || !replay || runGen === null || runGen <= replay.header.generation) return null;
-  // Close to the end it switches by itself; do not offer what is about to happen.
-  if (clock.duration - clock.t < 2) return null;
+  const { generation: runGen } = useRunMeta();
+  if (!replay || runGen === null || runGen <= replay.header.generation) return null;
   return (
-    <Tip text="Live switches to the newest brain when this attempt ends. Click to switch now.">
-      <button className="floating arena-tag newer" onClick={() => requestReplay()}>
-        newer brain ready · show it
+    <Tip text={`Show the newest brain (generation ${runGen}) without turning Live on`}>
+      <button className="floating arena-tag newer" onClick={() => pickGeneration(null)}>
+        Show newest
       </button>
     </Tip>
+  );
+}
+
+function BestGlyph() {
+  return (
+    <svg className="seg-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden>
+      <circle cx="8" cy="8" r="4.5" />
+      <circle cx="8" cy="8" r="1.5" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+function SwarmGlyph() {
+  return (
+    <svg className="seg-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden>
+      <circle cx="5" cy="6" r="2.6" opacity="0.55" />
+      <circle cx="11" cy="6" r="2.6" opacity="0.55" />
+      <circle cx="8" cy="11" r="2.6" />
+    </svg>
   );
 }
 

@@ -6,6 +6,7 @@
 //
 // Reuses Train's arena, replay and playback code through its own arena
 // instance (runArena), so the two tabs never take each other's replays.
+import { Inspector } from "../../components/Inspector";
 import { useEffect, useMemo, useState } from "react";
 import type { RunSummary } from "../../api/types";
 import { selectServerReady, useApp } from "../../state/appStore";
@@ -294,12 +295,12 @@ export function RunWorkspace() {
   return (
     <div className="workspace train-ws">
       <div className="stage train-stage">{stage}</div>
-      <aside className="inspector">
+      <Inspector label="Robot, brain, course">
         <RobotRow />
         {robotSaved && <BrainRow sessions={sessions} current={session} />}
         {shown && <CourseRow />}
         {shown && <TryAll />}
-      </aside>
+      </Inspector>
     </div>
   );
 }

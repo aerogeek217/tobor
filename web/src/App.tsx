@@ -1,4 +1,5 @@
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
+import { selectNarrow, useLayout } from "./state/layout";
 import { selectServerReady, useApp, type Workspace } from "./state/appStore";
 import { useRobotEditor } from "./state/robotStore";
 import { useCourseEditor } from "./state/courseStore";
@@ -37,7 +38,7 @@ function ConnectionBadge() {
     return (
       <span className="conn probing">
         <span className="led" />
-        connecting…
+        <span className="conn-text">connecting…</span>
       </span>
     );
   }
@@ -48,7 +49,7 @@ function ConnectionBadge() {
         title="The Tobor server is not reachable. The library is stored in this browser (localStorage). Test drive, course generation and training need the server: run `cargo run --release -p tobor-server`."
       >
         <span className="led" />
-        local mode · browser storage
+        <span className="conn-text">local mode · browser storage</span>
         <button
           onClick={() => {
             ws.retryNow();
@@ -60,11 +61,15 @@ function ConnectionBadge() {
       </span>
     );
   }
+  const text = mismatch ? "protocol mismatch" : ready ? `server · ${hello?.threads ?? "?"} threads` : `server · socket ${wsStatus}`;
+  const tip = mismatch ?? (ready ? "Library, playground and training on the Tobor server." : `REST is up; live socket is ${wsStatus}.`);
   return (
-    <span className={`conn ${ready ? "server" : "local"}`} title={mismatch ?? (ready ? "Library, playground and training on the Tobor server." : `REST is up; live socket is ${wsStatus}.`)}>
-      <span className="led" />
-      {mismatch ? "protocol mismatch" : ready ? `server · ${hello?.threads ?? "?"} threads` : `server · socket ${wsStatus}`}
-    </span>
+    <Tip text={`${text}. ${tip}`}>
+      <span className={`conn ${ready ? "server" : "local"}`} tabIndex={0}>
+        <span className="led" />
+        <span className="conn-text">{text}</span>
+      </span>
+    </Tip>
   );
 }
 
@@ -76,28 +81,75 @@ function DocName() {
   const courseDirty = useCourseEditor(isDirty);
   const robotRevertable = useRobotEditor(canRevert);
   const courseRevertable = useCourseEditor(canRevert);
+  const narrow = useLayout(selectNarrow);
   if (ws === "train" || ws === "run") return null;
   const [name, dirty, save] = ws === "build" ? [robotName, robotDirty, saveRobot] : [courseName, courseDirty, saveCourse];
   const revertable = ws === "build" ? robotRevertable : courseRevertable;
   const revert = () => (ws === "build" ? useRobotEditor.getState().revert() : useCourseEditor.getState().revert());
+  const revertBtn = revertable && (
+    <Tip text="Revert: discard unsaved changes and go back to the saved version (Ctrl+Z brings them back)">
+      <button className="btn small ghost" aria-label="Revert" onClick={revert}>
+        {Icon.undo} <span className="btn-label">Revert</span>
+      </button>
+    </Tip>
+  );
+  const next = ws === "build" ? <TrainThisRobotButton /> : <RunRobotHereButton />;
   return (
     <div className="docname">
       <span className="label">{ws === "build" ? "robot" : "course"}</span>
-      <b>{name || "Untitled"}</b>
+      <Tip text={name || "Untitled"}>
+        <b tabIndex={-1}>{name || "Untitled"}</b>
+      </Tip>
       {dirty && <span className="dirty-dot" title="Unsaved changes" />}
       <Tip text="Save (Ctrl+S)">
-        <button className={`btn small ${dirty ? "primary" : "ghost"}`} onClick={() => void save()}>
-          {Icon.save} Save
+        <button className={`btn small ${dirty ? "primary" : "ghost"}`} aria-label="Save" onClick={() => void save()}>
+          {Icon.save} <span className="btn-label">Save</span>
         </button>
       </Tip>
-      {revertable && (
-        <Tip text="Discard unsaved changes and go back to the saved version (Ctrl+Z brings them back)">
-          <button className="btn small ghost" onClick={revert}>
-            {Icon.undo} Revert
-          </button>
-        </Tip>
+      {narrow ? (
+        <MoreMenu>
+          {revertBtn}
+          {next}
+        </MoreMenu>
+      ) : (
+        <>
+          {revertBtn}
+          {next}
+        </>
       )}
-      {ws === "build" ? <TrainThisRobotButton /> : <RunRobotHereButton />}
+    </div>
+  );
+}
+
+/** Below 900 px: the top bar's less-used document actions, behind "⋯". */
+function MoreMenu({ children }: { children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    const down = (e: PointerEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const key = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    window.addEventListener("pointerdown", down);
+    window.addEventListener("keydown", key);
+    return () => {
+      window.removeEventListener("pointerdown", down);
+      window.removeEventListener("keydown", key);
+    };
+  }, [open]);
+  return (
+    <div className="more-menu" ref={ref}>
+      <Tip text="More: Revert and the next step">
+        <button className={`btn small ghost${open ? " on" : ""}`} aria-label="More" aria-expanded={open} onClick={() => setOpen(!open)}>
+          ⋯
+        </button>
+      </Tip>
+      {open && (
+        <div className="more-pop floating" onClick={() => setOpen(false)}>
+          {children}
+        </div>
+      )}
     </div>
   );
 }
@@ -169,9 +221,9 @@ export function App() {
   return (
     <div className="app">
       <header className="topbar">
-        <div className="wordmark">
+        <div className="wordmark" aria-label="Tobor">
           <Mark />
-          <span>
+          <span className="wm-text">
             TOB<em>O</em>R
           </span>
         </div>
@@ -190,9 +242,12 @@ export function App() {
         <DocName />
         <div className="spacer" />
         <TrainingIndicator />
-        <button className="btn small ghost" onClick={() => howItWorks.show()}>
-          How it works
-        </button>
+        <Tip text="How it works">
+          <button className="btn small ghost hiw-btn" aria-label="How it works" onClick={() => howItWorks.show()}>
+            <span className="wide-only">How it works</span>
+            <span className="narrow-only">?</span>
+          </button>
+        </Tip>
         <ConnectionBadge />
       </header>
       <div className="body">

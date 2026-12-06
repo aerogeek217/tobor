@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, type ReactNode } from "react";
+import { Inspector } from "../../components/Inspector";
 import { useRobotEditor, type BuildTool } from "../../state/robotStore";
 import { InfoTip } from "../../components/Tip";
 import { selectServerReady, useApp } from "../../state/appStore";
@@ -306,7 +307,7 @@ export function BuildWorkspace() {
         </div>
       </div>
 
-      <aside className="inspector">
+      <Inspector label="Robot settings">
         {mode === "design" ? (
           <>
             <BuildInspector />
@@ -329,7 +330,7 @@ export function BuildWorkspace() {
         ) : (
           <TestDrivePanel />
         )}
-      </aside>
+      </Inspector>
     </div>
   );
 }

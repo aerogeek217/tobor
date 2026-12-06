@@ -22,10 +22,15 @@ export function TrainingIndicator() {
     useApp.getState().setWorkspace("train");
   };
   return (
-    <Tip text="Training runs in the background on the server, whichever tab you are on. Click to watch it.">
+    <Tip text={`${paused ? "Paused" : "Training"} ${a.robot_name} · generation ${a.generation}. Training runs in the background on the server, whichever tab you are on. Click to watch it.`}>
       <button className={`training-ind${paused ? " paused" : ""}`} onClick={() => void open()}>
         {paused ? <span className="led-off" /> : <span className="live-dot" />}
-        {paused ? "Paused" : "Training"} {a.robot_name} · generation {a.generation}
+        <span className="wide-only">
+          {paused ? "Paused" : "Training"} {a.robot_name} · generation {a.generation}
+        </span>
+        <span className="narrow-only">
+          {paused ? "Paused" : "Training"} · gen {a.generation}
+        </span>
       </button>
     </Tip>
   );

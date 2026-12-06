@@ -230,6 +230,10 @@ Rules the interface keeps:
   messages that need action; a small info marker shows where an explanation
   is available.
 - Both editors have Save and an undoable Revert to the saved version.
+- **It fits windows from 800 × 600 up** without sideways scrolling. Below
+  1200 px the library is a slide-over drawer; below 1000 px the right-hand
+  panel is one too; below 900 px the less-used top-bar actions move into a
+  menu. The arena header always stays on one line.
 
 Every robot shows its training status wherever it is listed: untrained,
 training now, trained (with how often it reaches the goal on new terrain), or

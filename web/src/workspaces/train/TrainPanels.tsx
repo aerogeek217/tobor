@@ -49,7 +49,7 @@ function BrainItem({ r, selected, sync, showRobot }: { r: RunSummary; selected: 
         {!confirm && r.status === "stopped" && (
           <span className="acts" onClick={(e) => e.stopPropagation()}>
             <Tip text="Delete this brain">
-              <button className="icon-btn danger" onClick={() => setConfirm(true)}>
+              <button className="icon-btn danger" aria-label="Delete this brain" onClick={() => setConfirm(true)}>
                 {Icon.trash}
               </button>
             </Tip>

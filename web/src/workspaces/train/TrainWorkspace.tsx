@@ -6,6 +6,7 @@
 // Data flow: trainStore.ts (runs list + selected RunDetail, kept live by Gen /
 // Eval / RunUpdate and re-synced on reconnect), arenaStore.ts (what the arena
 // shows, replay requests and the playback clock), both over the shared `ws`.
+import { Inspector } from "../../components/Inspector";
 import { useEffect, useMemo } from "react";
 import { selectServerReady, useApp } from "../../state/appStore";
 import { Section } from "../../components/fields";
@@ -204,7 +205,7 @@ export function TrainWorkspace() {
   return (
     <div className="workspace train-ws">
       <div className="stage train-stage">{stage}</div>
-      <aside className="inspector">
+      <Inspector label="Brains and results">
         <BrainsSection sync={sync} />
         {run && (
           <>
@@ -215,7 +216,7 @@ export function TrainWorkspace() {
             <BrainSection />
           </>
         )}
-      </aside>
+      </Inspector>
       {panel === "new" && robotSaved && <NewBrainDialog sync={sync} />}
     </div>
   );
