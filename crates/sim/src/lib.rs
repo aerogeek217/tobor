@@ -4,7 +4,18 @@
 //! # Model
 //!
 //! - One physics world per robot per episode ([`Episode`]). Robot parts
-//!   collide with terrain only, never with each other.
+//!   collide with terrain and with the course's moving parts, never with
+//!   each other.
+//! - Moving parts (`CourseSpec::movers`) start every episode as drawn, at
+//!   time 0; each episode has its own copy. To a robot they are terrain:
+//!   contact sensors and the touching flags include them, rangefinders see
+//!   them, a fragile part touching one is a fall, and slip is measured
+//!   against their surface. Sliding and turning parts follow their schedule
+//!   on the episode clock (`ticks / TICK_HZ`) exactly; hinged and loose
+//!   ones are simulated. The out-of-bounds box holds everywhere they can
+//!   reach (`CourseSpec::bounds_with_movers`). Their transforms per tick:
+//!   [`Episode::write_mover_transforms`]. Only `backend-physics` simulates
+//!   them; `backend-rapier` refuses courses that have any.
 //! - [`RobotBlueprint`] and [`CourseBlueprint`] are built once and shared
 //!   across threads: the robot's physics prototype is cloned into each
 //!   episode, the course's terrain geometry sits behind an `Arc`.

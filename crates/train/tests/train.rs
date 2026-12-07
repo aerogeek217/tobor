@@ -359,7 +359,7 @@ fn gen_course(id: &str, seed: u32, role: CourseRole, scale: f32) -> CourseSpec {
         difficulty: 0.1,
         scale,
         length: 6.0 * scale,
-        features: TerrainFeature::ALL.to_vec(),
+        features: TerrainFeature::STATIC.to_vec(),
     });
     c.id = id.into();
     c.name = id.into();
@@ -645,6 +645,75 @@ fn swarm_replay_has_the_documented_shape() {
     req.who = ReplayWho::Swarm { count: 1 };
     let one = replay(&req).unwrap();
     assert_eq!(one.header.robots[0].result, champ.header.robots[0].result);
+}
+
+#[test]
+fn replays_carry_moving_parts_in_trajectory_format_2() {
+    let course = preset_course("moving-parts");
+    let n_movers = course.movers.len();
+    assert_eq!(n_movers, 4);
+    // The sliding platform is the third moving part.
+    let slide = course.movers.iter().position(|m| matches!(m.motion, Motion::Slide { .. })).unwrap();
+    let r = robot("rover");
+    for tuned in [false, true] {
+        let cfg = if tuned { tuned_config() } else { small_config() };
+        let mut t = Trainer::new("mv", r.clone(), cfg.clone(), vec![]).unwrap();
+        run(&mut t, 1);
+        let cp = t.checkpoint();
+        let brain = cp.brain();
+        let values = cp.body_values();
+        let mut req = ReplayRequest {
+            replay_id: 3,
+            run_id: "mv",
+            generation: 1,
+            robot: &r,
+            brain: &brain,
+            config: &cfg,
+            sigma: 0.3,
+            course: &course,
+            body: values.as_ref().map(|v| ReplayBody { values: v, step: cp.body_step() }),
+            who: ReplayWho::Champion,
+        };
+        let champ = replay(&req).unwrap();
+        let h = TrajHeader::from_bytes(&champ.bytes).unwrap();
+        assert_eq!(h.n_movers as usize, n_movers);
+        assert_eq!(champ.header.n_movers as usize, n_movers);
+        assert_eq!(champ.bytes.len(), TRAJ_HEADER_BYTES + 4 * h.data_len());
+        assert_eq!(h.stride(), 3 * 3 + 3 * n_movers + h.extra as usize);
+        assert_eq!(h.movers_offset(), 9);
+        assert_eq!(champ.header.bodies.len(), usize::from(tuned));
+        let data = floats(&champ.bytes);
+        let stride = h.stride();
+        // Frame 0: every moving part as drawn. Frame f: the platform where
+        // its schedule puts it at f / 60 s.
+        assert!(data[9..9 + 3 * n_movers].iter().all(|&x| x == 0.0));
+        for f in 0..champ.header.robots[0].frames as usize {
+            let k = f * stride + 9 + 3 * slide;
+            let (x, y, a) = course.movers[slide].scheduled_transform((f as f64 / 60.0) as f32).unwrap();
+            assert_eq!([data[k], data[k + 1], data[k + 2]], [x, y, a], "frame {f}");
+        }
+        // The activations follow the moving parts.
+        let n_in = t.layout().n_inputs();
+        let acts = &data[h.extra_offset()..h.extra_offset() + n_in];
+        assert!(acts.iter().all(|v| v.abs() <= OBS_CLAMP));
+
+        // A swarm: every robot has its own copy of the moving parts; robot
+        // 0 is the champion, at 30 fps.
+        req.who = ReplayWho::Swarm { count: 5 };
+        let swarm = replay(&req).unwrap();
+        let sh = TrajHeader::from_bytes(&swarm.bytes).unwrap();
+        assert_eq!(sh.n_movers as usize, n_movers);
+        assert_eq!(sh.stride(), 9 + 3 * n_movers);
+        assert_eq!(swarm.bytes.len(), TRAJ_HEADER_BYTES + 4 * sh.data_len());
+        let sdata = floats(&swarm.bytes);
+        let sf = swarm.header.robots[0].frames as usize;
+        let cf = champ.header.robots[0].frames as usize;
+        for k in 0..sf {
+            let ck = (2 * k).min(cf - 1);
+            assert_eq!(&data[ck * stride..ck * stride + sh.stride()], &sdata[k * sh.stride()..(k + 1) * sh.stride()], "frame {k}");
+        }
+        assert_eq!(replay(&req).unwrap(), swarm, "deterministic");
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -74,7 +74,7 @@ fn valid_over_many_params() {
             let d = di as f32 / 8.0;
             for &s in &SCALES {
                 let mask = (seed * 7 + di) % 64;
-                for features in [F::ALL.to_vec(), subset(mask)] {
+                for features in [F::STATIC.to_vec(), subset(mask)] {
                     for len in [3.0, 12.0, 30.0, 120.0] {
                         let p = gp(seed, d, s, len, features.clone());
                         check_course(&p, &generate(&p));
@@ -91,7 +91,7 @@ fn valid_over_many_params() {
 fn long_courses_stay_in_limits() {
     for seed in 0..20 {
         for &s in &SCALES {
-            let p = gp(seed, 1.0, s, 500.0, F::ALL.to_vec());
+            let p = gp(seed, 1.0, s, 500.0, F::STATIC.to_vec());
             let c = generate(&p);
             check_course(&p, &c);
             assert!(c.point_count() < 8000, "{}", c.point_count());
@@ -103,12 +103,12 @@ fn long_courses_stay_in_limits() {
 fn deterministic_and_order_independent() {
     for seed in [0, 1, 99, 123_456, u32::MAX] {
         for d in [0.0, 0.3, 0.77, 1.0] {
-            let p = gp(seed, d, 1.55, 30.0, F::ALL.to_vec());
+            let p = gp(seed, d, 1.55, 30.0, F::STATIC.to_vec());
             let a = generate(&p);
             assert_eq!(a, generate(&p));
-            let mut rev = F::ALL.to_vec();
+            let mut rev = F::STATIC.to_vec();
             rev.reverse();
-            rev.extend(F::ALL);
+            rev.extend(F::STATIC);
             let q = GenParams { features: rev, ..p.clone() };
             assert_eq!(a, generate(&q));
         }
@@ -118,7 +118,7 @@ fn deterministic_and_order_independent() {
 fn fingerprint() -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for seed in 0..20 {
-        let c = generate(&gp(seed, 0.8, 1.0, 30.0, F::ALL.to_vec()));
+        let c = generate(&gp(seed, 0.8, 1.0, 30.0, F::STATIC.to_vec()));
         for p in pts(&c) {
             for v in [p.x.to_bits(), p.y.to_bits()] {
                 h ^= v as u64;
@@ -159,7 +159,7 @@ fn flat_only_is_perfectly_flat() {
 #[test]
 fn difficulty_zero_is_flat() {
     for seed in 0..100 {
-        let c = generate(&gp(seed, 0.0, 1.0, 30.0, F::ALL.to_vec()));
+        let c = generate(&gp(seed, 0.0, 1.0, 30.0, F::STATIC.to_vec()));
         assert!(pts(&c).iter().all(|q| q.y == 0.0));
     }
 }
@@ -261,7 +261,7 @@ fn magnitudes_respect_tuning_maxima() {
     let t = Tuning::default();
     for seed in 0..60 {
         let s = 1.55;
-        let l = generate_layout(&gp(seed, 1.0, s, 60.0, F::ALL.to_vec()), &t);
+        let l = generate_layout(&gp(seed, 1.0, s, 60.0, F::STATIC.to_vec()), &t);
         for o in &l.obstacles {
             let max = match o.feature {
                 F::Step => t.step_up_max.max(t.step_down_max),
@@ -270,7 +270,7 @@ fn magnitudes_respect_tuning_maxima() {
                 F::Gap => t.gap_width_max,
                 F::Rough => t.rough_amp_max,
                 F::Slope => t.slope_grade_max * t.slope_len_max,
-                F::Flat => 0.0,
+                F::Flat | F::Platform | F::Seesaw | F::Loose => 0.0,
             } as f32
                 * s;
             assert!(o.size <= max * 1.0001, "{o:?} exceeds {max}");
@@ -299,7 +299,7 @@ fn magnitude_curve_shapes_the_dial() {
             let m = (1.0 - c) * dd + c * dd * dd;
             let mut max_seen = 0.0f64;
             for seed in 0..40 {
-                let l = generate_layout(&gp(seed, d, 1.0, 60.0, F::ALL.to_vec()), &t);
+                let l = generate_layout(&gp(seed, d, 1.0, 60.0, F::STATIC.to_vec()), &t);
                 for o in &l.obstacles {
                     let i = o.intensity as f64;
                     assert!(i <= m * 1.0001 + 1e-6, "c={c} d={d}: intensity {i} above {m}");
@@ -314,7 +314,7 @@ fn magnitude_curve_shapes_the_dial() {
     // obstacle exceeds 9 % of the maxima.
     let t = Tuning::default();
     for seed in 0..40 {
-        for o in &generate_layout(&gp(seed, 0.3, 1.0, 60.0, F::ALL.to_vec()), &t).obstacles {
+        for o in &generate_layout(&gp(seed, 0.3, 1.0, 60.0, F::STATIC.to_vec()), &t).obstacles {
             assert!(o.intensity <= 0.09 * 1.0001, "{o:?}");
         }
     }
@@ -324,7 +324,7 @@ fn magnitude_curve_shapes_the_dial() {
 fn scale_invariance_is_exact() {
     for seed in 0..30 {
         for d in [0.0, 0.2, 0.5, 0.9, 1.0] {
-            for features in [F::ALL.to_vec(), subset(seed % 64)] {
+            for features in [F::STATIC.to_vec(), subset(seed % 64)] {
                 for len in [30.0f32, 47.3] {
                     let base = generate_layout(&gp(seed, d, 1.0, len, features.clone()), &Tuning::default());
                     for s in [0.1f32, 0.37, 0.5, 1.55, 3.3, 10.0] {
@@ -363,7 +363,7 @@ fn difficulty_is_monotone_on_average() {
         let mut n_obs = 0.0;
         let seeds = 200;
         for seed in 0..seeds {
-            let l = generate_layout(&gp(seed, d, 1.0, 40.0, F::ALL.to_vec()), &t);
+            let l = generate_layout(&gp(seed, d, 1.0, 40.0, F::STATIC.to_vec()), &t);
             hard += hardness(&l.course, 1.0);
             count += l.obstacles.len() as f64;
             let k: HashSet<F> = l.obstacles.iter().map(|o| o.feature).collect();
@@ -398,7 +398,7 @@ fn seeds_give_varied_courses() {
     let mut firsts = HashSet::new();
     let n = 100;
     for seed in 0..n {
-        let l = generate_layout(&gp(seed, 0.7, 1.0, 40.0, F::ALL.to_vec()), &t);
+        let l = generate_layout(&gp(seed, 0.7, 1.0, 40.0, F::STATIC.to_vec()), &t);
         let seq: Vec<F> = l.obstacles.iter().map(|o| o.feature).collect();
         if let Some(f) = seq.first() {
             firsts.insert(*f);
@@ -416,7 +416,7 @@ fn seeds_give_varied_courses() {
     // Rhythm: spread of obstacle spacing differs between courses.
     let mut cv = Vec::new();
     for seed in 0..n {
-        let l = generate_layout(&gp(seed, 0.7, 1.0, 60.0, F::ALL.to_vec()), &t);
+        let l = generate_layout(&gp(seed, 0.7, 1.0, 60.0, F::STATIC.to_vec()), &t);
         let gaps: Vec<f64> =
             l.obstacles.windows(2).map(|w| (w[1].x_start - w[0].x_end) as f64).collect();
         if gaps.len() >= 3 {
@@ -435,7 +435,7 @@ fn easier_obstacles_tend_to_come_first() {
     let t = Tuning::default();
     let (mut first, mut second) = (0.0, 0.0);
     for seed in 0..300 {
-        let l = generate_layout(&gp(seed, 1.0, 1.0, 60.0, F::ALL.to_vec()), &t);
+        let l = generate_layout(&gp(seed, 1.0, 1.0, 60.0, F::STATIC.to_vec()), &t);
         let mid = l.course.goal.x / 2.0;
         for o in &l.obstacles {
             if o.x_end < mid {
@@ -457,7 +457,7 @@ fn crazy_params_are_clamped() {
     for d in [nan, -1.0, -inf, 1e9, inf, 0.5] {
         for s in [nan, 0.0, -3.0, 1e-9, 1e6, inf, -inf, 1.0] {
             for len in [nan, -5.0, 0.0, 1e-3, 1e12, inf, -inf, 20.0] {
-                for features in [vec![], F::ALL.to_vec()] {
+                for features in [vec![], F::STATIC.to_vec()] {
                     let p = GenParams { seed: 5, difficulty: d, scale: s, length: len, features };
                     let c = generate(&p);
                     check_course(&p, &c);
@@ -465,7 +465,7 @@ fn crazy_params_are_clamped() {
             }
         }
     }
-    let base = |d: f32, s: f32| generate(&GenParams { seed: 3, difficulty: d, scale: s, length: 30.0, features: F::ALL.to_vec() });
+    let base = |d: f32, s: f32| generate(&GenParams { seed: 3, difficulty: d, scale: s, length: 30.0, features: F::STATIC.to_vec() });
     assert_eq!(base(5.0, 1.0).terrain, base(1.0, 1.0).terrain);
     assert_eq!(base(-5.0, 1.0).terrain, base(0.0, 1.0).terrain);
     assert_eq!(base(nan, 1.0).terrain, base(0.0, 1.0).terrain);
@@ -497,7 +497,7 @@ fn crazy_tuning_is_sanitized() {
     };
     for seed in 0..30 {
         for d in [0.0, 0.5, 1.0] {
-            let c = generate_with(&gp(seed, d, 1.0, 30.0, F::ALL.to_vec()), &t);
+            let c = generate_with(&gp(seed, d, 1.0, 30.0, F::STATIC.to_vec()), &t);
             assert!(!has_errors(&validate_course(&c)));
             assert!(pts(&c).windows(2).all(|w| w[1].x >= w[0].x && w[0].distance(w[1]) >= 0.999e-3));
         }
@@ -507,6 +507,7 @@ fn crazy_tuning_is_sanitized() {
 #[test]
 fn ground_height_on_handmade_course() {
     let course = CourseSpec {
+        movers: Vec::new(),
         id: "t".into(),
         name: "t".into(),
         terrain: vec![
@@ -546,7 +547,7 @@ fn ground_height_on_handmade_course() {
 #[test]
 fn ground_height_on_generated_courses() {
     for seed in 0..30 {
-        let c = generate(&gp(seed, 1.0, 1.0, 30.0, F::ALL.to_vec()));
+        let c = generate(&gp(seed, 1.0, 1.0, 30.0, F::STATIC.to_vec()));
         let ps = pts(&c);
         assert_eq!(ground_height(&c, ps[0].x - 0.01), None);
         assert_eq!(ground_height(&c, ps[ps.len() - 1].x + 0.01), None);
@@ -569,7 +570,7 @@ fn ground_height_on_generated_courses() {
 
 #[test]
 fn generation_is_fast() {
-    let all = F::ALL.to_vec();
+    let all = F::STATIC.to_vec();
     let n = 2000;
     let t0 = std::time::Instant::now();
     let mut total = 0;

@@ -30,7 +30,8 @@
 //!
 //! # Binary trajectory message
 //!
-//! Little-endian. A 32-byte header followed by `f32` data:
+//! Little-endian. A 40-byte header followed by `f32` data (format 2; format
+//! 1 had a 32-byte header and no moving parts):
 //!
 //! | offset | type | field |
 //! |---|---|---|
@@ -39,22 +40,35 @@
 //! | 8 | u32 | n_robots |
 //! | 12 | u32 | n_parts |
 //! | 16 | u32 | n_frames |
-//! | 20 | u32 | extra — extra `f32`s per robot-frame after the part transforms |
+//! | 20 | u32 | extra — extra `f32`s per robot-frame after the transforms |
 //! | 24 | f32 | fps |
 //! | 28 | u32 | kind — [`TRAJ_KIND_REPLAY`] or [`TRAJ_KIND_PLAYGROUND`] |
-//! | 32 | f32[] | data |
+//! | 32 | u32 | n_movers — moving parts of the course (`CourseSpec::movers`) |
+//! | 36 | u32 | reserved, 0 |
+//! | 40 | f32[] | data |
 //!
 //! Data is robot-major: `data[((r · n_frames + f) · stride) + k]` with
-//! `stride = 3 · n_parts + extra`. Each robot-frame is `x, y, angle` for every
-//! part in `RobotSpec::parts` order — the part's design-space origin
-//! transformed into the world, so a design-space point `p` of that part is
-//! drawn at `(x, y) + rotate(p, angle)` — then `extra` further floats.
-//! "Design space" is that of the robot's own body: in a replay of a run that
-//! tunes its body, robot `r` is drawn with `ReplayHeader::bodies[r]`.
+//! `stride = 3 · n_parts + 3 · n_movers + extra`. Each robot-frame is:
+//!
+//! 1. `x, y, angle` for every part in `RobotSpec::parts` order — the part's
+//!    design-space origin transformed into the world, so a design-space
+//!    point `p` of that part is drawn at `(x, y) + rotate(p, angle)`.
+//!    "Design space" is that of the robot's own body: in a replay of a run
+//!    that tunes its body, robot `r` is drawn with `ReplayHeader::bodies[r]`.
+//! 2. `x, y, angle` for every moving part in `CourseSpec::movers` order, in
+//!    the same way: a point `p` of the part as drawn in the course is at
+//!    `(x, y) + rotate(p, angle)`, so a part that has not moved reads
+//!    `0, 0, 0`. Every robot has its own copy of the moving parts (it is
+//!    alone in its world): in a swarm, robot `r`'s moving parts are where
+//!    *that* robot left them.
+//! 3. `extra` further floats.
 //!
 //! All coordinates are in the simulator's canonical frame. When the header's
 //! `mirrored` flag is set the renderer must draw the robot layer reflected
-//! across x = 0 (the course itself is always drawn as authored).
+//! across x = 0 (the static terrain is always drawn as authored). Moving
+//! parts belong to that layer: their transforms apply to the part as drawn
+//! *reflected across x = 0* (`MovingPart::mirrored_x`), and the layer's
+//! reflection then puts them where they are in the authored course.
 //!
 //! - **Replay** (`kind` 0): preceded by [`ServerMsg::Replay`] with the same
 //!   id. Robots whose episode ended before `n_frames` are padded by repeating
@@ -63,7 +77,8 @@
 //!   order (inputs, each hidden layer, outputs). For swarms `extra` = 0.
 //! - **Playground** (`kind` 1): one robot, one frame, sent at 60 Hz after
 //!   [`ServerMsg::PlaygroundStarted`]. `extra` = the observation vector then
-//!   the action vector actually applied (`n_inputs + n_outputs`).
+//!   the action vector actually applied (`n_inputs + n_outputs`). Moving
+//!   parts are included like in a replay.
 
 use crate::course::CourseSpec;
 use crate::layout::IoLayout;
@@ -75,12 +90,13 @@ use crate::validate::Issue;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-/// Protocol version, bumped on any breaking change.
-pub const PROTOCOL_VERSION: u32 = 1;
+/// Protocol version, bumped on any breaking change. 2: trajectory format 2
+/// (moving parts).
+pub const PROTOCOL_VERSION: u32 = 2;
 
-/// "TRJ1" read as a little-endian u32.
-pub const TRAJ_MAGIC: u32 = 0x314A_5254;
-pub const TRAJ_HEADER_BYTES: usize = 32;
+/// "TRJ2" read as a little-endian u32.
+pub const TRAJ_MAGIC: u32 = 0x324A_5254;
+pub const TRAJ_HEADER_BYTES: usize = 40;
 pub const TRAJ_KIND_REPLAY: u32 = 0;
 pub const TRAJ_KIND_PLAYGROUND: u32 = 1;
 /// Frames per second of replays and of the playground stream.
@@ -90,7 +106,7 @@ pub const TRAJ_FPS: f32 = 60.0;
 /// it; keep `web/vite.config.ts` and `web/src/api/types.ts` in sync.
 pub const DEFAULT_PORT: u16 = 7717;
 
-/// The 32-byte header of a binary trajectory message. See the module docs.
+/// The 40-byte header of a binary trajectory message. See the module docs.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrajHeader {
     pub id: u32,
@@ -100,12 +116,25 @@ pub struct TrajHeader {
     pub extra: u32,
     pub fps: f32,
     pub kind: u32,
+    /// Moving parts of the course, each with a transform per robot-frame.
+    pub n_movers: u32,
 }
 
 impl TrajHeader {
-    /// `f32`s per robot-frame.
+    /// `f32`s per robot-frame: part transforms, moving-part transforms,
+    /// then the extras.
     pub fn stride(&self) -> usize {
-        3 * self.n_parts as usize + self.extra as usize
+        3 * self.n_parts as usize + 3 * self.n_movers as usize + self.extra as usize
+    }
+
+    /// Offset of the first moving-part transform within a robot-frame.
+    pub fn movers_offset(&self) -> usize {
+        3 * self.n_parts as usize
+    }
+
+    /// Offset of the first extra float within a robot-frame.
+    pub fn extra_offset(&self) -> usize {
+        3 * self.n_parts as usize + 3 * self.n_movers as usize
     }
 
     /// Total number of `f32`s in the data block.
@@ -124,6 +153,8 @@ impl TrajHeader {
             self.extra,
             self.fps.to_bits(),
             self.kind,
+            self.n_movers,
+            0,
         ];
         for (i, w) in words.into_iter().enumerate() {
             out[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes());
@@ -148,6 +179,7 @@ impl TrajHeader {
             extra: word(5),
             fps: f32::from_bits(word(6)),
             kind: word(7),
+            n_movers: word(8),
         })
     }
 }
@@ -276,6 +308,9 @@ pub enum ServerMsg {
     PlaygroundStarted {
         layout: IoLayout,
         n_parts: u32,
+        /// Moving parts of the course (`CourseSpec::movers.len()`).
+        #[serde(default)]
+        n_movers: u32,
         mirrored: bool,
     },
     PlaygroundStopped,
@@ -307,6 +342,10 @@ pub struct ReplayHeader {
     pub mirrored: bool,
     pub fps: f32,
     pub n_parts: u32,
+    /// Moving parts of the course (`course.movers.len()`), as in the binary
+    /// message's header.
+    #[serde(default)]
+    pub n_movers: u32,
     pub n_frames: u32,
     pub extra: u32,
     /// One entry per robot in the binary message, in order.

@@ -23,6 +23,21 @@ pub const MAX_COURSE_POINTS: usize = 20_000;
 /// Largest allowed coordinate magnitude in a course, metres.
 pub const MAX_COURSE_EXTENT: f32 = 2_000.0;
 
+/// Most moving parts in one course.
+pub const MAX_MOVING_PARTS: usize = 16;
+/// Shortest and longest `Motion::Slide::period`, seconds.
+pub const MIN_SLIDE_PERIOD: f32 = 0.5;
+pub const MAX_SLIDE_PERIOD: f32 = 120.0;
+/// Fastest a sliding part may travel at the middle of its run, m/s
+/// (`π × |travel| / period`).
+pub const MAX_SLIDE_SPEED: f32 = 20.0;
+/// Fastest `Motion::Turn::speed`, rad/s, either way.
+pub const MAX_TURN_SPEED: f32 = 10.0;
+/// Largest `Motion::Hinge::damping`, N·m·s/rad. Far above a motor's torque
+/// limit: damping that feels the same at every size grows with about the
+/// 3.5th power of the size, and courses may be built for 10 m robots.
+pub const MAX_HINGE_DAMPING: f32 = 1.0e8;
+
 pub const MAX_HIDDEN_LAYERS: usize = 4;
 pub const MAX_HIDDEN_UNITS: u32 = 256;
 pub const MAX_POPULATION: u32 = 8192;

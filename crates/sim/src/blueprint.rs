@@ -245,8 +245,11 @@ pub(crate) struct CourseData {
     pub mirrored: bool,
     /// The backend's terrain (shared geometry behind an `Arc` inside).
     pub terrain: backend::CourseProto,
-    /// Canonical-frame bounds of terrain, start and goal.
+    /// Canonical-frame bounds of terrain, start, goal and everywhere the
+    /// moving parts can reach (`CourseSpec::bounds_with_movers`).
     pub bounds: Aabb,
+    /// Number of moving parts (`CourseSpec::movers.len()`).
+    pub n_movers: usize,
     pub start: V2,
     pub goal: V2,
     pub goal_radius: f32,
@@ -278,6 +281,14 @@ impl CourseBlueprint {
         if has_errors(&issues) {
             return Err(SimError::InvalidCourse(issues));
         }
+        #[cfg(feature = "backend-rapier")]
+        if !spec.movers.is_empty() {
+            return Err(SimError::InvalidCourse(vec![tobor_model::Issue {
+                severity: tobor_model::Severity::Error,
+                target: tobor_model::IssueTarget::Course,
+                message: "The Rapier backend does not simulate moving parts; use the default physics backend.".into(),
+            }]));
+        }
         let mirrored = spec.is_leftward();
         let canon = if mirrored { spec.mirrored() } else { spec.clone() };
 
@@ -298,7 +309,8 @@ impl CourseBlueprint {
 
         Ok(Self {
             data: Arc::new(CourseData {
-                bounds: canon.bounds(),
+                bounds: canon.bounds_with_movers(),
+                n_movers: canon.movers.len(),
                 start: canon.start,
                 goal: canon.goal,
                 goal_radius: canon.goal_radius,
@@ -317,6 +329,13 @@ impl CourseBlueprint {
     /// True if the simulation runs on the mirrored course.
     pub fn mirrored(&self) -> bool {
         self.data.mirrored
+    }
+
+    /// Number of moving parts (`CourseSpec::movers.len()`): every
+    /// episode reports a transform for each (see
+    /// [`crate::Episode::write_mover_transforms`]).
+    pub fn n_movers(&self) -> usize {
+        self.data.n_movers
     }
 
     /// Start point in the canonical frame.

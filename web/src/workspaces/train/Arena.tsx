@@ -15,7 +15,7 @@ import { theme } from "../../render/theme";
 import { FollowCamera } from "../../render/followCamera";
 import { robotScale, shapeCenter } from "../../model/robot";
 import { useApp } from "../../state/appStore";
-import { interpolateExtra, interpolatePose, SPEEDS } from "./playback";
+import { interpolateExtra, interpolateMovers, interpolatePose, scheduleMovers, SPEEDS } from "./playback";
 import { sensorReadingsFromActivations } from "./brainLayout";
 import { drawSwarm } from "./drawSwarm";
 import { SWARM_COUNTS, useArenaHandle } from "./arenaStore";
@@ -68,6 +68,7 @@ export const ArenaCanvas = memo(function ArenaCanvas({ robot, runId, status }: {
   const lastT = useRef(performance.now());
   const pose0 = useRef<Float32Array | null>(null);
   const acts = useRef<Float32Array | null>(null);
+  const movers0 = useRef<Float32Array | null>(null);
   const fittedFor = useRef<string>("");
   const sc = robotScale(robot);
   const valid = replay && replay.header.n_parts === robot.parts.length;
@@ -150,7 +151,20 @@ export const ArenaCanvas = memo(function ArenaCanvas({ robot, runId, status }: {
     }
 
     drawGrid(ctx, v);
-    drawCourse(ctx, h.course, { view: v });
+    // Moving parts from the stream: robot 0's world (the best brain's, also
+    // with variations on screen). If the stream does not carry them (an
+    // older server), they are drawn as placed.
+    const nMovers = h.course.movers?.length ?? 0;
+    let moverPose: Float32Array | null = null;
+    if (nMovers > 0 && traj.header.nMovers === nMovers) {
+      moverPose = interpolateMovers(traj, 0, t, champFrames, movers0.current ?? undefined);
+      // Once the best brain's own attempt is over its frames only repeat,
+      // while variations may still be going: keep the clock-driven parts
+      // on the clock.
+      if (t > (champFrames - 1) / traj.header.fps) scheduleMovers(moverPose, h.course.movers ?? [], mirrored, t);
+      movers0.current = moverPose;
+    }
+    drawCourse(ctx, h.course, { view: v, moverPose, moversMirrored: mirrored });
     if (traj.header.nRobots > 1) {
       const endColor = h.robots.map((r) => (r.result.reached ? theme.ok : r.result.end === "fell" || r.result.end === "out_of_bounds" ? theme.danger : null));
       const alpha = Math.max(0.05, Math.min(0.2, 3 / traj.header.nRobots));

@@ -83,14 +83,21 @@ impl RobotProto {
 
 pub(crate) struct CourseProto {
     terrain: Arc<tp::Terrain>,
+    /// The canonical course's moving parts (`None` without any).
+    movers: Option<Arc<tp::MoverSet>>,
 }
 
 impl CourseProto {
     /// `canon` must have at least one segment of non-zero length (checked by
-    /// the caller).
+    /// the caller) and be valid (so its moving parts are).
     pub fn new(canon: &CourseSpec) -> Self {
         let t = tp::spec::terrain(canon, TERRAIN_RADIUS).expect("validated course has terrain");
-        CourseProto { terrain: Arc::new(t) }
+        let movers = (!canon.movers.is_empty())
+            .then(|| Arc::new(tp::spec::movers(canon).expect("validated course has valid moving parts")));
+        CourseProto {
+            terrain: Arc::new(t),
+            movers,
+        }
     }
 
     #[inline]
@@ -136,7 +143,10 @@ impl World {
         torque_scale: &[f32],
         target: &[f32],
     ) -> World {
-        let mut w = Box::new(tp::World::new(&r.proto.model, &c.terrain.terrain, tv(offset)));
+        let mut w = Box::new(match &c.terrain.movers {
+            Some(m) => tp::World::with_movers(&r.proto.model, &c.terrain.terrain, m, tv(offset)),
+            None => tp::World::new(&r.proto.model, &c.terrain.terrain, tv(offset)),
+        });
         if let Some(f) = friction {
             for (i, &f) in f.iter().enumerate() {
                 w.set_body_friction(i, f);
@@ -153,13 +163,15 @@ impl World {
         }
     }
 
-    pub fn step(&mut self, r: &RobotData, target: &[f32], torque_scale: &[f32]) -> Tick {
+    /// One tick ending at simulated time `t_end` (scheduled moving parts
+    /// end the tick exactly where their schedule puts them at `t_end`).
+    pub fn step(&mut self, r: &RobotData, target: &[f32], torque_scale: &[f32], t_end: f32) -> Tick {
         for (k, j) in r.joint_infos.iter().enumerate() {
             if !matches!(j.motor, MotorKind::Passive) {
                 self.w.set_motor(k, motor(j, target[k], torque_scale[k]));
             }
         }
-        self.w.step(1.0 / TICK_HZ);
+        self.w.step_to(1.0 / TICK_HZ, t_end);
         let mut fell = false;
         for (i, p) in r.parts.iter().enumerate() {
             let t = self.w.touching(i);
@@ -232,5 +244,25 @@ impl World {
     #[inline]
     pub fn drive(&self) -> &[f32] {
         &self.drive
+    }
+
+    /// Writes `x, y, angle` per moving part (canonical course order).
+    #[inline]
+    pub fn write_mover_transforms(&self, out: &mut [f32]) {
+        self.w.write_mover_transforms(out);
+    }
+
+    /// Ray cast against the moving parts (solid: 0 when the origin is
+    /// inside).
+    #[inline]
+    pub fn cast_ray_movers(&self, origin: V2, dir: V2, range: f32) -> Option<f32> {
+        self.w.ray_cast_movers(tv(origin), tv(dir), range)
+    }
+
+    /// Velocity of the moving part that part `i` stands on (zero on
+    /// terrain).
+    #[inline]
+    pub fn ground_velocity(&self, i: usize) -> V2 {
+        mv(self.w.ground_velocity(i))
     }
 }

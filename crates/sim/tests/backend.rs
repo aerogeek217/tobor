@@ -25,6 +25,23 @@ fn backend_identity_and_step_accounting() {
 }
 
 #[test]
+fn only_the_physics_backend_simulates_moving_parts() {
+    let spec = course("moving-parts");
+    match BACKEND {
+        "rapier" => {
+            let Err(SimError::InvalidCourse(issues)) = CourseBlueprint::new(&spec) else {
+                panic!("the Rapier backend must refuse moving parts");
+            };
+            assert!(issues[0].message.contains("moving parts"), "{issues:?}");
+            let mut fixed = spec.clone();
+            fixed.movers.clear();
+            assert!(CourseBlueprint::new(&fixed).is_ok());
+        }
+        _ => assert_eq!(cb(&spec).n_movers(), 4),
+    }
+}
+
+#[test]
 fn randomisation_draws_do_not_depend_on_the_backend() {
     let b = rb(&robot("dog"));
     let c = cb(&course("flat-run"));

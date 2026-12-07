@@ -19,6 +19,7 @@ fn robot_lowest_y(spec: &RobotSpec, tf: &[f32]) -> f32 {
 fn rover_flat_out_into_a_ledge_does_not_tunnel() {
     // A 1 m wall: far too tall for 0.25 m wheels.
     let cs = CourseSpec {
+        movers: Vec::new(),
         id: "wall".into(),
         name: "wall".into(),
         terrain: vec![Polyline {
@@ -69,6 +70,7 @@ fn rover_flat_out_into_a_ledge_does_not_tunnel() {
 fn rover_flat_out_into_a_thin_wall_does_not_tunnel() {
     // A free-standing thin wall (a single vertical segment).
     let cs = CourseSpec {
+        movers: Vec::new(),
         id: "thin".into(),
         name: "thin".into(),
         terrain: vec![

@@ -1,24 +1,27 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Inspector } from "../../components/Inspector";
 import type { CourseSpec, GenParams, RobotSpec, TerrainFeature } from "../../api/types";
-import { ALL_TERRAIN_FEATURES } from "../../api/types";
-import { useCourseEditor, type CourseTool } from "../../state/courseStore";
+import { ALL_TERRAIN_FEATURES, MOVING_TERRAIN_FEATURES, STATIC_TERRAIN_FEATURES } from "../../api/types";
+import { useCourseEditor, previewTime, setPreviewing, type CourseTool } from "../../state/courseStore";
+import { FEATURE_HELP } from "../train/configForm";
+import * as M from "../../model/movers";
+import { MoversSection, PreviewControl, deleteSelectedMovers, duplicateSelectedMovers } from "./MoverPanel";
 import { useRobotEditor } from "../../state/robotStore";
 import { useApp } from "../../state/appStore";
 import { loadUnsavedCourse } from "../../state/library";
 import { WorldCanvas, isTyping } from "../../components/WorldCanvas";
 import { Icon } from "../../components/icons";
-import { NumberField, Section, Switch, TextField } from "../../components/fields";
+import { NumberField, Section, Segmented, Switch, TextField } from "../../components/fields";
 import { InfoTip } from "../../components/Tip";
 import { IssueBadges, IssuesList } from "../../components/IssuesList";
 import { drawGrid } from "../../render/grid";
 import { drawCourse } from "../../render/drawCourse";
 import { drawRobot, restPoseAt } from "../../render/drawRobot";
 import { fitBox } from "../../render/viewport";
-import { courseBounds, STAMP_LABELS, type StampKind } from "../../model/course";
+import { courseBoundsWithMovers, STAMP_LABELS, type StampKind } from "../../model/course";
 import { dist, isXMonotonic } from "../../model/geometry";
 import { newCourseId, robotScale } from "../../model/robot";
-import { validateCourse, mergeIssues, type EditorIssue } from "../../model/validate";
+import { validateCourse, mergeIssues, issueMover, type EditorIssue } from "../../model/validate";
 import { BackendError } from "../../api/backend";
 import { parseRef, useCourseController } from "./useCourseController";
 import * as C from "../../model/course";
@@ -26,11 +29,12 @@ import * as C from "../../model/course";
 const TOOLS: Array<{ id: CourseTool; label: string; key: string; icon: ReactNode; hint: string }> = [
   { id: "draw", label: "Draw ground", key: "D", icon: Icon.draw, hint: "Drag to draw freehand ground (simplified on release). Start at a line's end to extend it." },
   { id: "line", label: "Polyline", key: "L", icon: Icon.line, hint: "Click to add points; double-click or Enter to finish, Backspace removes the last point, Esc cancels." },
-  { id: "edit", label: "Edit points", key: "E", icon: Icon.edit, hint: "Drag points to move; click a segment to insert a point; Alt-click or Delete removes points. Drag flags and the goal radius handle." },
+  { id: "edit", label: "Edit", key: "E", icon: Icon.edit, hint: "Drag points or moving parts to move them; click a segment to insert a point; Alt-click or Delete removes. Drag flags, the goal radius and a selected part's handles." },
   { id: "erase", label: "Eraser", key: "X", icon: Icon.erase, hint: "Drag over terrain to erase it, cutting lines apart. [ ] change the brush size." },
   { id: "stamp", label: "Stamp", key: "P", icon: Icon.stamp, hint: "Click on the ground to insert the chosen shape; the ground after it shifts to stay continuous. [ ] width, Shift+[ ] height." },
   { id: "start", label: "Start flag", key: "S", icon: Icon.start, hint: "Click or drag to place the start; it snaps to the ground below." },
   { id: "goal", label: "Goal flag", key: "G", icon: Icon.goal, hint: "Click or drag to place the goal; drag the ring handle to change the goal radius." },
+  { id: "mover", label: "Moving part", key: "M", icon: Icon.mover, hint: "Click to place a moving part of the chosen kind; drag a part to move it and its handles to set where it travels or turns. Ctrl+D duplicates, Delete removes." },
 ];
 
 function useCourseIssues(): EditorIssue[] {
@@ -44,7 +48,7 @@ const fitted = { loadCount: -1 };
 
 function fitView() {
   const s = useCourseEditor.getState();
-  const b = courseBounds(s.history.present);
+  const b = courseBoundsWithMovers(s.history.present);
   if (!Number.isFinite(b.minX)) return;
   const padY = Math.max(1, (b.maxY - b.minY) * 0.3);
   const v = fitBox(s.view, { minX: b.minX - 1, minY: b.minY - padY, maxX: b.maxX + 1, maxY: b.maxY + padY + 1.5 }, 40, 400);
@@ -62,12 +66,25 @@ function useSilhouetteRobot(): RobotSpec | null {
   return robots.find((r) => r.id === id) ?? null;
 }
 
-function CourseCanvas() {
+/** Moving parts with errors, for the canvas and the list. */
+function flaggedMovers(issues: EditorIssue[]): Set<number> {
+  const out = new Set<number>();
+  for (const i of issues) {
+    if (i.severity !== "error") continue;
+    const id = issueMover(i);
+    if (id !== null) out.add(id);
+  }
+  return out;
+}
+
+function CourseCanvas({ flagged }: { flagged: Set<number> }) {
   const view = useCourseEditor((s) => s.view);
+  const previewing = useCourseEditor((s) => s.previewing);
   const setView = useCourseEditor((s) => s.setView);
   const tool = useCourseEditor((s) => s.tool);
   const robot = useSilhouetteRobot();
   const ctl = useCourseController();
+  const preview = useRef<Float32Array | null>(null);
   const snap = useCourseEditor((s) => s.snap);
   const snapStep = useCourseEditor((s) => s.snapStep);
   const set = useCourseEditor((s) => s.set);
@@ -78,6 +95,8 @@ function CourseCanvas() {
       const s = useCourseEditor.getState();
       const c = s.history.present;
       drawGrid(ctx, v);
+      const playing = s.previewing && M.hasScheduled(c);
+      if (playing) preview.current = M.scheduledPose(M.moversOf(c), previewTime(), preview.current ?? undefined);
       drawCourse(ctx, c, {
         view: v,
         showPoints: s.tool === "edit",
@@ -85,6 +104,14 @@ function CourseCanvas() {
         hoverPoint: s.hoverPoint,
         hoverLine: s.hoverLine,
         activeFlag: s.tool === "start" ? "start" : s.tool === "goal" ? "goal" : null,
+        moverPose: playing ? preview.current : null,
+        movers: {
+          guides: true,
+          placedGhost: playing,
+          selected: new Set(s.moverSelection),
+          hovered: s.hoverMover,
+          flagged,
+        },
       });
       if (robot) {
         // Silhouette at the spawn point, as the simulator places it. Leftward
@@ -96,7 +123,7 @@ function CourseCanvas() {
       ctl.drawOverlay(ctx, v);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [robot],
+    [robot, flagged],
   );
   const subscribe = useCallback((inv: () => void) => useCourseEditor.subscribe(inv), []);
 
@@ -116,7 +143,7 @@ function CourseCanvas() {
   }, [ctl]);
 
   return (
-    <WorldCanvas view={view} onView={setView} draw={draw} handlers={ctl.handlers} subscribe={subscribe} cursor={ctl.cursor}>
+    <WorldCanvas view={view} onView={setView} draw={draw} handlers={ctl.handlers} subscribe={subscribe} cursor={ctl.cursor} continuous={previewing}>
       {empty && (
         <div className="empty-state">
           <div className="card">
@@ -173,6 +200,35 @@ function ToolOptions() {
       </div>
     );
   }
+  if (tool === "mover") {
+    return (
+      <div className="floating" style={{ display: "flex", gap: 8, alignItems: "flex-end", padding: "6px 10px" }}>
+        <label className="field" style={{ width: 170 }}>
+          <span className="label">
+            it <InfoTip text={M.MOTION_HELP[s.moverKind]} />
+          </span>
+          <select className="text-input" value={s.moverKind} onChange={(e) => s.set({ moverKind: e.target.value as M.MotionKind })}>
+            {M.MOTION_KINDS.map((k) => (
+              <option key={k} value={k}>
+                {M.MOTION_LABEL[k]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="field">
+          <span className="label">shape</span>
+          <Segmented
+            value={s.moverShape}
+            options={[
+              { value: "capsule", label: "Bar" },
+              { value: "circle", label: "Ball" },
+            ]}
+            onChange={(v) => s.set({ moverShape: v })}
+          />
+        </div>
+      </div>
+    );
+  }
   if (tool === "erase") {
     return (
       <div className="floating" style={{ padding: "6px 10px", width: 160 }}>
@@ -194,7 +250,7 @@ function GeneratePanel() {
   const [difficulty, setDifficulty] = useState(0.4);
   const [robotId, setRobotId] = useState("__editing__");
   const [length, setLength] = useState(30);
-  const [features, setFeatures] = useState<TerrainFeature[]>(ALL_TERRAIN_FEATURES.slice());
+  const [features, setFeatures] = useState<TerrainFeature[]>(STATIC_TERRAIN_FEATURES.slice());
   const [busy, setBusy] = useState(false);
   const server = backendKind === "server";
   const scaleRobot = robotId === "__editing__" ? editingRobot : robots.find((r) => r.id === robotId);
@@ -252,17 +308,17 @@ function GeneratePanel() {
           </select>
         </div>
         <div className="field">
-          <span className="label">features</span>
+          <span className="label">kinds of terrain</span>
           <div className="check-grid">
             {ALL_TERRAIN_FEATURES.map((f) => (
-              <label key={f} className="check">
+              <label key={f} className={`check${MOVING_TERRAIN_FEATURES.includes(f) ? " moving" : ""}`} title={FEATURE_HELP[f].help}>
                 <input
                   type="checkbox"
                   checked={f === "flat" || features.includes(f)}
                   disabled={f === "flat"}
                   onChange={(e) => setFeatures(e.target.checked ? [...features, f] : features.filter((x) => x !== f))}
                 />
-                {f}
+                {FEATURE_HELP[f].label}
               </label>
             ))}
           </div>
@@ -277,7 +333,7 @@ function GeneratePanel() {
   );
 }
 
-function CourseInspector() {
+function CourseInspector({ flagged }: { flagged: Set<number> }) {
   const c = useCourseEditor((s) => s.history.present);
   const sel = useCourseEditor((s) => s.selection);
   const s = useCourseEditor();
@@ -336,6 +392,9 @@ function CourseInspector() {
           <div className="stat">
             points <b>{pts}</b>
           </div>
+          <div className="stat">
+            moving parts <b>{M.moversOf(c).length}</b>
+          </div>
         </div>
       </div>
 
@@ -358,6 +417,8 @@ function CourseInspector() {
           )}
         </div>
       )}
+
+      <MoversSection issuesFor={flagged} />
 
       <div className="section">
         <div className="section-head">
@@ -396,6 +457,10 @@ export function CourseWorkspace() {
   const canUndo = useCourseEditor((s) => s.history.past.length > 0);
   const canRedo = useCourseEditor((s) => s.history.future.length > 0);
   const issues = useCourseIssues();
+  const flagged = useMemo(() => flaggedMovers(issues), [issues]);
+
+  // Leaving the editor stops the motion preview.
+  useEffect(() => () => setPreviewing(false), []);
 
   // Fit the view to each newly loaded document, once the canvas has a size.
   const measured = useCourseEditor((s) => s.view.width > 0);
@@ -423,17 +488,24 @@ export function CourseWorkspace() {
         s.redo();
         return;
       }
+      if (mod && k === "d") {
+        if (s.moverSelection.length) {
+          e.preventDefault();
+          duplicateSelectedMovers();
+        }
+        return;
+      }
       if (mod || e.altKey) return;
-      const tools: Record<string, CourseTool> = { d: "draw", l: "line", e: "edit", x: "erase", p: "stamp", s: "start", g: "goal" };
+      const tools: Record<string, CourseTool> = { d: "draw", l: "line", e: "edit", x: "erase", p: "stamp", s: "start", g: "goal", m: "mover" };
       if (tools[k]) setTool(tools[k]);
       else if (k === "n") s.set({ snap: !s.snap });
       else if (k === "f") fitView();
       else if (k === "delete" || k === "backspace") {
         e.preventDefault();
-        deleteSelectedPoints();
+        if (!deleteSelectedMovers()) deleteSelectedPoints();
       } else if (k === "escape") {
         s.cancelGesture();
-        s.set({ selection: [] });
+        s.set({ selection: [], moverSelection: [] });
       } else if (e.code === "BracketLeft" || e.code === "BracketRight") {
         const f = e.code === "BracketRight" ? 1.2 : 1 / 1.2;
         if (s.tool === "erase") s.set({ eraserPx: Math.round(Math.min(80, Math.max(4, s.eraserPx * f))) });
@@ -474,16 +546,24 @@ export function CourseWorkspace() {
         </button>
       </div>
       <div className="stage">
-        <CourseCanvas />
+        <CourseCanvas flagged={flagged} />
         <div className="overlay-top">
-          <span />
+          <PreviewControl />
           <ToolOptions />
         </div>
       </div>
       <Inspector label="Course settings">
-        <CourseInspector />
+        <CourseInspector flagged={flagged} />
         <Section title="Issues" collapsible right={<IssueBadges issues={issues} />}>
-          <IssuesList issues={issues} />
+          <IssuesList
+            issues={issues}
+            onPickIssue={(i) => {
+              const id = issueMover(i);
+              if (id !== null && M.moversOf(useCourseEditor.getState().history.present).some((m) => m.id === id)) {
+                useCourseEditor.getState().set({ moverSelection: [id], selection: [] });
+              }
+            }}
+          />
         </Section>
       </Inspector>
     </div>

@@ -11,6 +11,12 @@ export interface EditorIssue extends Issue {
   hint?: boolean;
   /** True for issues reported by the server on save. */
   fromServer?: boolean;
+  /**
+   * The moving part an issue is about. Issues now target it directly
+   * (`{ type: "mover", id }`); this and the message are fallbacks for issues
+   * from a server that still reports them as course issues.
+   */
+  mover?: number;
 }
 
 const finite = (n: number) => Number.isFinite(n);
@@ -20,8 +26,8 @@ const TAU = Math.PI * 2;
 
 class Report {
   issues: EditorIssue[] = [];
-  error(target: IssueTarget, message: string) {
-    this.issues.push({ severity: "error", target, message });
+  error(target: IssueTarget, message: string, mover?: number) {
+    this.issues.push({ severity: "error", target, message, ...(mover !== undefined ? { mover } : {}) });
   }
   warn(target: IssueTarget, message: string, hint = false) {
     this.issues.push({ severity: "warning", target, message, ...(hint ? { hint } : {}) });
@@ -165,7 +171,64 @@ export function validateCourse(course: CourseSpec): EditorIssue[] {
   if (!inExtent(course.start) || !inExtent(course.goal)) r.error(t, "The start or goal is out of range.");
   else if (dist(course.start, course.goal) < 0.5) r.error(t, "The start and goal are too close together.");
   if (!inRange(course.goal_radius, 0.05, 10)) r.error(t, "Goal radius must be between 0.05 and 10 m.");
+
+  // Moving parts.
+  const movers = course.movers ?? [];
+  if (movers.length > L.MAX_MOVING_PARTS) r.error(t, `Too many moving parts (max ${L.MAX_MOVING_PARTS}).`);
+  const moverIds = new Set<number>();
+  for (const m of movers) {
+    const what = `Moving part ${m.id}`;
+    const err = (msg: string) => r.error({ type: "mover", id: m.id }, msg, m.id);
+    if (moverIds.has(m.id)) err(`Duplicate moving part id ${m.id}.`);
+    moverIds.add(m.id);
+    const pts = m.shape.type === "capsule" ? [m.shape.a, m.shape.b] : [m.shape.center];
+    if (pts.some((q) => !inExtent(q))) err(`${what}: its position is out of range.`);
+    if (!inRange(m.shape.radius, L.MIN_RADIUS, L.MAX_RADIUS)) err(`${what}: radius must be between ${L.MIN_RADIUS} and ${L.MAX_RADIUS} m.`);
+    if (!inRange(m.friction, 0, L.MAX_FRICTION)) err(`${what}: friction must be between 0 and ${L.MAX_FRICTION}.`);
+    const densityOk = (d: number) => inRange(d, L.MIN_DENSITY, L.MAX_DENSITY);
+    const densityMsg = `${what}: density must be between ${L.MIN_DENSITY} and ${L.MAX_DENSITY} kg/m².`;
+    const mo = m.motion;
+    switch (mo.type) {
+      case "slide": {
+        if (!finiteV(mo.travel) || !inExtent({ x: pts[0].x + mo.travel.x, y: pts[0].y + mo.travel.y })) err(`${what}: where it travels to is out of range.`);
+        if (!inRange(mo.period, L.MIN_SLIDE_PERIOD, L.MAX_SLIDE_PERIOD)) {
+          err(`${what}: the time there and back must be between ${L.MIN_SLIDE_PERIOD} and ${L.MAX_SLIDE_PERIOD} s.`);
+        } else if (finiteV(mo.travel) && (Math.PI * Math.hypot(mo.travel.x, mo.travel.y)) / mo.period > L.MAX_SLIDE_SPEED) {
+          err(`${what}: it travels too fast (at most ${L.MAX_SLIDE_SPEED} m/s).`);
+        }
+        break;
+      }
+      case "turn":
+        if (!inExtent(mo.pivot)) err(`${what}: its pivot is out of range.`);
+        if (!inRange(mo.speed, -L.MAX_TURN_SPEED, L.MAX_TURN_SPEED)) err(`${what}: it may turn at most ${L.MAX_TURN_SPEED} rad/s either way.`);
+        break;
+      case "hinge": {
+        if (!inExtent(mo.pivot)) err(`${what}: its pivot is out of range.`);
+        if (!densityOk(mo.density)) err(densityMsg);
+        if (mo.limits) {
+          const { min, max } = mo.limits;
+          const span = max - min;
+          const ok = finite(min) && finite(max) && min <= 0 && max >= 0 && span >= 0.01 && span <= 2 * TAU;
+          if (!ok) err(`${what}: angle limits must satisfy min ≤ 0 ≤ max and span a non-zero range.`);
+        }
+        if (!inRange(mo.damping, 0, L.MAX_HINGE_DAMPING)) err(`${what}: damping must be 0 or more.`);
+        break;
+      }
+      case "loose":
+        if (!densityOk(mo.density)) err(densityMsg);
+        break;
+    }
+  }
   return r.issues;
+}
+
+/** The moving part a course issue is about (local issues carry it; server ones name it in the message). */
+export function issueMover(i: EditorIssue): number | null {
+  if (i.target.type === "mover") return i.target.id;
+  if (i.mover !== undefined) return i.mover;
+  if (i.target.type !== "course") return null;
+  const m = /^(?:Moving part|Duplicate moving part id) (\d+)/.exec(i.message);
+  return m ? Number(m[1]) : null;
 }
 
 export const hasErrors = (issues: Issue[]): boolean => issues.some((i) => i.severity === "error");

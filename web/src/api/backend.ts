@@ -17,6 +17,7 @@ import type {
 import { hasErrors, validateCourse, validateRobot } from "../model/validate";
 import { presetCourses, presetRobots } from "./presets";
 import { estimateBodyPlan, FALLBACK_BODY_DEFAULTS } from "../model/body";
+import { withMovers } from "../model/movers";
 
 export type BackendKind = "server" | "local";
 
@@ -190,8 +191,9 @@ export class LocalBackend implements Backend {
       validateRobot(r, { hints: false }),
     );
   deleteRobot = (id: string) => this.del(ROBOTS_KEY, id);
-  listCourses = () => Promise.resolve(this.read<CourseSpec>(COURSES_KEY));
-  getCourse = (id: string) => this.get<CourseSpec>(COURSES_KEY, id, "course");
+  // Courses saved before moving parts existed have no `movers`: read them with none.
+  listCourses = () => Promise.resolve(this.read<CourseSpec>(COURSES_KEY).map(withMovers));
+  getCourse = (id: string) => this.get<CourseSpec>(COURSES_KEY, id, "course").then(withMovers);
   putCourse = (c: CourseSpec) => this.put(COURSES_KEY, c, validateCourse(c));
   deleteCourse = (id: string) => this.del(COURSES_KEY, id);
   generateCourse = () => serverOnly("Generating courses");

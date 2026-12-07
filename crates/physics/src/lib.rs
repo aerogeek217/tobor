@@ -1,7 +1,24 @@
 //! Purpose-built 2D physics for Tobor: one articulated robot (≤ 32 capsule
 //! and circle bodies, ≤ 48 revolute joints, kinematic loops allowed) against
-//! static two-sided thick polyline terrain. Bodies never collide with each
-//! other. Tuned for millions of tiny, independent, deterministic worlds.
+//! static two-sided thick polyline terrain and, optionally, up to 16 moving
+//! course parts ([`movers`]). Robot bodies never collide with each other.
+//! Tuned for millions of tiny, independent, deterministic worlds.
+//!
+//! # Moving parts
+//! [`World::with_movers`] adds a course's [`MoverSet`]: scheduled parts
+//! (slide, turn) with infinite mass whose pose is a pure function of time
+//! (snapped exactly onto the schedule at the end of every step, with the
+//! step's average velocity in between, which contact rows see, so whatever
+//! stands on them is carried), hinged parts (point constraint to a fixed
+//! pivot, implicit damper, the two limit rows) and loose parts. Contacts
+//! between bodies (robot–mover, mover–mover, hinged/loose mover–terrain)
+//! use the terrain contact rows with two bodies: candidates pair each core
+//! endpoint with the other core (≤ 2 points for a capsule lying along
+//! another), speculative margins from the relative speed, warm starting by
+//! (bodies, feature). They are solved after the terrain contacts in each
+//! pass. Loose balls have a small rolling resistance
+//! ([`ROLLING_RESISTANCE`]). Without movers none of this code runs: the
+//! robot-only path is exactly what it was.
 //!
 //! # Usage
 //! ```
@@ -98,14 +115,16 @@
 pub mod collide;
 mod math;
 mod model;
+pub mod movers;
 pub mod spec;
 pub mod terrain;
 mod world;
 
 pub use math::{Rot, Vec2, cross_sv, point_segment, wrap_angle};
 pub use model::{BodyDef, JointDef, ModelError, RobotModel, Settings, Shape};
+pub use movers::{MAX_MOVERS, MAX_PAIR_CONTACTS, MoverDef, MoverMotion, MoverSet, ROLLING_RESISTANCE};
 pub use terrain::{Terrain, TerrainError};
-pub use world::{ContactInfo, MAX_COMMAND, MAX_DT, Motor, World};
+pub use world::{BodyRef, ContactInfo, MAX_COMMAND, MAX_DT, Motor, PairContactInfo, World};
 
 /// Most bodies per robot (`tobor_model::MAX_PARTS`).
 pub const MAX_BODIES: usize = 32;

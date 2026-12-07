@@ -183,6 +183,10 @@ impl GaitAccum {
 pub struct GaitTrace {
     pub n_parts: usize,
     pub transforms: Vec<f32>,
+    /// The course's moving parts: `x, y, angle` per moving part per frame
+    /// (`frames × 3 × course.movers.len()`), in the convention of the
+    /// trajectory format (applied to the part as drawn in `course`).
+    pub mover_transforms: Vec<f32>,
     /// `frames × n_parts`.
     pub contacts: Vec<bool>,
     pub tilt: Vec<f32>,
@@ -270,6 +274,8 @@ pub fn analyze(
     let mut prev_act = vec![0.0f32; ep.n_outputs()];
     let mut tf = vec![0.0f32; 3 * n_parts];
     ep.write_transforms(&mut tf);
+    let mut mtf = vec![0.0f32; 3 * ep.n_movers()];
+    ep.write_mover_transforms(&mut mtf);
     let start_x = apply(&tf[3 * core..3 * core + 3], core_center).x;
 
     let mut acc = GaitAccum {
@@ -280,6 +286,7 @@ pub fn analyze(
     let mut trace = GaitTrace {
         n_parts,
         transforms: tf.clone(),
+        mover_transforms: mtf.clone(),
         contacts: vec![false; n_parts],
         tilt: vec![0.0],
         result: ep.result(),
@@ -306,6 +313,7 @@ pub fn analyze(
         let end = ep.step(&act);
         let tick0 = ep.ticks() == 1;
         ep.write_transforms(&mut tf);
+        ep.write_mover_transforms(&mut mtf);
         let contacts = ep.part_contacts();
 
         // Actions.
@@ -380,6 +388,7 @@ pub fn analyze(
         }
 
         trace.transforms.extend_from_slice(&tf);
+        trace.mover_transforms.extend_from_slice(&mtf);
         trace.contacts.extend_from_slice(contacts);
         trace.tilt.push(tilt);
         prev_tf.copy_from_slice(&tf);
@@ -571,6 +580,36 @@ fn pose_svg(
     out.push_str("</g>");
 }
 
+/// SVG elements for the course's moving parts at one frame (`tf` = `x, y,
+/// angle` per moving part).
+fn movers_svg(out: &mut String, course: &CourseSpec, tf: &[f32], map: &dyn Fn(Vec2) -> (f32, f32), k: f32, opacity: f32) {
+    const COL: &str = "#b08a3c";
+    let _ = write!(out, "<g opacity=\"{opacity:.2}\">");
+    for (m, t) in course.movers.iter().zip(tf.as_chunks::<3>().0) {
+        match m.shape {
+            PartShape::Capsule { a, b, radius } => {
+                let (x1, y1) = map(apply(t, a));
+                let (x2, y2) = map(apply(t, b));
+                let _ = write!(
+                    out,
+                    "<line x1=\"{x1:.1}\" y1=\"{y1:.1}\" x2=\"{x2:.1}\" y2=\"{y2:.1}\" stroke=\"{COL}\" stroke-width=\"{:.1}\" stroke-linecap=\"round\"/>",
+                    (2.0 * radius * k).max(1.0)
+                );
+            }
+            PartShape::Circle { center, radius } => {
+                let (cx, cy) = map(apply(t, center));
+                let (sx, sy) = map(apply(t, Vec2::new(center.x + radius, center.y)));
+                let _ = write!(
+                    out,
+                    "<circle cx=\"{cx:.1}\" cy=\"{cy:.1}\" r=\"{:.1}\" fill=\"{COL}\" fill-opacity=\"0.3\" stroke=\"{COL}\" stroke-width=\"1.5\"/><line x1=\"{cx:.1}\" y1=\"{cy:.1}\" x2=\"{sx:.1}\" y2=\"{sy:.1}\" stroke=\"{COL}\" stroke-width=\"1.5\"/>",
+                    radius * k
+                );
+            }
+        }
+    }
+    out.push_str("</g>");
+}
+
 fn terrain_svg(out: &mut String, course: &CourseSpec, map: &dyn Fn(Vec2) -> (f32, f32), k: f32) {
     for pl in &course.terrain {
         let pts: Vec<String> = pl
@@ -678,11 +717,16 @@ svg text{{fill:var(--muted);font-size:10px}}
         let (gx, gy) = map(tr.course.goal);
         let _ = write!(h, "<line x1=\"{gx:.1}\" y1=\"{gy:.1}\" x2=\"{gx:.1}\" y2=\"{:.1}\" stroke=\"#c33\" stroke-width=\"2\"/>", gy - 0.8 * scale * k);
         let step = every_frames.max(1);
+        let nm = 3 * tr.course.movers.len();
         let mut f = 0;
         let mut last_label = f32::NEG_INFINITY;
         while f < frames {
             let tf = &tr.transforms[3 * tr.n_parts * f..3 * tr.n_parts * (f + 1)];
             let op = 0.25 + 0.6 * (f as f32 / frames.max(1) as f32);
+            // Moving parts where they were at this frame, under the pose.
+            if nm > 0 && tr.mover_transforms.len() >= nm * (f + 1) {
+                movers_svg(&mut h, &tr.course, &tr.mover_transforms[nm * f..nm * (f + 1)], &map, k, 0.6 * op);
+            }
             pose_svg(&mut h, robot, tf, &map, k, op, core);
             let cpos = apply(&tf[3 * core..3 * core + 3], robot.parts[core].shape.center());
             let (tx, _) = map(cpos);

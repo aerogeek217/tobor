@@ -1614,6 +1614,7 @@ dependencies = [
 name = "tobor-terrain"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "tobor-model",
 ]
 

@@ -3,8 +3,11 @@
 //! simulator derives from brain actions. Constants mirror `tobor_sim`'s so
 //! that the port onto this engine keeps the same semantics.
 
-use crate::{BodyDef, JointDef, ModelError, Motor, RobotModel, Settings, Shape, Terrain, TerrainError, Vec2};
-use tobor_model::{CourseSpec, JointSpec, MotorSpec, PartShape, RobotSpec};
+use crate::{
+    BodyDef, JointDef, ModelError, Motor, MoverDef, MoverMotion, MoverSet, RobotModel, Settings, Shape, Terrain,
+    TerrainError, Vec2,
+};
+use tobor_model::{CourseSpec, JointSpec, Motion, MotorSpec, MovingPart, PartShape, RobotSpec};
 
 /// Servo position gain, 1/s (= `tobor_sim::SERVO_GAIN`).
 pub const SERVO_GAIN: f32 = 20.0;
@@ -75,6 +78,53 @@ pub fn terrain(course: &CourseSpec, radius: f32) -> Result<Terrain, TerrainError
         .map(|pl| pl.points.iter().map(|&p| vec2(p)).collect())
         .collect();
     Terrain::new(&pls, radius)
+}
+
+/// The course's moving parts as authored (mirror the spec first for
+/// leftward courses, as the simulator does), in `CourseSpec::movers` order.
+pub fn movers(course: &CourseSpec) -> Result<MoverSet, ModelError> {
+    let defs: Vec<MoverDef> = course.movers.iter().map(mover_def).collect();
+    MoverSet::new(&defs)
+}
+
+/// One moving part.
+pub fn mover_def(m: &MovingPart) -> MoverDef {
+    MoverDef {
+        shape: match m.shape {
+            PartShape::Capsule { a, b, radius } => Shape::Capsule {
+                a: vec2(a),
+                b: vec2(b),
+                radius,
+            },
+            PartShape::Circle { center, radius } => Shape::Circle {
+                center: vec2(center),
+                radius,
+            },
+        },
+        friction: m.friction,
+        motion: match m.motion {
+            Motion::Slide { travel, period } => MoverMotion::Slide {
+                travel: vec2(travel),
+                period,
+            },
+            Motion::Turn { pivot, speed } => MoverMotion::Turn {
+                pivot: vec2(pivot),
+                speed,
+            },
+            Motion::Hinge {
+                pivot,
+                density,
+                limits,
+                damping,
+            } => MoverMotion::Hinge {
+                pivot: vec2(pivot),
+                density,
+                limits: limits.map(|l| (l.min, l.max)),
+                damping,
+            },
+            Motion::Loose { density } => MoverMotion::Loose { density },
+        },
+    }
 }
 
 /// Body-origin offset that places the robot's rest-pose bounding box

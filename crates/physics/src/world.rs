@@ -1,10 +1,15 @@
 //! One robot in one world: state, motors, the soft-step solver and queries.
+//! The course's moving parts, when there are any, live in [`movers`].
+
+mod movers;
 
 use crate::collide::{CandBuf, collide_body};
 use crate::math::{Rot, Vec2, clampf, cross_sv, max0, point_segment, wrap_angle};
 use crate::model::RobotModel;
+use crate::movers::MoverSet;
 use crate::terrain::Terrain;
 use crate::{MAX_BODIES, MAX_CONTACTS, MAX_JOINTS};
+use movers::{GROUND, MOVER_BASE, MoverWorld};
 use std::sync::Arc;
 
 /// A joint motor command. All values are sanitised when set (non-finite →
@@ -205,6 +210,40 @@ pub struct ContactInfo {
     pub normal_impulse: f32,
 }
 
+/// One side of a contact between bodies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BodyRef {
+    /// Robot body `i`.
+    Robot(usize),
+    /// Moving part `k`.
+    Mover(usize),
+    Terrain,
+}
+
+/// A contact between two bodies (diagnostics and tests).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PairContactInfo {
+    pub a: BodyRef,
+    pub b: BodyRef,
+    /// World point on `a`'s surface (at the last collision pass).
+    pub point: Vec2,
+    /// Unit normal from `b` towards `a`.
+    pub normal: Vec2,
+    pub separation: f32,
+    /// Accumulated normal impulse of the last sub-step, N·s.
+    pub normal_impulse: f32,
+}
+
+fn body_ref(id: usize) -> BodyRef {
+    if id < MOVER_BASE {
+        BodyRef::Robot(id)
+    } else if id < GROUND {
+        BodyRef::Mover(id - MOVER_BASE)
+    } else {
+        BodyRef::Terrain
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Soft {
     bias_rate: f32,
@@ -262,8 +301,9 @@ struct State {
     steps: u64,
 }
 
-/// One robot against static terrain. Self-contained (`Send`, `Clone`); no
-/// heap allocation after construction and none per step.
+/// One robot against static terrain and, optionally, a course's moving
+/// parts ([`World::with_movers`]). Self-contained (`Send`, `Clone`); no heap
+/// allocation after construction and none per step.
 ///
 /// Conventions:
 /// - Body `i` is the model's body `i`. Its *origin* is the body's
@@ -273,11 +313,19 @@ struct State {
 /// - Velocities are those of the centre of mass (`linear_velocity`) and the
 ///   body's angular velocity, like Rapier's `linvel`/`angvel`.
 /// - Joint angles are unwrapped (they count full turns), 0 at rest.
+/// - Mover `k` (the set's `k`-th) has the same kind of transform: its
+///   origin is the course origin, so a mover that has not moved reads
+///   `(0, 0), 0`.
 #[derive(Clone)]
 pub struct World {
     model: Arc<RobotModel>,
     terrain: Arc<Terrain>,
     st: State,
+    /// Moving parts (`None` without any: the robot-only code path, exactly
+    /// as before movers existed).
+    mv: Option<Box<MoverWorld>>,
+    /// Simulated time, seconds (what scheduled movers follow).
+    time: f64,
 }
 
 impl std::fmt::Debug for World {
@@ -320,13 +368,30 @@ impl World {
             model: model.clone(),
             terrain: terrain.clone(),
             st,
+            mv: None,
+            time: 0.0,
         }
     }
 
+    /// Like [`World::new`], plus the course's moving parts as drawn, at
+    /// time 0. An empty set gives exactly [`World::new`].
+    pub fn with_movers(model: &Arc<RobotModel>, terrain: &Arc<Terrain>, movers: &Arc<MoverSet>, offset: Vec2) -> World {
+        let mut w = World::new(model, terrain, offset);
+        if !movers.is_empty() {
+            w.mv = Some(Box::new(MoverWorld::new(movers)));
+        }
+        w
+    }
+
     /// Resets this world in place to the rest pose at `offset` (same model
-    /// and terrain): like [`World::new`] without moving the struct.
+    /// and terrain, movers as drawn at time 0): like [`World::new`] without
+    /// moving the struct.
     pub fn reset(&mut self, offset: Vec2) {
         init_state(&self.model, &mut self.st, offset);
+        if let Some(mv) = self.mv.as_deref_mut() {
+            mv.reset();
+        }
+        self.time = 0.0;
     }
 
     pub fn model(&self) -> &Arc<RobotModel> {
@@ -355,21 +420,51 @@ impl World {
     /// the final positions (which refreshes [`World::touching`] and the
     /// contacts the next step starts from). A `dt` outside `(0, MAX_DT]`
     /// (including NaN) does nothing.
+    ///
+    /// Simulated time advances by `dt`; scheduled movers end the step at
+    /// their schedule for the new time (see [`World::step_to`]).
     pub fn step(&mut self, dt: f32) {
-        self.step_impl::<false>(dt, &mut [0; 8]);
+        if !(dt > 0.0 && dt <= MAX_DT) {
+            return;
+        }
+        let t = self.time + dt as f64;
+        self.step_impl::<false>(dt, t as f32, &mut [0; 8]);
+        self.time = t;
+    }
+
+    /// Like [`World::step`], but simulated time becomes `t_end` (the
+    /// caller's clock): scheduled movers end the step exactly where their
+    /// schedule puts them at `t_end`. Use it when the caller defines time
+    /// itself (for example as ticks / rate), so scheduled movers match that
+    /// definition bit for bit.
+    pub fn step_to(&mut self, dt: f32, t_end: f32) {
+        if !(dt > 0.0 && dt <= MAX_DT) {
+            return;
+        }
+        self.step_impl::<false>(dt, t_end, &mut [0; 8]);
+        self.time = t_end as f64;
+    }
+
+    /// Simulated seconds (the sum of step lengths, or the last `t_end`).
+    pub fn time(&self) -> f64 {
+        self.time
     }
 
     /// `prof`: [collide, prepare, integrate (velocities + contact warm start,
     /// positions), motors + joint warm start, solve joints, solve contacts,
     /// finalize, -]. Diagnostics only.
-    /// joints, solve contacts, finalize, -]. Diagnostics only.
     #[doc(hidden)]
     pub fn step_profiled(&mut self, dt: f32, prof: &mut [u64; 8]) {
-        self.step_impl::<true>(dt, prof);
+        if !(dt > 0.0 && dt <= MAX_DT) {
+            return;
+        }
+        let t = self.time + dt as f64;
+        self.step_impl::<true>(dt, t as f32, prof);
+        self.time = t;
     }
 
     #[inline(always)]
-    fn step_impl<const PROF: bool>(&mut self, dt: f32, prof: &mut [u64; 8]) {
+    fn step_impl<const PROF: bool>(&mut self, dt: f32, t_end: f32, prof: &mut [u64; 8]) {
         #[inline(always)]
         fn tsc<const P: bool>() -> u64 {
             #[cfg(target_arch = "x86_64")]
@@ -392,8 +487,15 @@ impl World {
         let m = &*self.model;
         let t = &*self.terrain;
         let st = &mut self.st;
+        let mut mv = self.mv.as_deref_mut();
+        if let Some(mv) = mv.as_deref_mut() {
+            mv.begin_step(dt, t_end);
+        }
         if st.stale {
             collide(m, t, st, dt);
+            if let Some(mv) = mv.as_deref_mut() {
+                collide_movers(mv, m, t, st, dt);
+            }
         }
         let n = m.settings.substeps.max(1);
         let h = dt / n as f32;
@@ -405,27 +507,51 @@ impl World {
         let gravity = s.gravity;
         lap(0, prof);
 
+        if let Some(mv) = mv.as_deref_mut() {
+            let ratio = if st.last_h > 0.0 { h / st.last_h } else { 1.0 };
+            mv.prepare(m, st, h, ratio);
+        }
         prepare(m, t, st, h);
         lap(1, prof);
         for _ in 0..n {
             integrate_velocities_and_warm_contacts(m, st, h, gravity);
+            if let Some(mv) = mv.as_deref_mut() {
+                mv.integrate_velocities_and_warm(st, s, h);
+            }
             lap(2, prof);
             update_motors_and_warm_joints(m, st, h);
             lap(3, prof);
             solve_joints::<true>(m, st, inv_h, joint_soft, limit_soft);
             lap(4, prof);
             solve_contacts::<true>(st, inv_h, contact_soft, s.contact_push_speed);
+            if let Some(mv) = mv.as_deref_mut() {
+                mv.solve_pins::<true>(inv_h, joint_soft, limit_soft);
+                mv.solve_pairs::<true>(st, inv_h, contact_soft, s.contact_push_speed);
+            }
             lap(5, prof);
             integrate_positions(m, st, h);
+            if let Some(mv) = mv.as_deref_mut() {
+                mv.integrate_positions(s, h);
+            }
             lap(2, prof);
             solve_joints::<false>(m, st, inv_h, joint_soft, limit_soft);
             lap(4, prof);
             solve_contacts::<false>(st, inv_h, contact_soft, s.contact_push_speed);
+            if let Some(mv) = mv.as_deref_mut() {
+                mv.solve_pins::<false>(inv_h, joint_soft, limit_soft);
+                mv.solve_pairs::<false>(st, inv_h, contact_soft, s.contact_push_speed);
+            }
             lap(5, prof);
         }
         finalize(m, st);
+        if let Some(mv) = mv.as_deref_mut() {
+            mv.finalize(s);
+        }
         lap(6, prof);
         collide(m, t, st, dt);
+        if let Some(mv) = mv {
+            collide_movers(mv, m, t, st, dt);
+        }
         lap(0, prof);
         st.last_h = h;
         st.steps += 1;
@@ -560,6 +686,9 @@ impl World {
         };
         self.st.stale = true;
         self.st.nc = 0;
+        if let Some(mv) = self.mv.as_deref_mut() {
+            mv.np = 0;
+        }
         let nj = self.st.nj;
         for (js, jd) in self.model.hot.iter().zip(self.st.joints[..nj].iter_mut()) {
             let rel = self.st.pose[js.a].q.inv_mul(self.st.pose[js.b].q);
@@ -596,20 +725,116 @@ impl World {
 
     // ---------------------------------------------------------------- queries
 
-    /// True if body `i` was within `touch_distance` of the terrain after the
-    /// last step (false before the first step).
+    /// True if body `i` was within `touch_distance` of the terrain or of a
+    /// moving part after the last step (false before the first step).
     pub fn touching(&self, i: usize) -> bool {
         self.st.touching & (1 << i) != 0
     }
 
-    /// Bit `i` set ⇔ body `i` touching.
+    /// Bit `i` set ⇔ body `i` touching (terrain or moving parts).
     pub fn touching_mask(&self) -> u32 {
         self.st.touching
     }
 
-    /// Ray cast against the terrain (see [`Terrain::ray_cast`]).
+    /// Bit `i` set ⇔ body `i` touching a moving part.
+    pub fn touching_movers_mask(&self) -> u32 {
+        self.mv.as_ref().map_or(0, |mv| mv.touching)
+    }
+
+    /// Ray cast against the terrain and the moving parts (see
+    /// [`Terrain::ray_cast`]; robot bodies are not hit).
     pub fn ray_cast(&self, origin: Vec2, dir: Vec2, max_dist: f32) -> Option<f32> {
-        self.terrain.ray_cast(origin, dir, max_dist)
+        let t = self.terrain.ray_cast(origin, dir, max_dist);
+        match (t, self.ray_cast_movers(origin, dir, max_dist)) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Ray cast against the moving parts only (`None` without any).
+    pub fn ray_cast_movers(&self, origin: Vec2, dir: Vec2, max_dist: f32) -> Option<f32> {
+        self.mv.as_ref()?.ray_cast(origin, dir, max_dist)
+    }
+
+    // ---------------------------------------------------------------- movers
+
+    /// Number of moving parts.
+    pub fn mover_count(&self) -> usize {
+        self.mv.as_ref().map_or(0, |mv| mv.n)
+    }
+
+    /// `(origin, angle)` of mover `k`: a point `p` of the mover as drawn is
+    /// at `origin + rotate(p, angle)`. Scheduled movers report their
+    /// schedule exactly; the angle of a hinged or loose one is in (−π, π].
+    pub fn mover_transform(&self, k: usize) -> (Vec2, f32) {
+        self.mv.as_ref().expect("world has no movers").transform(k)
+    }
+
+    /// Writes `x, y, angle` per mover into `out[..3 * mover_count]`.
+    pub fn write_mover_transforms(&self, out: &mut [f32]) {
+        if let Some(mv) = self.mv.as_ref() {
+            for k in 0..mv.n {
+                let (o, a) = mv.transform(k);
+                out[3 * k] = o.x;
+                out[3 * k + 1] = o.y;
+                out[3 * k + 2] = a;
+            }
+        }
+    }
+
+    /// World position of mover `k`'s centre of mass.
+    pub fn mover_center(&self, k: usize) -> Vec2 {
+        self.mv.as_ref().expect("world has no movers").pose[k].c
+    }
+
+    /// Velocity of mover `k`'s centre of mass and its angular velocity.
+    pub fn mover_velocity(&self, k: usize) -> (Vec2, f32) {
+        let v = self.mv.as_ref().expect("world has no movers").vel[k];
+        (v.v, v.w)
+    }
+
+    /// Unwrapped angle of hinged mover `k` from where it is drawn (0 for
+    /// other motions).
+    pub fn hinge_angle(&self, k: usize) -> f32 {
+        self.mv.as_ref().map_or(0.0, |mv| mv.hinge_angle(k))
+    }
+
+    /// Velocity of the surface robot body `i` stands on, when that is a
+    /// moving part (zero on terrain or in the air): of the body's touching
+    /// contacts, the one with the largest normal impulse decides.
+    pub fn ground_velocity(&self, i: usize) -> Vec2 {
+        match self.mv.as_ref() {
+            Some(mv) => mv.ground_velocity(&self.st, &self.model, i),
+            None => Vec2::ZERO,
+        }
+    }
+
+    /// Number of contacts between bodies (robot–mover, mover–mover,
+    /// mover–terrain), speculative ones included.
+    pub fn pair_contact_count(&self) -> usize {
+        self.mv.as_ref().map_or(0, |mv| mv.np)
+    }
+
+    /// The contacts between bodies from the last collision pass.
+    pub fn pair_contacts(&self) -> impl Iterator<Item = PairContactInfo> + '_ {
+        let pairs = self.mv.as_ref().map_or(&[][..], |mv| &mv.pairs[..mv.np]);
+        pairs.iter().map(move |c| {
+            let a = c.a as usize;
+            let (center, radius) = if a < MOVER_BASE {
+                (self.st.pose[a].c, self.model.bodies[a].radius)
+            } else {
+                let mv = self.mv.as_ref().unwrap();
+                (mv.pose[a - MOVER_BASE].c, mv.set.movers[a - MOVER_BASE].radius)
+            };
+            PairContactInfo {
+                a: body_ref(a),
+                b: body_ref(c.b as usize),
+                point: center + c.ra0 - c.n * radius,
+                normal: c.n,
+                separation: c.sep,
+                normal_impulse: c.ni,
+            }
+        })
     }
 
     /// Distance from `p` to the surface of body `i` (0 inside).
@@ -636,6 +861,7 @@ impl World {
         self.st.pose[..n].iter().all(|p| p.c.is_finite() && p.q.is_finite())
             && self.st.vel[..n].iter().all(|v| v.v.is_finite() && v.w.is_finite())
             && self.st.joints[..self.st.nj].iter().all(|j| j.angle.is_finite())
+            && self.mv.as_ref().is_none_or(|mv| mv.is_finite())
     }
 
     /// Number of contacts (including speculative ones) from the last
@@ -826,6 +1052,14 @@ fn collide(m: &RobotModel, t: &Terrain, st: &mut State, dt: f32) {
     st.nc = nc;
     st.touching = touching;
     st.stale = false;
+}
+
+/// The movers' collision pass, after the robot's terrain pass: contacts
+/// with movers count as touching too.
+#[inline(never)]
+fn collide_movers(mv: &mut MoverWorld, m: &RobotModel, t: &Terrain, st: &mut State, dt: f32) {
+    mv.collide(m, t, st, dt);
+    st.touching |= mv.touching;
 }
 
 fn prepare(m: &RobotModel, t: &Terrain, st: &mut State, h: f32) {

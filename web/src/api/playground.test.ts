@@ -32,6 +32,7 @@ class MockServerSocket implements SocketLike {
         type: "playground_started",
         layout: ioLayout(msg.robot),
         n_parts: msg.robot.parts.length,
+        n_movers: (msg.course.movers ?? []).length,
         mirrored: msg.course.goal.x < msg.course.start.x,
       });
     } else if (msg.type === "playground_stop") {

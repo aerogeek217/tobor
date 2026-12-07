@@ -276,6 +276,6 @@ export class ReplayClient {
 export function checkConsistent(h: ReplayHeader, traj: Trajectory): string | null {
   const t = traj.header;
   if (t.nRobots !== h.robots.length) return `Replay has ${t.nRobots} robots but its header lists ${h.robots.length}.`;
-  if (t.nParts !== h.n_parts || t.nFrames !== h.n_frames || t.extra !== h.extra) return "Replay data does not match its header.";
+  if (t.nParts !== h.n_parts || t.nFrames !== h.n_frames || t.extra !== h.extra || t.nMovers !== (h.n_movers ?? 0)) return "Replay data does not match its header.";
   return null;
 }

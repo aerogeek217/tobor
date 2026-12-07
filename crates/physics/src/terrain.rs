@@ -443,7 +443,7 @@ impl Terrain {
 /// Ray (unit `d`) against the capsule `ab` of radius `r`; first hit `t` in
 /// `[0, tmax]`, 0 if the origin is inside.
 #[inline]
-fn ray_capsule(o: Vec2, d: Vec2, a: Vec2, b: Vec2, r: f32, tmax: f32) -> Option<f32> {
+pub(crate) fn ray_capsule(o: Vec2, d: Vec2, a: Vec2, b: Vec2, r: f32, tmax: f32) -> Option<f32> {
     let ab = b - a;
     let len2 = ab.length_squared();
     let (dist, _) = point_segment(o, a, b);

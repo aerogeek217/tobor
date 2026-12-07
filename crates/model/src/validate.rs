@@ -1,7 +1,7 @@
 //! Validation shared by the server (which rejects invalid specs) and, through
 //! the API's error responses, the editor.
 
-use crate::course::CourseSpec;
+use crate::course::{CourseSpec, Motion};
 use crate::limits::*;
 use crate::robot::{MotorSpec, PartShape, RobotSpec, SensorSpec};
 use crate::train::{MAX_BODY_BUDGET, MAX_BODY_RANGE, TrainConfig};
@@ -29,6 +29,8 @@ pub enum IssueTarget {
     Joint { id: u32 },
     Sensor { id: u32 },
     Course,
+    /// A moving part of a course (`MovingPart::id`).
+    Mover { id: u32 },
     Config,
 }
 
@@ -293,6 +295,111 @@ pub fn validate_course(course: &CourseSpec) -> Vec<Issue> {
     }
     if !in_range(course.goal_radius, 0.05, 10.0) {
         r.error(t, "Goal radius must be between 0.05 and 10 m.");
+    }
+
+    // Moving parts.
+    if course.movers.len() > MAX_MOVING_PARTS {
+        r.error(t, format!("Too many moving parts (max {MAX_MOVING_PARTS})."));
+    }
+    let mut mover_ids = HashSet::new();
+    for m in &course.movers {
+        let what = format!("Moving part {}", m.id);
+        // From here on `t` is this moving part, so the editor can select it.
+        let t = IssueTarget::Mover { id: m.id };
+        if !mover_ids.insert(m.id) {
+            r.error(t, format!("Duplicate moving part id {}.", m.id));
+        }
+        let (points, radius): (Vec<_>, f32) = match m.shape {
+            PartShape::Capsule { a, b, radius } => (vec![a, b], radius),
+            PartShape::Circle { center, radius } => (vec![center], radius),
+        };
+        if points.iter().any(|&q| !in_extent(q)) {
+            r.error(t, format!("{what}: its position is out of range."));
+        }
+        if !in_range(radius, MIN_RADIUS, MAX_RADIUS) {
+            r.error(
+                t,
+                format!("{what}: radius must be between {MIN_RADIUS} and {MAX_RADIUS} m."),
+            );
+        }
+        if !in_range(m.friction, 0.0, MAX_FRICTION) {
+            r.error(t, format!("{what}: friction must be between 0 and {MAX_FRICTION}."));
+        }
+        let density_ok = |d: f32| in_range(d, MIN_DENSITY, MAX_DENSITY);
+        match m.motion {
+            Motion::Slide { travel, period } => {
+                if !travel.is_finite() || !in_extent(points[0] + travel) {
+                    r.error(t, format!("{what}: where it travels to is out of range."));
+                }
+                if !in_range(period, MIN_SLIDE_PERIOD, MAX_SLIDE_PERIOD) {
+                    r.error(
+                        t,
+                        format!(
+                            "{what}: the time there and back must be between {MIN_SLIDE_PERIOD} and {MAX_SLIDE_PERIOD} s."
+                        ),
+                    );
+                } else if travel.is_finite()
+                    && std::f32::consts::PI * travel.length() / period > MAX_SLIDE_SPEED
+                {
+                    r.error(
+                        t,
+                        format!("{what}: it travels too fast (at most {MAX_SLIDE_SPEED} m/s)."),
+                    );
+                }
+            }
+            Motion::Turn { pivot, speed } => {
+                if !in_extent(pivot) {
+                    r.error(t, format!("{what}: its pivot is out of range."));
+                }
+                if !in_range(speed, -MAX_TURN_SPEED, MAX_TURN_SPEED) {
+                    r.error(
+                        t,
+                        format!("{what}: it may turn at most {MAX_TURN_SPEED} rad/s either way."),
+                    );
+                }
+            }
+            Motion::Hinge {
+                pivot,
+                density,
+                limits,
+                damping,
+            } => {
+                if !in_extent(pivot) {
+                    r.error(t, format!("{what}: its pivot is out of range."));
+                }
+                if !density_ok(density) {
+                    r.error(
+                        t,
+                        format!("{what}: density must be between {MIN_DENSITY} and {MAX_DENSITY} kg/m²."),
+                    );
+                }
+                if let Some(lim) = limits {
+                    let span = lim.max - lim.min;
+                    let ok = lim.min.is_finite()
+                        && lim.max.is_finite()
+                        && lim.min <= 0.0
+                        && lim.max >= 0.0
+                        && (0.01..=2.0 * std::f32::consts::TAU).contains(&span);
+                    if !ok {
+                        r.error(
+                            t,
+                            format!("{what}: angle limits must satisfy min ≤ 0 ≤ max and span a non-zero range."),
+                        );
+                    }
+                }
+                if !in_range(damping, 0.0, MAX_HINGE_DAMPING) {
+                    r.error(t, format!("{what}: damping must be 0 or more."));
+                }
+            }
+            Motion::Loose { density } => {
+                if !density_ok(density) {
+                    r.error(
+                        t,
+                        format!("{what}: density must be between {MIN_DENSITY} and {MAX_DENSITY} kg/m²."),
+                    );
+                }
+            }
+        }
     }
 
     r.0

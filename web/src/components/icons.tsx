@@ -77,6 +77,13 @@ export const Icon = {
       <path d="M8.3 3v7M11.6 3v7M5 6.5h10" strokeWidth={1} />
     </>,
   ),
+  mover: P(
+    <>
+      <rect x="4.5" y="9" width="11" height="3.6" rx="1.8" />
+      <path d="M2 6.5h4M14 6.5h4M3.5 5l-1.5 1.5L3.5 8M16.5 5l1.5 1.5L16.5 8" />
+      <path d="M10 12.6V17M7.5 17h5" />
+    </>,
+  ),
   undo: P(<path d="M7 5L3.5 8.5 7 12M4 8.5h8a4 4 0 010 8H9" />),
   redo: P(<path d="M13 5l3.5 3.5L13 12M16 8.5H8a4 4 0 000 8h3" />),
   fit: P(<path d="M3 7V3h4M13 3h4v4M17 13v4h-4M7 17H3v-4" />),

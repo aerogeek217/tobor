@@ -59,6 +59,7 @@ pub fn playground(max_secs: f32) -> EpisodeOptions {
 /// A flat course from `x0` to `x1` at height `y`, start at 0, goal far right.
 pub fn flat_course(x0: f32, x1: f32, y: f32, start_y: f32, goal_x: f32) -> CourseSpec {
     CourseSpec {
+        movers: Vec::new(),
         id: "test-flat".into(),
         name: "test flat".into(),
         terrain: vec![Polyline {

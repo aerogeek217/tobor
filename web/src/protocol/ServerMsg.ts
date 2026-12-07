@@ -18,4 +18,8 @@ active_run: RunSummary | null, } | { "type": "error", message: string,
 /**
  * Set when this answers a specific request.
  */
-request_id: number | null, issues: Array<Issue>, } | { "type": "playground_started", layout: IoLayout, n_parts: number, mirrored: boolean, } | { "type": "playground_stopped" } | { "type": "run_update", run: RunSummary, } | { "type": "gen", stats: GenStats, } | { "type": "eval", stats: EvalStats, } | { "type": "replay", request_id: number, header: ReplayHeader, };
+request_id: number | null, issues: Array<Issue>, } | { "type": "playground_started", layout: IoLayout, n_parts: number, 
+/**
+ * Moving parts of the course (`CourseSpec::movers.len()`).
+ */
+n_movers: number, mirrored: boolean, } | { "type": "playground_stopped" } | { "type": "run_update", run: RunSummary, } | { "type": "gen", stats: GenStats, } | { "type": "eval", stats: EvalStats, } | { "type": "replay", request_id: number, header: ReplayHeader, };

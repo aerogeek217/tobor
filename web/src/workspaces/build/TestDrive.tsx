@@ -22,6 +22,7 @@ import { hasErrors, validateCourse, validateRobot } from "../../model/validate";
 import { ioLayout } from "../../model/layout";
 import { robotScale, shapeCenter } from "../../model/robot";
 import { FollowCamera } from "../../render/followCamera";
+import { hasScheduled, scheduledPose } from "../../model/movers";
 import { BrainIoList } from "./BrainIoPanel";
 
 let session: PlaygroundSession | null = null;
@@ -91,8 +92,15 @@ export function DriveCanvas() {
   const editing = useCourseEditor((s) => s.history.present);
   const course = courseId === EDITING ? editing : library.find((c) => c.id === courseId);
   const s = useSession();
+  const backendKind = useApp((st) => st.backendKind);
   const [view, setView] = useState<Viewport>(() => makeViewport({ scale: 120 }));
   const fitted = useRef<string>("");
+  // No server, so no physics: the scheduled parts (slide, turn) still play
+  // their timing so the course reads as it will move; hinged and loose parts
+  // stay as placed.
+  const schedulePreview = backendKind === "local" && !!course && hasScheduled(course);
+  const t0 = useRef(performance.now());
+  const sched = useRef<Float32Array | null>(null);
   const cam = useRef(new FollowCamera(6, 2)).current;
   const lastT = useRef(performance.now());
 
@@ -131,7 +139,16 @@ export function DriveCanvas() {
       }
     }
     drawGrid(ctx, v);
-    if (course) drawCourse(ctx, course, { view: v });
+    const shown = running && s.course ? s.course : course;
+    if (shown) {
+      let moverPose: ArrayLike<number> | null = null;
+      if (running) moverPose = s.moverPose();
+      else if (schedulePreview) {
+        sched.current = scheduledPose(shown.movers ?? [], (now - t0.current) / 1000, sched.current ?? undefined);
+        moverPose = sched.current;
+      }
+      drawCourse(ctx, shown, { view: v, moverPose, moversMirrored: running ? s.mirrored : false });
+    }
     if (running) {
       drawRobot(ctx, r, pose, { view: v, mirrored, readings: s.sensorReadings(), showRays: true });
     } else if (course) {
@@ -165,7 +182,7 @@ export function DriveCanvas() {
       }}
       draw={draw}
       subscribe={subscribe}
-      continuous={s.state === "running"}
+      continuous={s.state === "running" || schedulePreview}
     >
       <div className="overlay-top" style={{ justifyContent: "flex-end" }}>
         {s.state === "running" && (
@@ -297,6 +314,9 @@ export function TestDrivePanel() {
             {backendKind === "local" ? (
               <>
                 Needs the Tobor server: <code>cargo run --release -p tobor-server</code>
+                {course && hasScheduled(course) && (
+                  <InfoTip text="Without the server there is no physics: sliding and turning parts play their timing here, and swinging and loose parts stay where they are placed." />
+                )}
               </>
             ) : (
               "Connecting to the server…"

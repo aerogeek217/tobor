@@ -5,6 +5,7 @@
 import type {
   BrainSnapshot,
   CourseSpec,
+  MovingPart,
   EndReason,
   EpisodeResult,
   GenParams,
@@ -19,6 +20,7 @@ import type {
 } from "../src/api/types";
 import { ANGULAR_SPEED_REF, GOAL_DIST_SCALES, GRAVITY } from "../src/api/types";
 import { robotBounds, robotScale } from "../src/model/robot";
+import { mirroredMover, rotationAbout, scheduledTransform, sweepRadius, type Tf as MoverTf } from "../src/model/movers";
 
 // ------------------------------------------------------------------ rng
 
@@ -58,6 +60,10 @@ export function generateCourse(p: GenParams): CourseSpec {
   const d = clamp(p.difficulty, 0, 1);
   const feats = p.features.filter((f) => f !== "flat");
   const lines: Vec2[][] = [];
+  const movers: MovingPart[] = [];
+  const addMover = (m: Omit<MovingPart, "id">) => {
+    if (movers.length < 16) movers.push({ ...m, id: movers.length + 1 });
+  };
   let cur: Vec2[] = [{ x: -5 * s, y: 0 }, { x: 3 * s, y: 0 }];
   let x = 3 * s;
   let y = 0;
@@ -114,6 +120,66 @@ export function generateCourse(p: GenParams): CourseSpec {
         cur.push({ x, y });
         break;
       }
+      case "platform": {
+        // A pit crossed by riding a platform that slides across it: the
+        // platform starts against the near wall, flush with the ground, and
+        // travels to the far wall and back.
+        const L = 1.2 * s;
+        const gw = L + (0.6 + 1.6 * d) * s;
+        const r = 0.05 * s;
+        const depth = 1.5 * s;
+        cur.push({ x, y: y - depth }, { x: x + gw, y: y - depth }, { x: x + gw, y });
+        const yb = y + 0.02 - r;
+        const travel = gw - L - 0.04 * s;
+        addMover({
+          shape: { type: "capsule", a: { x: round(x + 0.02 * s + r), y: round(yb) }, b: { x: round(x + 0.02 * s + L - r), y: round(yb) }, radius: round(r) },
+          friction: 1,
+          motion: { type: "slide", travel: { x: round(travel), y: 0 }, period: round(Math.max(2, (4 + 3 * (1 - d)) * Math.sqrt(s))) },
+        });
+        x += gw;
+        x += w * 0.5;
+        cur.push({ x, y });
+        break;
+      }
+      case "seesaw": {
+        // A plank on a pivot, one end resting on the ground.
+        const len = (2.5 + r() * 1) * s;
+        const h = (0.08 + 0.25 * d) * s;
+        const r0 = 0.04 * s;
+        const cx = x + w * 0.3 + len / 2;
+        const tip = Math.atan2(h, len / 2);
+        addMover({
+          shape: { type: "capsule", a: { x: round(cx - len / 2), y: round(y + h) }, b: { x: round(cx + len / 2), y: round(y + h) }, radius: round(r0) },
+          friction: 1,
+          motion: { type: "hinge", pivot: { x: round(cx), y: round(y + h) }, density: 60, limits: { min: -round(tip), max: round(tip) }, damping: 2 },
+        });
+        x = cx + len / 2 + w * 0.3;
+        cur.push({ x, y });
+        break;
+      }
+      case "loose": {
+        // A few bars and balls lying on the flat.
+        const n = 1 + Math.floor(r() * (1 + 2 * d));
+        const run = w * 1.5;
+        for (let i = 0; i < n; i++) {
+          const px = x + (run * (i + 0.5)) / n;
+          if (r() < 0.5) {
+            const rad = (0.08 + 0.2 * d) * s;
+            addMover({ shape: { type: "circle", center: { x: round(px), y: round(y + 0.02 + rad) }, radius: round(rad) }, friction: 0.8, motion: { type: "loose", density: round(40 + 120 * r()) } });
+          } else {
+            const rad = (0.04 + 0.06 * d) * s;
+            const half = 0.3 * s;
+            addMover({
+              shape: { type: "capsule", a: { x: round(px - half), y: round(y + 0.02 + rad) }, b: { x: round(px + half), y: round(y + 0.02 + rad) }, radius: round(rad) },
+              friction: 0.8,
+              motion: { type: "loose", density: round(40 + 120 * r()) },
+            });
+          }
+        }
+        x += run;
+        cur.push({ x, y });
+        break;
+      }
       default: {
         x += w;
         cur.push({ x, y });
@@ -131,6 +197,7 @@ export function generateCourse(p: GenParams): CourseSpec {
     goal: { x: goalX, y: round(goalY) },
     goal_radius: 0.5 * s,
     role: "train",
+    movers,
   };
 }
 
@@ -155,7 +222,55 @@ export function groundAt(lines: Vec2[][], x: number): number | null {
 
 export function mirrorCourse(c: CourseSpec): CourseSpec {
   const m = (p: Vec2) => ({ x: -p.x, y: p.y });
-  return { ...c, terrain: c.terrain.map((l) => ({ points: l.points.map(m) })), start: m(c.start), goal: m(c.goal) };
+  return { ...c, terrain: c.terrain.map((l) => ({ points: l.points.map(m) })), start: m(c.start), goal: m(c.goal), movers: (c.movers ?? []).map(mirroredMover) };
+}
+
+/**
+ * Made-up motion for the mock (not physics). Slide and turn parts follow the
+ * contract's schedule exactly. A hinged part tips toward whichever side of
+ * its pivot the robot is on, within its limits, and stays tipped when the
+ * robot has gone. A loose part is shoved ahead by the robot's front (a ball
+ * rolls as it goes). `state` holds the per-part memory of one robot's world.
+ */
+export class MockMovers {
+  private readonly movers: MovingPart[];
+  private readonly angle: number[];
+  private readonly push: number[];
+  constructor(movers: MovingPart[]) {
+    this.movers = movers;
+    this.angle = movers.map(() => 0);
+    this.push = movers.map(() => 0);
+  }
+  /** Write every part's transform at time t, given the robot's x extent, into out at `at`. */
+  step(t: number, robotMinX: number, robotMaxX: number, out: Float32Array, at: number): void {
+    const cx = (robotMinX + robotMaxX) / 2;
+    this.movers.forEach((m, i) => {
+      let tf: MoverTf = scheduledTransform(m, t) ?? [0, 0, 0];
+      const mo = m.motion;
+      if (mo.type === "hinge") {
+        const reach = sweepRadius(m.shape, mo.pivot);
+        const dx = cx - mo.pivot.x;
+        if (Math.abs(dx) < reach) {
+          const lim = mo.limits ?? { min: -0.4, max: 0.4 };
+          const k = Math.min(1, Math.abs(dx) / (0.3 * reach + 1e-6));
+          const target = dx > 0 ? lim.min * k : lim.max * k;
+          this.angle[i] += (target - this.angle[i]) * 0.15;
+        }
+        tf = rotationAbout(mo.pivot, this.angle[i]);
+      } else if (mo.type === "loose") {
+        const sh = m.shape;
+        const left = sh.type === "circle" ? sh.center.x - sh.radius : Math.min(sh.a.x, sh.b.x) - sh.radius;
+        const right = sh.type === "circle" ? sh.center.x + sh.radius : Math.max(sh.a.x, sh.b.x) + sh.radius;
+        // Only while the robot is behind it, not once it has climbed past.
+        if (robotMinX < right + this.push[i]) this.push[i] = Math.max(this.push[i], robotMaxX - left);
+        const p = this.push[i];
+        tf = [p, 0, sh.type === "circle" ? -p / sh.radius : 0];
+      }
+      out[at + 3 * i] = tf[0];
+      out[at + 3 * i + 1] = tf[1];
+      out[at + 3 * i + 2] = tf[2];
+    });
+  }
 }
 
 /** A rough difficulty estimate for a hand-made course, 0..1. */
@@ -354,6 +469,7 @@ export interface SynthRobot {
 
 export interface SynthReplay {
   nFrames: number;
+  nMovers: number;
   extra: number;
   data: Float32Array;
   robots: ReplayRobotInfo[];
@@ -398,7 +514,11 @@ export function synthReplay(opts: {
   const nFrames = Math.max(...framesOf);
   const sizes = [layout.inputs.length, ...cfg.brain.hidden, layout.outputs.length];
   const extra = opts.champion ? sizes.reduce((a, b) => a + b, 0) : 0;
-  const stride = 3 * nParts + extra;
+  // Moving parts in the simulator's frame (mirrored with the course), after
+  // the part transforms, before the extras (trajectory format 2).
+  const canonMovers = canon.movers ?? [];
+  const nMovers = canonMovers.length;
+  const stride = 3 * nParts + 3 * nMovers + extra;
   const data = new Float32Array(opts.members.length * nFrames * stride);
   const params = opts.champion ? brainParams(cfg, layout, opts.runSeed, opts.members[0].skill) : [];
   const input = new Float32Array(sizes[0]);
@@ -423,6 +543,7 @@ export function synthReplay(opts: {
     let prevX = 0;
     let prevQ = robot.joints.map(() => 0);
     let jitter = robot.joints.map(() => 0);
+    const world = new MockMovers(canonMovers);
     for (let f = 0; f < nFrames; f++) {
       const base = (ri * nFrames + f) * stride;
       if (f >= valid) {
@@ -489,6 +610,7 @@ export function synthReplay(opts: {
         data[base + 3 * i + 1] = Y + tfs[i].y;
         data[base + 3 * i + 2] = tfs[i].a;
       }
+      if (nMovers) world.step(t, X + rest.minX, X + rest.maxX, data, base + 3 * nParts);
       if (opts.champion) {
         const coreX = X + tfs[coreIdx].x;
         const coreY = Y + tfs[coreIdx].y;
@@ -540,7 +662,7 @@ export function synthReplay(opts: {
           }
         }
         forward(params, sizes, input, acts);
-        data.set(acts, base + 3 * nParts);
+        data.set(acts, base + 3 * nParts + 3 * nMovers);
       }
       prevY = Y;
       prevCoreA = coreA;
@@ -551,6 +673,7 @@ export function synthReplay(opts: {
 
   return {
     nFrames,
+    nMovers,
     extra,
     data,
     robots: outcomes.map((o, i) => ({ frames: framesOf[i], result: o.result, fitness: o.fitness })),

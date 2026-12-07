@@ -177,5 +177,215 @@ fn wire_format_is_tagged_snake_case() {
     .unwrap();
     assert_eq!(json["type"], "servo");
 
-    assert_eq!(TRAJ_MAGIC.to_le_bytes(), *b"TRJ1");
+    assert_eq!(TRAJ_MAGIC.to_le_bytes(), *b"TRJ2");
+}
+
+#[test]
+fn trajectory_header_carries_moving_parts() {
+    let h = TrajHeader {
+        id: 7,
+        n_robots: 3,
+        n_parts: 5,
+        n_frames: 11,
+        extra: 4,
+        fps: TRAJ_FPS,
+        kind: TRAJ_KIND_REPLAY,
+        n_movers: 2,
+    };
+    assert_eq!(h.stride(), 3 * 5 + 3 * 2 + 4);
+    assert_eq!(h.movers_offset(), 15);
+    assert_eq!(h.extra_offset(), 21);
+    assert_eq!(h.data_len(), 3 * 11 * 25);
+    let bytes = h.to_bytes();
+    assert_eq!(bytes.len(), TRAJ_HEADER_BYTES);
+    assert_eq!(TRAJ_HEADER_BYTES, 40);
+    assert_eq!(&bytes[32..36], &2u32.to_le_bytes());
+    assert_eq!(&bytes[36..40], &[0u8; 4]);
+    assert_eq!(TrajHeader::from_bytes(&bytes), Some(h));
+    assert_eq!(TrajHeader::from_bytes(&bytes[..39]), None);
+    let data = vec![0.5f32; h.data_len()];
+    assert_eq!(encode_trajectory(&h, &data).len(), 40 + 4 * data.len());
+}
+
+fn course_with_movers() -> CourseSpec {
+    let bar = |x0: f32, x1: f32, y: f32| PartShape::Capsule {
+        a: Vec2::new(x0, y),
+        b: Vec2::new(x1, y),
+        radius: 0.05,
+    };
+    CourseSpec {
+        id: "movers".into(),
+        name: "Movers".into(),
+        terrain: vec![Polyline {
+            points: vec![Vec2::new(-5.0, 0.0), Vec2::new(30.0, 0.0)],
+        }],
+        start: Vec2::new(0.0, 0.0),
+        goal: Vec2::new(25.0, 0.0),
+        goal_radius: 0.5,
+        role: CourseRole::Test,
+        movers: vec![
+            MovingPart {
+                id: 1,
+                shape: bar(4.0, 6.0, 1.0),
+                friction: 1.0,
+                motion: Motion::Slide {
+                    travel: Vec2::new(3.0, 0.5),
+                    period: 6.0,
+                },
+            },
+            MovingPart {
+                id: 2,
+                shape: bar(10.0, 12.0, 1.0),
+                friction: 1.0,
+                motion: Motion::Turn {
+                    pivot: Vec2::new(11.0, 1.0),
+                    speed: 0.5,
+                },
+            },
+            MovingPart {
+                id: 3,
+                shape: bar(14.0, 18.0, 0.6),
+                friction: 1.0,
+                motion: Motion::Hinge {
+                    pivot: Vec2::new(16.0, 0.6),
+                    density: 100.0,
+                    limits: Some(AngleLimits { min: -0.2, max: 0.4 }),
+                    damping: 5.0,
+                },
+            },
+            MovingPart {
+                id: 4,
+                shape: PartShape::Circle {
+                    center: Vec2::new(20.0, 0.3),
+                    radius: 0.25,
+                },
+                friction: 0.8,
+                motion: Motion::Loose { density: 50.0 },
+            },
+        ],
+    }
+}
+
+#[test]
+fn moving_parts_validate_mirror_and_round_trip() {
+    let c = course_with_movers();
+    assert_eq!(validate_course(&c), vec![], "a sensible course with one of each motion is valid");
+
+    // JSON: motions are tagged by `type`; a course saved before moving parts
+    // existed (no `movers` key) still loads, with none.
+    let json = serde_json::to_value(&c).unwrap();
+    let kinds: Vec<_> = json["movers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["motion"]["type"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(kinds, ["slide", "turn", "hinge", "loose"]);
+    assert_eq!(serde_json::from_value::<CourseSpec>(json.clone()).unwrap(), c);
+    let mut old = json;
+    old.as_object_mut().unwrap().remove("movers");
+    assert!(serde_json::from_value::<CourseSpec>(old).unwrap().movers.is_empty());
+
+    // Mirroring twice gives the course back; once flips what must flip.
+    let m = c.mirrored();
+    assert_eq!(m.mirrored(), c);
+    assert_eq!(
+        m.movers[0].motion,
+        Motion::Slide {
+            travel: Vec2::new(-3.0, 0.5),
+            period: 6.0
+        }
+    );
+    assert_eq!(
+        m.movers[1].motion,
+        Motion::Turn {
+            pivot: Vec2::new(-11.0, 1.0),
+            speed: -0.5
+        }
+    );
+    match m.movers[2].motion {
+        Motion::Hinge { limits: Some(l), .. } => assert_eq!((l.min, l.max), (-0.4, 0.2)),
+        other => panic!("{other:?}"),
+    }
+
+    // Bounds: the plain bounds ignore moving parts.
+    assert_eq!(c.bounds().max.y, 0.0);
+    assert!(c.bounds_with_movers().max.y > 1.0);
+}
+
+#[test]
+fn scheduled_motion_is_a_function_of_time() {
+    let c = course_with_movers();
+    let slide = &c.movers[0];
+    assert_eq!(slide.scheduled_transform(0.0), Some((0.0, 0.0, 0.0)));
+    let (x, y, a) = slide.scheduled_transform(3.0).unwrap(); // half a period: fully travelled
+    assert!((x - 3.0).abs() < 1e-5 && (y - 0.5).abs() < 1e-5 && a == 0.0);
+    let (x, y, _) = slide.scheduled_transform(6.0).unwrap(); // back where it was drawn
+    assert!(x.abs() < 1e-4 && y.abs() < 1e-4);
+
+    // A turning bar keeps its pivot in place.
+    let turn = &c.movers[1];
+    assert_eq!(turn.scheduled_transform(0.0), Some((0.0, 0.0, 0.0)));
+    let (x, y, a) = turn.scheduled_transform(2.0).unwrap();
+    assert!((a - 1.0).abs() < 1e-6);
+    let pivot = Vec2::new(11.0, 1.0);
+    let moved = Vec2::new(
+        x + pivot.x * a.cos() - pivot.y * a.sin(),
+        y + pivot.x * a.sin() + pivot.y * a.cos(),
+    );
+    assert!(moved.distance(pivot) < 1e-4);
+
+    assert!(c.movers[2].scheduled_transform(1.0).is_none());
+    assert!(c.movers[3].scheduled_transform(1.0).is_none());
+    assert!(c.movers[0].motion.is_scheduled() && !c.movers[3].motion.is_scheduled());
+}
+
+#[test]
+fn bad_moving_parts_are_rejected() {
+    let errors = |f: &dyn Fn(&mut CourseSpec)| {
+        let mut c = course_with_movers();
+        f(&mut c);
+        validate_course(&c).iter().filter(|i| i.severity == Severity::Error).count()
+    };
+    assert_eq!(errors(&|_| {}), 0);
+    assert!(errors(&|c| c.movers[1].id = 1) > 0, "duplicate id");
+    assert!(errors(&|c| c.movers[0].friction = -1.0) > 0);
+    assert!(
+        errors(&|c| c.movers[0].motion = Motion::Slide {
+            travel: Vec2::new(3.0, 0.0),
+            period: 0.1
+        }) > 0,
+        "period too short"
+    );
+    assert!(
+        errors(&|c| c.movers[0].motion = Motion::Slide {
+            travel: Vec2::new(300.0, 0.0),
+            period: 1.0
+        }) > 0,
+        "too fast"
+    );
+    assert!(
+        errors(&|c| c.movers[1].motion = Motion::Turn {
+            pivot: Vec2::new(11.0, 1.0),
+            speed: 99.0
+        }) > 0
+    );
+    assert!(errors(&|c| c.movers[3].motion = Motion::Loose { density: 0.0 }) > 0);
+    // A problem with one moving part points at it; too many is a course problem.
+    let mut c = course_with_movers();
+    c.movers[3].motion = Motion::Loose { density: 0.0 };
+    assert_eq!(validate_course(&c)[0].target, IssueTarget::Mover { id: 4 });
+    let json = serde_json::to_value(validate_course(&c)[0].target).unwrap();
+    assert_eq!(json["type"], "mover");
+    assert_eq!(json["id"], 4);
+    assert!(
+        errors(&|c| {
+            let m = c.movers[3].clone();
+            c.movers = (0..17).map(|i| MovingPart { id: i, ..m.clone() }).collect();
+        }) > 0,
+        "too many"
+    );
+    assert_eq!(TerrainFeature::ALL.len(), TerrainFeature::STATIC.len() + TerrainFeature::MOVING.len());
+    assert_eq!(TrainConfig::default().terrain.features, TerrainFeature::STATIC.to_vec());
+    assert!(TerrainFeature::Seesaw.is_moving() && !TerrainFeature::Gap.is_moving());
 }

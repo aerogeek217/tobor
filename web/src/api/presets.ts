@@ -8,7 +8,8 @@ const courseFiles = import.meta.glob<CourseSpec>("../../../presets/courses/*.jso
 const copy = <T>(x: T): T => JSON.parse(JSON.stringify(x)) as T;
 
 export const presetRobots = (): RobotSpec[] => Object.values(robotFiles).map(copy);
-export const presetCourses = (): CourseSpec[] => Object.values(courseFiles).map(copy);
+/** Starter courses; one saved before moving parts existed gets an empty `movers`. */
+export const presetCourses = (): CourseSpec[] => Object.values(courseFiles).map((c) => ({ ...copy(c), movers: c.movers ?? [] }));
 
 /**
  * Starter robots that are not in the library, by name. A library is only
@@ -19,5 +20,16 @@ export function missingStarterRobots(library: readonly { id: string }[]): RobotS
   const have = new Set(library.map((r) => r.id));
   return presetRobots()
     .filter((r) => !have.has(r.id))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * Starter courses that are not in the library, by name: offered from the "+"
+ * above the course list, like `missingStarterRobots` for robots.
+ */
+export function missingStarterCourses(library: readonly { id: string }[]): CourseSpec[] {
+  const have = new Set(library.map((c) => c.id));
+  return presetCourses()
+    .filter((c) => !have.has(c.id))
     .sort((a, b) => a.name.localeCompare(b.name));
 }

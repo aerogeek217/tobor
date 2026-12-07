@@ -53,7 +53,7 @@ async fn seeds_presets_on_first_start_with_stable_order() {
         .unwrap();
     let mut ids: Vec<_> = courses.iter().map(|c| c.id.as_str()).collect();
     ids.sort();
-    assert_eq!(ids, ["flat-run", "ledges", "rolling-hills", "westward"]);
+    assert_eq!(ids, ["flat-run", "ledges", "moving-parts", "rolling-hills", "westward"]);
 
     // Files exist and are pretty JSON.
     let text = std::fs::read_to_string(s.data_dir.join("robots/rover.json")).unwrap();
@@ -372,7 +372,7 @@ fn gen_params(seed: u32) -> GenParams {
         difficulty: 0.6,
         scale: 0.6,
         length: 30.0,
-        features: TerrainFeature::ALL.to_vec(),
+        features: TerrainFeature::STATIC.to_vec(),
     }
 }
 
@@ -402,7 +402,7 @@ async fn generate_course_is_valid_and_deterministic() {
     );
     // Not saved.
     let n = std::fs::read_dir(s.data_dir.join("courses")).unwrap().count();
-    assert_eq!(n, 4);
+    assert_eq!(n, 5, "only the five starter courses");
 
     // Garbage params.
     let res = c

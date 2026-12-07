@@ -1,0 +1,42 @@
+{
+  "id": "moving-parts",
+  "name": "Moving parts",
+  "terrain": [
+    { "points": [
+      { "x": -10, "y": 0 }, { "x": 11.45, "y": 0 }, { "x": 11.45, "y": -0.8 }, { "x": 12.55, "y": -0.8 },
+      { "x": 12.55, "y": 0 }, { "x": 15, "y": 0 }, { "x": 15, "y": -2 }, { "x": 18, "y": -2 },
+      { "x": 18, "y": 0 }, { "x": 40, "y": 0 }
+    ] },
+    { "points": [ { "x": 5.75, "y": 0 }, { "x": 6, "y": 0.45 }, { "x": 6.25, "y": 0 } ] }
+  ],
+  "start": { "x": 0, "y": 0 },
+  "goal": { "x": 27, "y": 0 },
+  "goal_radius": 0.6,
+  "role": "test",
+  "movers": [
+    {
+      "id": 1,
+      "shape": { "type": "capsule", "a": { "x": 3.5547, "y": 0.08 }, "b": { "x": 8.4453, "y": 1.12 }, "radius": 0.06 },
+      "friction": 1.0,
+      "motion": { "type": "hinge", "pivot": { "x": 6, "y": 0.6 }, "density": 30, "limits": { "min": -0.419, "max": 0 }, "damping": 100 }
+    },
+    {
+      "id": 2,
+      "shape": { "type": "circle", "center": { "x": 12, "y": -0.28 }, "radius": 0.5 },
+      "friction": 1.0,
+      "motion": { "type": "turn", "pivot": { "x": 12, "y": -0.28 }, "speed": -2 }
+    },
+    {
+      "id": 3,
+      "shape": { "type": "capsule", "a": { "x": 15.15, "y": -0.04 }, "b": { "x": 16.65, "y": -0.04 }, "radius": 0.06 },
+      "friction": 1.0,
+      "motion": { "type": "slide", "travel": { "x": 1.25, "y": 0 }, "period": 3 }
+    },
+    {
+      "id": 4,
+      "shape": { "type": "circle", "center": { "x": 23, "y": 0.22 }, "radius": 0.2 },
+      "friction": 0.8,
+      "motion": { "type": "loose", "density": 20 }
+    }
+  ]
+}

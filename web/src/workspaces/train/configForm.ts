@@ -2,7 +2,7 @@
 // plain-language help per field, plus the brain-shape summary. Pure so the
 // form <-> TrainConfig mapping can be tested.
 import type { BodyTuning, BrainSpec, IoLayout, TerrainFeature, TrainConfig } from "../../api/types";
-import { ALL_TERRAIN_FEATURES } from "../../api/types";
+import { ALL_TERRAIN_FEATURES, STATIC_TERRAIN_FEATURES } from "../../api/types";
 import { FALLBACK_BODY_DEFAULTS, MAX_BODY_BUDGET, MAX_BODY_RANGE } from "../../model/body";
 
 /**
@@ -19,7 +19,8 @@ export const FALLBACK_TRAIN_DEFAULTS: TrainConfig = {
   weight_decay: 0.002,
   courses_per_gen: 6,
   terrain: {
-    features: ALL_TERRAIN_FEATURES.slice(),
+    // Static terrain only: the kinds with moving parts are opt-in.
+    features: STATIC_TERRAIN_FEATURES.slice(),
     course_length_scales: 30,
     start_difficulty: 0,
     max_difficulty: 1,
@@ -44,6 +45,9 @@ export const FEATURE_HELP: Record<TerrainFeature, { label: string; help: string 
   stairs: { label: "Stairs", help: "A run of steps in a row." },
   gap: { label: "Gaps", help: "A pit that has to be crossed." },
   hurdle: { label: "Hurdles", help: "A low wall or bump to get over." },
+  platform: { label: "Moving platforms", help: "A pit crossed by riding a platform that slides across it. Puts moving parts on the practice terrain." },
+  seesaw: { label: "Seesaws", help: "A seesaw to walk over, which tips under the robot. Puts moving parts on the practice terrain." },
+  loose: { label: "Loose things", help: "Loose bars and balls lying in the way, to push past or climb over. Puts moving parts on the practice terrain." },
 };
 
 /** Numeric fields shown under "Advanced", in display order. */

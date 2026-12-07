@@ -213,6 +213,7 @@ impl Client {
                 layout,
                 n_parts,
                 mirrored,
+                ..
             } => (layout, n_parts, mirrored),
             other => panic!("expected playground_started, got {other:?}"),
         }

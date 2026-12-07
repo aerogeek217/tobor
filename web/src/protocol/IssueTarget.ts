@@ -3,4 +3,4 @@
 /**
  * What an issue is about, so the editor can highlight it.
  */
-export type IssueTarget = { "type": "robot" } | { "type": "part", id: number, } | { "type": "joint", id: number, } | { "type": "sensor", id: number, } | { "type": "course" } | { "type": "config" };
+export type IssueTarget = { "type": "robot" } | { "type": "part", id: number, } | { "type": "joint", id: number, } | { "type": "sensor", id: number, } | { "type": "course" } | { "type": "mover", id: number, } | { "type": "config" };

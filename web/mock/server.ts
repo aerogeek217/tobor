@@ -29,14 +29,18 @@ import type {
   ServerMsg,
   TrainConfig,
 } from "../src/api/types";
-import { ALL_TERRAIN_FEATURES, PROTOCOL_VERSION, TRAJ_KIND_REPLAY } from "../src/api/types";
+import { PROTOCOL_VERSION, STATIC_TERRAIN_FEATURES, TRAJ_KIND_PLAYGROUND, TRAJ_KIND_REPLAY } from "../src/api/types";
+import { validateCourse } from "../src/model/validate";
+import { withMovers } from "../src/model/movers";
+import { restPoseAt } from "../src/render/drawRobot";
+import { robotBounds } from "../src/model/robot";
 import { encodeTrajectory } from "../src/api/trajectory";
 import { ioLayout } from "../src/model/layout";
 import { robotScale } from "../src/model/robot";
 import { acceptWebSocket, type MockSocket } from "./wsServer";
 import { estimateBodyPlan, FALLBACK_BODY_DEFAULTS, MAX_BODY_BUDGET, MAX_BODY_RANGE } from "../src/model/body";
 import { tunedRun, type TunedRun } from "./morph";
-import { completionChance, courseDifficulty, episodeOutcome, generateCourse, hash, rng, skillAt, synthReplay } from "./sim";
+import { completionChance, courseDifficulty, episodeOutcome, generateCourse, hash, mirrorCourse, MockMovers, rng, skillAt, synthReplay } from "./sim";
 
 const PORT = Number(process.env.TOBOR_MOCK_PORT ?? 7727);
 const GEN_MS = Number(process.env.TOBOR_MOCK_GEN_MS ?? 400);
@@ -51,7 +55,8 @@ const loadDir = <T>(sub: string): T[] =>
     .map((f) => JSON.parse(readFileSync(join(presetsDir, sub, f), "utf8")) as T);
 
 const robots = new Map<string, RobotSpec>(loadDir<RobotSpec>("robots").map((r) => [r.id, r]));
-const courses = new Map<string, CourseSpec>(loadDir<CourseSpec>("courses").map((c) => [c.id, c]));
+// Starter courses saved before moving parts existed have no `movers` (serde default: none).
+const courses = new Map<string, CourseSpec>(loadDir<CourseSpec>("courses").map((c) => [c.id, withMovers(c)]));
 
 const DEFAULTS: TrainConfig = {
   seed: 1,
@@ -61,7 +66,7 @@ const DEFAULTS: TrainConfig = {
   learning_rate: 0.02,
   weight_decay: 0.002,
   courses_per_gen: 6,
-  terrain: { features: ALL_TERRAIN_FEATURES.slice(), course_length_scales: 30, start_difficulty: 0, max_difficulty: 1, auto_curriculum: true },
+  terrain: { features: STATIC_TERRAIN_FEATURES.slice(), course_length_scales: 30, start_difficulty: 0, max_difficulty: 1, auto_curriculum: true },
   use_library_courses: true,
   // null = the courses whose role is "train" (the client always sends a list).
   practice_courses: null,
@@ -409,6 +414,7 @@ function handleReplay(sock: MockSocket, m: Extract<ClientMsg, { type: "replay_re
       mirrored: rep.mirrored,
       fps: rep.fps,
       n_parts: d.robot.parts.length,
+      n_movers: rep.nMovers,
       n_frames: rep.nFrames,
       extra: rep.extra,
       robots: rep.robots,
@@ -416,13 +422,79 @@ function handleReplay(sock: MockSocket, m: Extract<ClientMsg, { type: "replay_re
       bodies,
     },
   };
-  const bin = encodeTrajectory({ id, nRobots: count, nParts: d.robot.parts.length, nFrames: rep.nFrames, extra: rep.extra, fps: rep.fps, kind: TRAJ_KIND_REPLAY }, rep.data);
+  const bin = encodeTrajectory({ id, nRobots: count, nParts: d.robot.parts.length, nFrames: rep.nFrames, extra: rep.extra, fps: rep.fps, kind: TRAJ_KIND_REPLAY, nMovers: rep.nMovers }, rep.data);
   // A little latency so loading states are visible.
   const delay = Math.max(0, 120 + Math.random() * 250 - (Date.now() - t0));
   setTimeout(() => {
     sock.sendText(JSON.stringify(header));
     sock.sendBinary(bin);
   }, delay);
+}
+
+// ------------------------------------------------------------------ playground
+
+/**
+ * A stand-in for the test drive (no physics): the robot rests at the start
+ * and creeps forward or back with the mean of the commands; moving parts move
+ * as in mock replays (slide and turn by the contract's schedule). Frames go
+ * out at 60 Hz in the simulator's frame (mirrored for leftward courses).
+ */
+interface Playground {
+  timer: ReturnType<typeof setInterval>;
+  actions: number[];
+  reset(): void;
+}
+const playgrounds = new Map<MockSocket, Playground>();
+
+function stopPlayground(sock: MockSocket) {
+  const p = playgrounds.get(sock);
+  if (!p) return;
+  clearInterval(p.timer);
+  playgrounds.delete(sock);
+}
+
+function startPlayground(sock: MockSocket, robot: RobotSpec, authored: CourseSpec) {
+  stopPlayground(sock);
+  const send = (x: ServerMsg) => sock.sendText(JSON.stringify(x));
+  const course = withMovers(authored);
+  const issues = validateCourse(course).filter((i) => i.severity === "error");
+  if (!robot.parts.length) issues.push({ severity: "error", target: { type: "robot" }, message: "The robot has no parts." });
+  if (issues.length) return send({ type: "error", message: "The robot or course is not valid.", request_id: null, issues });
+  const mirrored = course.goal.x < course.start.x;
+  const canon = mirrored ? mirrorCourse(course) : course;
+  const layout = ioLayout(robot);
+  const nParts = robot.parts.length;
+  const nMovers = canon.movers.length;
+  const extra = layout.inputs.length + layout.outputs.length;
+  const rest = restPoseAt(robot, canon.start);
+  const b = robotBounds(robot);
+  let t = 0;
+  let dx = 0;
+  let world = new MockMovers(canon.movers);
+  const pg: Playground = {
+    actions: layout.outputs.map(() => 0),
+    reset() {
+      t = 0;
+      dx = 0;
+      world = new MockMovers(canon.movers);
+    },
+    timer: setInterval(() => {
+      if (!sock.open) return stopPlayground(sock);
+      t += 1 / 60;
+      const mean = pg.actions.length ? pg.actions.reduce((a, v) => a + v, 0) / pg.actions.length : 0;
+      dx += (mean * 1.5 * robotScale(robot)) / 60;
+      const data = new Float32Array(3 * nParts + 3 * nMovers + extra);
+      for (let i = 0; i < nParts; i++) {
+        data[3 * i] = rest[3 * i] + dx;
+        data[3 * i + 1] = rest[3 * i + 1];
+      }
+      world.step(t, rest[0] + dx + b.minX, rest[0] + dx + b.maxX, data, 3 * nParts);
+      data.set(pg.actions, 3 * nParts + 3 * nMovers + layout.inputs.length);
+      sock.sendBinary(encodeTrajectory({ id: 0, nRobots: 1, nParts, nFrames: 1, extra, fps: 60, kind: TRAJ_KIND_PLAYGROUND, nMovers }, data));
+    }, 1000 / 60),
+  };
+  playgrounds.set(sock, pg);
+  send({ type: "playground_started", layout, n_parts: nParts, n_movers: nMovers, mirrored });
 }
 
 // ------------------------------------------------------------------ ws
@@ -500,11 +572,17 @@ function onMessage(sock: MockSocket, text: string) {
     case "replay_request":
       return handleReplay(sock, m);
     case "playground_start":
-      return error("The mock server does not simulate the playground; use the real server for test drive.");
-    case "playground_input":
+      return startPlayground(sock, m.robot, m.course);
+    case "playground_input": {
+      const p = playgrounds.get(sock);
+      if (p) p.actions = m.actions.map((v) => Math.max(-1, Math.min(1, v)));
+      return;
+    }
     case "playground_reset":
+      playgrounds.get(sock)?.reset();
       return;
     case "playground_stop":
+      stopPlayground(sock);
       return send({ type: "playground_stopped" });
   }
 }
@@ -570,6 +648,16 @@ const server = createServer((req, res) => {
         }
         return libraryRoute(robots, method, id, res, () => readBody(req));
       case "courses":
+        if (id && method === "PUT") {
+          // Validated like the real server: 422 with the issues.
+          return void readBody(req).then((b) => {
+            const c = withMovers({ ...(b as CourseSpec), id });
+            const errors = validateCourse(c).filter((i) => i.severity === "error").map(({ severity, target, message }) => ({ severity, target, message }));
+            if (errors.length) return json(res, 422, { message: "The course is not valid.", issues: errors });
+            courses.set(id, c);
+            json(res, 200, c);
+          });
+        }
         return libraryRoute(courses, method, id, res, () => readBody(req));
       case "generate-course":
         return void readBody(req).then((p) => json(res, 200, generateCourse(p as Parameters<typeof generateCourse>[0])));
@@ -610,7 +698,10 @@ server.on("upgrade", (req, socket) => {
   const ws = acceptWebSocket(req, socket);
   if (!ws) return;
   clients.add(ws);
-  ws.onClose = () => clients.delete(ws);
+  ws.onClose = () => {
+    clients.delete(ws);
+    stopPlayground(ws);
+  };
   ws.onText = (t) => onMessage(ws, t);
   const active = activeRun();
   ws.sendText(JSON.stringify({ type: "hello", protocol_version: PROTOCOL_VERSION, threads: 16, active_run: active ? active.detail.summary : null } satisfies ServerMsg));

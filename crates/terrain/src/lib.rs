@@ -13,6 +13,24 @@
 //! on flat ground at exactly the (clamped) requested distance. Gaps are pits in
 //! the same polyline: straight down [`Tuning::pit_depth`], across, straight up.
 //!
+//! # Moving kinds
+//! Only when `GenParams::features` asks for them, three kinds put moving parts
+//! (`CourseSpec::movers`) on the course, at most `MAX_MOVING_PARTS` in all,
+//! with ids 1, 2, … in course order:
+//! - *platform*: a pit as deep as a gap's but wider than any gap, crossed by a
+//!   deck (`Motion::Slide`) that starts at the near rim, top flush with it,
+//!   and travels to the far rim (which may be higher or lower) and back;
+//! - *seesaw*: a bar on a pivot just past its middle (`Motion::Hinge`), resting
+//!   near end down on flat ground, limited to turn between that rest and its
+//!   far end meeting the ground;
+//! - *loose*: a cluster of balls and lying bars (`Motion::Loose`) resting on
+//!   flat ground.
+//!
+//! Every moving part lies and moves within its obstacle's `x_start..=x_end`
+//! (see [`Obstacle::movers`]), so never over the start or the goal. Without
+//! a moving kind in the feature set the generator's output is exactly what it
+//! was before the moving kinds existed (pinned by `tests/static_golden.rs`).
+//!
 //! # Difficulty
 //! Difficulty 0 is perfectly flat. As it rises, obstacle magnitudes grow
 //! (quadratically by default, see [`Tuning::magnitude_curve`]) up to the
@@ -28,11 +46,16 @@
 //! Generation happens in units of robot scale and is multiplied by the scale
 //! at the end, so every coordinate is exactly `scale ×` a function of
 //! `(seed, difficulty, length / scale, features)`. Only `goal_radius` departs
-//! from this, through its floor of [`Tuning::goal_radius_min_m`] metres.
+//! from this, through its floor of [`Tuning::goal_radius_min_m`] metres, and
+//! moving parts: their positions also include the terrain's fixed 0.02 m
+//! half-thickness (they rest on its surface) and radii are raised to the
+//! contract's 0.01 m minimum, while slide periods and seesaw damping follow
+//! the robot's natural time √(scale / g), so they mean the same to any size.
 //!
 //! # Determinism
 //! A built-in SplitMix64 stream and only `+ − × ÷ √` and rounding are used (no
-//! platform `sin`/`exp`), so the output is identical on every machine.
+//! platform `sin`/`exp`; the seesaw's angle limits use a series arc tangent),
+//! so the output is identical on every machine.
 
 mod generate;
 mod rng;

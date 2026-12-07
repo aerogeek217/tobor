@@ -28,7 +28,9 @@ export type { IoLayout } from "../protocol/IoLayout";
 export type { Issue } from "../protocol/Issue";
 export type { IssueTarget } from "../protocol/IssueTarget";
 export type { JointSpec } from "../protocol/JointSpec";
+export type { Motion } from "../protocol/Motion";
 export type { MotorSpec } from "../protocol/MotorSpec";
+export type { MovingPart } from "../protocol/MovingPart";
 export type { PartShape } from "../protocol/PartShape";
 export type { PartSpec } from "../protocol/PartSpec";
 export type { Polyline } from "../protocol/Polyline";
@@ -52,9 +54,9 @@ export type { Vec2 } from "../protocol/Vec2";
 import type { TerrainFeature } from "../protocol/TerrainFeature";
 
 // Constants mirrored from crates/model/src/protocol.rs, layout.rs and limits.rs.
-export const PROTOCOL_VERSION = 1;
-export const TRAJ_MAGIC = 0x314a5254; // "TRJ1" little-endian
-export const TRAJ_HEADER_BYTES = 32;
+export const PROTOCOL_VERSION = 2;
+export const TRAJ_MAGIC = 0x324a5254; // "TRJ2" little-endian (trajectory format 2: moving parts)
+export const TRAJ_HEADER_BYTES = 40;
 export const TRAJ_KIND_REPLAY = 0;
 export const TRAJ_KIND_PLAYGROUND = 1;
 export const TRAJ_FPS = 60;
@@ -72,15 +74,12 @@ export const GRAVITY = 9.81;
 export const DEFAULT_CLOCK_HZ = 1.5;
 export const DEFAULT_HIDDEN = [32, 32];
 
-export const ALL_TERRAIN_FEATURES: TerrainFeature[] = [
-  "flat",
-  "slope",
-  "rough",
-  "step",
-  "stairs",
-  "gap",
-  "hurdle",
-];
+/** `TerrainFeature::STATIC`: static terrain only, what a new run uses unless told otherwise. */
+export const STATIC_TERRAIN_FEATURES: TerrainFeature[] = ["flat", "slope", "rough", "step", "stairs", "gap", "hurdle"];
+/** `TerrainFeature::MOVING`: the kinds that put moving parts on the course (off by default). */
+export const MOVING_TERRAIN_FEATURES: TerrainFeature[] = ["platform", "seesaw", "loose"];
+/** `TerrainFeature::ALL`: STATIC then MOVING. */
+export const ALL_TERRAIN_FEATURES: TerrainFeature[] = [...STATIC_TERRAIN_FEATURES, ...MOVING_TERRAIN_FEATURES];
 
 export const LIMITS = {
   MAX_PARTS: 32,
@@ -93,9 +92,15 @@ export const LIMITS = {
   MAX_DENSITY: 2000.0,
   MAX_FRICTION: 4.0,
   MAX_TORQUE: 20000.0,
+  MAX_HINGE_DAMPING: 1.0e8,
   MAX_MOTOR_SPEED: 60.0,
   MAX_RANGE: 30.0,
   MAX_POLYLINES: 256,
   MAX_COURSE_POINTS: 20000,
   MAX_COURSE_EXTENT: 2000.0,
+  MAX_MOVING_PARTS: 16,
+  MIN_SLIDE_PERIOD: 0.5,
+  MAX_SLIDE_PERIOD: 120.0,
+  MAX_SLIDE_SPEED: 20.0,
+  MAX_TURN_SPEED: 10.0,
 } as const;

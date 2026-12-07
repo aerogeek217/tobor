@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { WsClient, type SocketLike } from "./wsClient";
 import { encodeTrajectory } from "./trajectory";
+import { PROTOCOL_VERSION } from "./types";
 
 class FakeSocket implements SocketLike {
   binaryType = "blob";
@@ -35,13 +36,13 @@ describe("WsClient", () => {
     expect(c.send({ type: "playground_reset" })).toBe(false);
     sockets[0].open();
     expect(c.isOpen).toBe(false); // waits for Hello
-    sockets[0].onmessage!({ data: JSON.stringify({ type: "hello", protocol_version: 1, threads: 16, active_run: null }) });
+    sockets[0].onmessage!({ data: JSON.stringify({ type: "hello", protocol_version: PROTOCOL_VERSION, threads: 16, active_run: null }) });
     expect(c.isOpen).toBe(true);
     expect(c.versionMismatch).toBeNull();
 
     const started = vi.fn();
     c.on("playground_started", started);
-    sockets[0].onmessage!({ data: JSON.stringify({ type: "playground_started", layout: { inputs: [], outputs: [] }, n_parts: 3, mirrored: true }) });
+    sockets[0].onmessage!({ data: JSON.stringify({ type: "playground_started", layout: { inputs: [], outputs: [] }, n_parts: 3, n_movers: 0, mirrored: true }) });
     expect(started).toHaveBeenCalledWith(expect.objectContaining({ n_parts: 3, mirrored: true }));
 
     const frames = vi.fn();

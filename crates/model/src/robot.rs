@@ -79,6 +79,21 @@ impl PartShape {
         }
     }
 
+    /// This shape reflected across the vertical axis x = 0.
+    pub fn mirrored_x(&self) -> PartShape {
+        match *self {
+            PartShape::Capsule { a, b, radius } => PartShape::Capsule {
+                a: a.mirrored_x(),
+                b: b.mirrored_x(),
+                radius,
+            },
+            PartShape::Circle { center, radius } => PartShape::Circle {
+                center: center.mirrored_x(),
+                radius,
+            },
+        }
+    }
+
     pub fn area(&self) -> f32 {
         match *self {
             PartShape::Capsule { a, b, radius } => {

@@ -45,6 +45,7 @@ pub fn all_robot_names() -> Vec<String> {
 
 pub fn flat_course(x0: f32, x1: f32, y: f32, start_y: f32, goal_x: f32) -> CourseSpec {
     CourseSpec {
+        movers: Vec::new(),
         id: "test-flat".into(),
         name: "test flat".into(),
         terrain: vec![Polyline {
@@ -59,6 +60,7 @@ pub fn flat_course(x0: f32, x1: f32, y: f32, start_y: f32, goal_x: f32) -> Cours
 
 pub fn course_from(points: Vec<Vec<(f32, f32)>>, start: (f32, f32), goal: (f32, f32)) -> CourseSpec {
     CourseSpec {
+        movers: Vec::new(),
         id: "t".into(),
         name: "t".into(),
         terrain: points
@@ -226,6 +228,7 @@ pub fn bumpy_course() -> CourseSpec {
         x += 0.5;
     }
     CourseSpec {
+        movers: Vec::new(),
         id: "bench-bumpy".into(),
         name: "Bench bumpy".into(),
         terrain: vec![Polyline { points }],

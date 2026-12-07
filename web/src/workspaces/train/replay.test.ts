@@ -33,6 +33,7 @@ const course: CourseSpec = {
   goal: { x: 8, y: 0 },
   goal_radius: 0.5,
   role: "train",
+  movers: [],
 };
 
 function header(replayId: number, generation: number, nFrames = 3): ReplayHeader {
@@ -44,6 +45,7 @@ function header(replayId: number, generation: number, nFrames = 3): ReplayHeader
     mirrored: false,
     fps: 60,
     n_parts: 1,
+    n_movers: 0,
     n_frames: nFrames,
     extra: 0,
     robots: [{ frames: nFrames, fitness: 1, result: { end: "reached", reached: true, progress: 1, secs: 1, effort: 0.1, final_x: 8, final_y: 0, posture: 0.1, slip: 0.2, action_change: 0.05 } }],

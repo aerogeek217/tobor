@@ -4,16 +4,29 @@
 
 use crate::rng::{Rng, mix};
 use crate::tuning::Tuning;
-use tobor_model::{CourseRole, CourseSpec, GenParams, Polyline, TerrainFeature, Vec2};
+use std::f64::consts::PI;
+use tobor_model::limits::{
+    MAX_HINGE_DAMPING, MAX_MOVING_PARTS, MAX_RADIUS, MAX_SLIDE_PERIOD, MAX_SLIDE_SPEED, MIN_RADIUS, MIN_SLIDE_PERIOD,
+};
+use tobor_model::{
+    AngleLimits, CourseRole, CourseSpec, GRAVITY, GenParams, Motion, MovingPart, PartShape, Polyline,
+    TERRAIN_HALF_THICKNESS, TerrainFeature, Vec2,
+};
 
-/// Obstacle kinds in canonical order (everything but `Flat`).
-const KINDS: [TerrainFeature; 6] = [
+/// Obstacle kinds in canonical order (everything but `Flat`). The static
+/// kinds come first and keep their positions (and so their bits in the
+/// course id's feature mask): a feature set without moving kinds generates
+/// exactly what it did before the moving kinds existed.
+const KINDS: [TerrainFeature; 9] = [
     TerrainFeature::Slope,
     TerrainFeature::Rough,
     TerrainFeature::Step,
     TerrainFeature::Stairs,
     TerrainFeature::Gap,
     TerrainFeature::Hurdle,
+    TerrainFeature::Platform,
+    TerrainFeature::Seesaw,
+    TerrainFeature::Loose,
 ];
 
 /// Largest total horizontal extent of a course, metres (validation allows
@@ -78,11 +91,17 @@ pub struct Obstacle {
     /// Fraction of the tuned difficulty-1 maximum, in (0, 1]:
     /// `magnitude(difficulty) × f` (see [`Tuning::magnitude_curve`]).
     pub intensity: f32,
-    /// Main dimension, metres: step / riser / hurdle height, gap width, rough
-    /// amplitude, or (for slopes) the rise of the first ramp.
+    /// Main dimension, metres: step / riser / hurdle height, gap or
+    /// platform-pit width, rough amplitude, (for slopes) the rise of the
+    /// first ramp, (for seesaws) the height of the raised end above the
+    /// ground, or (for loose objects) the tallest object's height.
     pub size: f32,
     /// Net change in ground height across the obstacle, metres.
     pub rise: f32,
+    /// Ids of the course's moving parts that belong to this obstacle
+    /// (`CourseSpec::movers`); empty for the static kinds. Every moving part
+    /// lies, and moves, within `x_start..=x_end`.
+    pub movers: Vec<u32>,
 }
 
 /// A generated course plus the list of obstacles it contains.
@@ -100,6 +119,8 @@ struct UnitObstacle {
     intensity: f64,
     size: f64,
     rise: f64,
+    /// Indices into the course's mover plans.
+    movers: std::ops::Range<usize>,
 }
 
 /// Ground under construction, in scales.
@@ -164,6 +185,7 @@ pub(crate) fn layout(params: &GenParams, tuning: &Tuning) -> Layout {
     let mut g = Ground { pts: vec![(-t.back_margin, 0.0)], x: -t.back_margin, h: 0.0 };
     g.to(0.0, 0.0);
     let mut obstacles: Vec<UnitObstacle> = Vec::new();
+    let mut plans: Vec<Plan> = Vec::new();
     let end_limit = len - t.goal_pad;
     let mut x = style.run_up;
     let mut last_end = 0.0f64;
@@ -197,7 +219,7 @@ pub(crate) fn layout(params: &GenParams, tuning: &Tuning) -> Layout {
 
             // Pre-obstacle run-up for gaps.
             let mut ox = x;
-            if kind == TerrainFeature::Gap {
+            if kind == TerrainFeature::Gap || kind == TerrainFeature::Platform {
                 ox = ox.max(last_end + 1.2);
             }
             if ox >= end_limit {
@@ -208,10 +230,17 @@ pub(crate) fn layout(params: &GenParams, tuning: &Tuning) -> Layout {
             let snapshot = (g.pts.len(), g.x, g.h);
             g.to(ox, g.h);
             let h0 = g.h;
-            let built = build(kind, m, &mut r, &mut g, &t, hmax, target_h, d);
-            let post = if kind == TerrainFeature::Gap { 1.5 } else { t.min_flat };
+            let built = if kind.is_moving() {
+                let budget = MAX_MOVING_PARTS.saturating_sub(plans.len());
+                build_moving(kind, m, &mut r, &mut g, &t, hmax, target_h, d, budget)
+            } else {
+                build(kind, m, &mut r, &mut g, &t, hmax, target_h, d).map(|size| (size, Vec::new()))
+            };
+            let post = if kind == TerrainFeature::Gap || kind == TerrainFeature::Platform { 1.5 } else { t.min_flat };
             match built {
-                Some(size) if g.x + post <= end_limit => {
+                Some((size, new_plans)) if g.x + post <= end_limit => {
+                    let first = plans.len();
+                    plans.extend(new_plans);
                     obstacles.push(UnitObstacle {
                         feature: kind,
                         x0: ox,
@@ -219,6 +248,7 @@ pub(crate) fn layout(params: &GenParams, tuning: &Tuning) -> Layout {
                         intensity: m,
                         size,
                         rise: g.h - h0,
+                        movers: first..plans.len(),
                     });
                     last_end = g.x;
                     prev = Some(kind);
@@ -281,6 +311,7 @@ pub(crate) fn layout(params: &GenParams, tuning: &Tuning) -> Layout {
         goal: Vec2::new(m(len), m(goal_h)),
         goal_radius,
         role: CourseRole::Train,
+        movers: plans.iter().enumerate().map(|(i, pl)| pl.to_part(mover_id(i), s, &t)).collect(),
     };
     let obstacles = obstacles
         .into_iter()
@@ -291,6 +322,7 @@ pub(crate) fn layout(params: &GenParams, tuning: &Tuning) -> Layout {
             intensity: o.intensity as f32,
             size: m(o.size),
             rise: m(o.rise),
+            movers: o.movers.map(mover_id).collect(),
         })
         .collect();
     Layout { course, obstacles, params: p }
@@ -497,7 +529,285 @@ fn build(
             }
             Some(hgt)
         }
-        TerrainFeature::Flat => None,
+        // The moving kinds are not generated yet.
+        TerrainFeature::Flat | TerrainFeature::Platform | TerrainFeature::Seesaw | TerrainFeature::Loose => None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Moving kinds
+// ---------------------------------------------------------------------------
+
+/// Id of the moving part made from plan `i` (ids are 1, 2, … in course order).
+fn mover_id(i: usize) -> u32 {
+    i as u32 + 1
+}
+
+fn lerp(a: f64, b: f64, t: f64) -> f64 {
+    a + (b - a) * t
+}
+
+/// Arc tangent from `+ − × ÷ √` only (argument reduction to |x| ≤ tan 15°
+/// and a series), so moving parts are identical on every platform like the
+/// terrain. Accurate to about 1e-12.
+fn atan(x: f64) -> f64 {
+    if x.is_nan() {
+        return 0.0;
+    }
+    if x < 0.0 {
+        return -atan(-x);
+    }
+    if x > 1.0 {
+        return PI / 2.0 - atan(1.0 / x);
+    }
+    const TAN_15: f64 = 0.267_949_192_431_122_7;
+    const SQRT_3: f64 = 1.732_050_807_568_877_2;
+    if x > TAN_15 {
+        // atan x = 30° + atan((√3·x − 1) / (x + √3))
+        return PI / 6.0 + atan((SQRT_3 * x - 1.0) / (x + SQRT_3));
+    }
+    let x2 = x * x;
+    let mut term = x;
+    let mut sum = x;
+    for k in 1..12 {
+        term *= -x2;
+        sum += term / (2 * k + 1) as f64;
+    }
+    sum
+}
+
+/// Arc cosine of `x` in [−1, 1], through [`atan`].
+fn acos(x: f64) -> f64 {
+    let x = x.clamp(-1.0, 1.0);
+    if x <= -1.0 {
+        return PI;
+    }
+    2.0 * atan(((1.0 - x) / (1.0 + x)).sqrt())
+}
+
+/// A moving part as the generator plans it: in robot scales relative to the
+/// ground polyline. [`Plan::to_part`] turns it into metres, where the
+/// terrain's half-thickness (a fixed 0.02 m) and the smallest allowed radius
+/// enter, so moving parts are `scale ×` their plan only up to those few
+/// millimetres. Slide periods scale with `√scale` (time in τ = √(scale/g)).
+#[derive(Debug, Clone)]
+enum Plan {
+    /// A deck sliding across a pit whose walls are at `x_near`/`x_far`, from
+    /// the near rim (height `h_near`) to the far one (`h_far`).
+    Platform { x_near: f64, x_far: f64, h_near: f64, h_far: f64, travel: f64, radius: f64, period_tau: f64 },
+    /// A seesaw resting near end down on flat ground at height `h`, its near
+    /// end's centre at `x_a`, rising at `slope` toward +x.
+    Seesaw { x_a: f64, h: f64, len: f64, slope: f64, offset: f64, radius: f64, damping_rate: f64 },
+    /// A loose ball resting on flat ground at height `h`.
+    Ball { x: f64, h: f64, radius: f64, density: f32 },
+    /// A loose bar lying on flat ground at height `h`, end centres at `x0`
+    /// and `x0 + len`.
+    Bar { x0: f64, len: f64, h: f64, radius: f64, density: f32 },
+}
+
+impl Plan {
+    fn to_part(&self, id: u32, scale: f32, t: &Tuning) -> MovingPart {
+        let s = scale as f64;
+        let lift = TERRAIN_HALF_THICKNESS as f64;
+        let rad = |r: f64| (r * s).clamp(MIN_RADIUS as f64, MAX_RADIUS as f64);
+        let v = |x: f64, y: f64| Vec2::new(x as f32, y as f32);
+        let tau = (s / GRAVITY as f64).sqrt();
+        match *self {
+            Plan::Platform { x_near, x_far, h_near, h_far, travel, radius, period_tau } => {
+                let r = rad(radius);
+                // Wall surfaces, then the deck's ends at each end of its run.
+                let gap = t.platform_end_gap * s;
+                let left = x_near * s + lift + gap;
+                let right_far = x_far * s - lift - gap;
+                let tx = travel * s;
+                let deck = (right_far - left - tx).max(2.0 * r + 1e-3 * s);
+                // Top flush with the near rim's surface.
+                let y = h_near * s + lift - r;
+                let ty = (h_far - h_near) * s;
+                let dist = (tx * tx + ty * ty).sqrt();
+                let mut period = (period_tau * tau).clamp(MIN_SLIDE_PERIOD as f64, MAX_SLIDE_PERIOD as f64);
+                // Stay inside the contract's speed limit, with a margin.
+                period = period.max(PI * dist / (0.99 * MAX_SLIDE_SPEED as f64));
+                MovingPart {
+                    id,
+                    shape: PartShape::Capsule { a: v(left + r, y), b: v(left + deck - r, y), radius: r as f32 },
+                    friction: t.platform_friction,
+                    motion: Motion::Slide { travel: v(tx, ty), period: period as f32 },
+                }
+            }
+            Plan::Seesaw { x_a, h, len, slope, offset, radius, damping_rate } => {
+                let r = rad(radius);
+                let l = len * s;
+                let c = 1.0 / (1.0 + slope * slope).sqrt();
+                let sn = slope * c;
+                let a = (x_a * s, h * s + lift + r);
+                let b = (a.0 + l * c, a.1 + l * sn);
+                let near_arm = (0.5 + offset) * l;
+                let far_arm = (0.5 - offset) * l;
+                let pivot = (a.0 + near_arm * c, a.1 + near_arm * sn);
+                // At rest (angle 0) the near end is on the ground. Turning
+                // clockwise by α levels it, and by α + φ more its far end
+                // reaches the ground: sin φ = near_arm · sin α / far_arm.
+                let alpha = atan(slope);
+                let q = (near_arm * sn / far_arm).min(0.95);
+                let phi = atan(q / (1.0 - q * q).sqrt());
+                let mass = t.seesaw_density as f64 * (l * 2.0 * r + PI * r * r);
+                let inertia = mass * (l * l / 12.0 + (offset * l) * (offset * l));
+                let damping = (damping_rate * inertia / tau).min(MAX_HINGE_DAMPING as f64);
+                MovingPart {
+                    id,
+                    shape: PartShape::Capsule { a: v(a.0, a.1), b: v(b.0, b.1), radius: r as f32 },
+                    friction: t.seesaw_friction,
+                    motion: Motion::Hinge {
+                        pivot: v(pivot.0, pivot.1),
+                        density: t.seesaw_density,
+                        limits: Some(AngleLimits { min: -(alpha + phi) as f32, max: 0.0 }),
+                        damping: damping as f32,
+                    },
+                }
+            }
+            Plan::Ball { x, h, radius, density } => {
+                let r = rad(radius);
+                MovingPart {
+                    id,
+                    shape: PartShape::Circle { center: v(x * s, h * s + lift + r), radius: r as f32 },
+                    friction: t.loose_friction,
+                    motion: Motion::Loose { density },
+                }
+            }
+            Plan::Bar { x0, len, h, radius, density } => {
+                let r = rad(radius);
+                let y = h * s + lift + r;
+                MovingPart {
+                    id,
+                    shape: PartShape::Capsule { a: v(x0 * s, y), b: v((x0 + len) * s, y), radius: r as f32 },
+                    friction: t.loose_friction,
+                    motion: Motion::Loose { density },
+                }
+            }
+        }
+    }
+}
+
+/// Append one moving obstacle starting at the ground's current point: its
+/// ground and the moving parts on it, using at most `budget` parts. Returns
+/// its main dimension and its parts, or `None` if it would be too small to
+/// matter at this difficulty or no part is left in the budget.
+#[allow(clippy::too_many_arguments)]
+fn build_moving(
+    kind: TerrainFeature,
+    m: f64,
+    r: &mut Rng,
+    g: &mut Ground,
+    t: &Tuning,
+    hmax: f64,
+    target: f64,
+    d: f64,
+    budget: usize,
+) -> Option<(f64, Vec<Plan>)> {
+    if m < t.moving_min_intensity || budget == 0 {
+        return None;
+    }
+    // Room left flat at each end of a seesaw or a cluster, beyond the
+    // furthest any part reaches.
+    const MARGIN: f64 = 0.1;
+    let u_dir = r.unit();
+    let (x, h) = (g.x, g.h);
+    match kind {
+        TerrainFeature::Platform => {
+            let deck = lerp(t.platform_deck_easy, t.platform_deck_hard, m);
+            let travel = lerp(t.platform_travel_min, t.platform_travel_max, m) * r.range(0.85, 1.0);
+            let width = deck + travel + 2.0 * t.platform_end_gap;
+            let rise_mag = t.platform_rise_max * m * r.unit();
+            let mut rise = if rise_mag < t.min_feature {
+                0.0
+            } else if choose_up(h, rise_mag, hmax, target, u_dir) {
+                rise_mag
+            } else {
+                -rise_mag
+            };
+            if (h + rise).abs() > hmax {
+                rise = 0.0;
+            }
+            let h2 = h + rise;
+            let floor = h.min(h2) - t.pit_depth;
+            g.to(x, floor);
+            g.to(x + width, floor);
+            g.to(x + width, h2);
+            // Timing, in τ. The deck moves `dist × (1 − cos)/2`: its peak
+            // acceleration is 2π²·dist/P², and it is within `board_gap` of
+            // the near rim for (P/π)·acos(1 − 2·board_gap/dist) each cycle.
+            let dist = (travel * travel + rise * rise).sqrt();
+            let accel = lerp(t.platform_accel_easy, t.platform_accel_hard, m);
+            let window = lerp(t.platform_window_easy, t.platform_window_hard, m);
+            let p_accel = PI * (2.0 * dist / accel).sqrt();
+            let q = t.platform_board_gap / dist;
+            let p_window = if q < 1.0 { PI * window / acos(1.0 - 2.0 * q) } else { 0.0 };
+            let period_tau = p_accel.max(p_window) * r.range(1.0, 1.2);
+            let plan = Plan::Platform {
+                x_near: x,
+                x_far: x + width,
+                h_near: h,
+                h_far: h2,
+                travel,
+                radius: t.platform_radius,
+                period_tau,
+            };
+            Some((width, vec![plan]))
+        }
+        TerrainFeature::Seesaw => {
+            let slope = t.seesaw_slope_max * m * r.range(0.85, 1.0);
+            let mut len = r.range(t.seesaw_len_min, t.seesaw_len_max);
+            let sn = slope / (1.0 + slope * slope).sqrt();
+            if len * sn > t.seesaw_height_max {
+                len = (t.seesaw_height_max / sn).max(2.0);
+            }
+            let c = 1.0 / (1.0 + slope * slope).sqrt();
+            let offset = t.seesaw_offset;
+            let radius = t.seesaw_radius;
+            // Everything it can reach lies within `reach` of the pivot (the
+            // near arm is the longer).
+            let reach = (0.5 + offset) * len + radius;
+            let px = x + MARGIN + reach;
+            let x_a = px - (0.5 + offset) * len * c;
+            g.to(px + reach + MARGIN, h);
+            let damping_rate = lerp(t.seesaw_damping_easy, t.seesaw_damping_hard, m);
+            let plan = Plan::Seesaw { x_a, h, len, slope, offset, radius, damping_rate };
+            Some((len * sn, vec![plan]))
+        }
+        TerrainFeature::Loose => {
+            let tallest_max = t.loose_height_max * m;
+            if tallest_max < t.loose_height_min {
+                return None;
+            }
+            // 1 at the low end, up to `loose_count_max` at difficulty 1; the
+            // mean grows steadily with difficulty.
+            let extra = ((t.loose_count_max - 1) as f64 * d * r.unit() + 0.5) as usize;
+            let n = (1 + extra).min(t.loose_count_max).min(budget);
+            let density = lerp(t.loose_density_easy as f64, t.loose_density_hard as f64, m) as f32;
+            let mut plans = Vec::with_capacity(n);
+            let mut cur = x + MARGIN;
+            let mut tallest = 0.0f64;
+            for i in 0..n {
+                if i > 0 {
+                    cur += r.range(t.loose_gap_min, t.loose_gap_max);
+                }
+                let hgt = (tallest_max * r.range(0.6, 1.0)).max(t.loose_height_min);
+                let radius = 0.5 * hgt;
+                tallest = tallest.max(hgt);
+                if r.chance(t.loose_ball_prob) {
+                    plans.push(Plan::Ball { x: cur + radius, h, radius, density });
+                    cur += hgt;
+                } else {
+                    let len = r.range(t.loose_bar_len_min, t.loose_bar_len_max);
+                    plans.push(Plan::Bar { x0: cur + radius, len, h, radius, density });
+                    cur += len + hgt;
+                }
+            }
+            g.to(cur + MARGIN, h);
+            Some((tallest, plans))
+        }
+        _ => None,
     }
 }
 
@@ -525,4 +835,22 @@ fn clean(pts: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
         out.push(p);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn series_atan_and_acos_match_std() {
+        for i in -2000..=2000 {
+            let x = i as f64 / 100.0;
+            assert!((atan(x) - x.atan()).abs() < 1e-12, "atan({x})");
+        }
+        for i in -1000..=1000 {
+            let x = i as f64 / 1000.0;
+            assert!((acos(x) - x.acos()).abs() < 1e-7, "acos({x})");
+        }
+        assert_eq!(atan(f64::NAN), 0.0);
+    }
 }

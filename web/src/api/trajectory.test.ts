@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { decodeTrajectory, encodeTrajectory, TrajectoryError } from "./trajectory";
-import { TRAJ_KIND_PLAYGROUND, TRAJ_KIND_REPLAY, TRAJ_MAGIC } from "./types";
+import { TRAJ_HEADER_BYTES, TRAJ_KIND_PLAYGROUND, TRAJ_KIND_REPLAY, TRAJ_MAGIC } from "./types";
 
 function synthetic(nRobots: number, nFrames: number, nParts: number, extra: number) {
   const stride = 3 * nParts + extra;
@@ -16,9 +16,9 @@ describe("trajectory decoder", () => {
     const data = synthetic(3, 4, 2, 5);
     const buf = encodeTrajectory({ id: 42, nRobots: 3, nParts: 2, nFrames: 4, extra: 5, fps: 60, kind: TRAJ_KIND_REPLAY }, data);
     expect(new DataView(buf).getUint32(0, true)).toBe(TRAJ_MAGIC);
-    expect(String.fromCharCode(...new Uint8Array(buf, 0, 4))).toBe("TRJ1");
+    expect(String.fromCharCode(...new Uint8Array(buf, 0, 4))).toBe("TRJ2");
     const t = decodeTrajectory(buf);
-    expect(t.header).toEqual({ id: 42, nRobots: 3, nParts: 2, nFrames: 4, extra: 5, fps: 60, kind: 0 });
+    expect(t.header).toEqual({ id: 42, nRobots: 3, nParts: 2, nFrames: 4, extra: 5, fps: 60, kind: 0, nMovers: 0 });
     expect(t.stride).toBe(11);
     expect(t.isReplay).toBe(true);
     // robot 2, frame 3, part 1 → k = 3,4,5
@@ -55,5 +55,34 @@ describe("trajectory decoder", () => {
     new DataView(bad).setUint32(0, 0xdeadbeef, true);
     expect(() => decodeTrajectory(bad)).toThrow(/magic/);
     expect(() => decodeTrajectory(new ArrayBuffer(8))).toThrow(TrajectoryError);
+  });
+
+  it("reads format 2: moving-part transforms between the part transforms and the extras", () => {
+    // The contract's own example (protocol.rs tests): 3 robots, 5 parts,
+    // 11 frames, 4 extras, 2 moving parts → stride 15 + 6 + 4 = 25.
+    const nRobots = 3, nParts = 5, nFrames = 11, extra = 4, nMovers = 2;
+    const stride = 3 * nParts + 3 * nMovers + extra;
+    const data = new Float32Array(nRobots * nFrames * stride);
+    for (let i = 0; i < data.length; i++) data[i] = i;
+    const buf = encodeTrajectory({ id: 7, nRobots, nParts, nFrames, extra, fps: 60, kind: TRAJ_KIND_REPLAY, nMovers }, data);
+    expect(TRAJ_HEADER_BYTES).toBe(40);
+    expect(buf.byteLength).toBe(40 + 4 * nRobots * nFrames * 25);
+    const dv = new DataView(buf);
+    expect(dv.getUint32(32, true)).toBe(2);
+    expect(dv.getUint32(36, true)).toBe(0);
+    const t = decodeTrajectory(buf);
+    expect(t.header.nMovers).toBe(2);
+    expect(t.stride).toBe(25);
+    const base = (2 * nFrames + 3) * 25; // robot 2, frame 3
+    expect(Array.from(t.transforms(2, 3))).toEqual(Array.from({ length: 15 }, (_, k) => base + k));
+    expect(Array.from(t.movers(2, 3))).toEqual(Array.from({ length: 6 }, (_, k) => base + 15 + k));
+    expect(Array.from(t.extra(2, 3))).toEqual(Array.from({ length: 4 }, (_, k) => base + 21 + k));
+    // Truncation counts the moving parts too.
+    expect(() => decodeTrajectory(buf.slice(0, buf.byteLength - 4))).toThrow(TrajectoryError);
+  });
+  it("names a format-1 message as such", () => {
+    const buf = encodeTrajectory({ id: 0, nRobots: 1, nParts: 1, nFrames: 1, extra: 0, fps: 60, kind: 0 }, [1, 2, 3]);
+    new DataView(buf).setUint32(0, 0x314a5254, true);
+    expect(() => decodeTrajectory(buf)).toThrow(/format 1/);
   });
 });

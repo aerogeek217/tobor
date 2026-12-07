@@ -1,13 +1,15 @@
 //! Writes `target/terrain-gallery.html`: inline SVG drawings of generated
 //! courses for several difficulties, seeds and robot scales, drawn to scale
-//! with start/goal markers and a box the robot's height.
+//! with start/goal markers and a box the robot's height. Moving parts are
+//! drawn where they start, with where a platform travels to and where a
+//! seesaw turns to.
 //!
 //! `cargo run -p tobor-terrain --example gallery`
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::time::Instant;
-use tobor_model::{GenParams, TerrainFeature, validate_course};
+use tobor_model::{GenParams, Motion, MovingPart, PartShape, TerrainFeature, Vec2, validate_course};
 use tobor_terrain::{Layout, Tuning, generate_layout};
 
 const WIDTH_PX: f64 = 1100.0;
@@ -22,6 +24,9 @@ fn short(f: TerrainFeature) -> &'static str {
         TerrainFeature::Stairs => "stairs",
         TerrainFeature::Gap => "gap",
         TerrainFeature::Hurdle => "hurdle",
+        TerrainFeature::Platform => "platform",
+        TerrainFeature::Seesaw => "seesaw",
+        TerrainFeature::Loose => "loose",
     }
 }
 
@@ -37,10 +42,18 @@ fn svg(layout: &Layout) -> String {
         ymin = ymin.min(p.y as f64);
         ymax = ymax.max(p.y as f64);
     }
+    for m in &c.movers {
+        let bb = m.shape.bounds();
+        ymax = ymax.max(bb.max.y as f64);
+        if let Motion::Slide { travel, .. } = m.motion {
+            ymax = ymax.max((bb.max.y + travel.y) as f64);
+        }
+    }
     ymax = ymax.max(c.start.y as f64 + s * 1.6);
     let pad = 0.3 * s;
-    let (ymin, ymax) = (ymin - pad, ymax + pad);
     let k = WIDTH_PX / (xmax - xmin);
+    // Room above for the labels (14 px).
+    let (ymin, ymax) = (ymin - pad, (ymax + pad).max(ymax + 14.0 / k));
     let hpx = ((ymax - ymin) * k).ceil();
     let px = |x: f64| (x - xmin) * k;
     let py = |y: f64| (ymax - y) * k;
@@ -71,14 +84,21 @@ fn svg(layout: &Layout) -> String {
         r#"<path d="{path}L{:.2},{hpx} L0,{hpx} Z" class="earth"/><path d="{path}" class="ground"/>"#,
         px(xmax)
     );
+    // Moving parts.
+    for m in &c.movers {
+        draw_mover(&mut o, m, &px, &py, k);
+    }
     // Obstacle labels.
     for ob in &layout.obstacles {
         let mid = (ob.x_start + ob.x_end) as f64 / 2.0;
-        let top = pts
+        let mut top = pts
             .iter()
             .filter(|p| (p.x as f64) >= ob.x_start as f64 - 1e-4 && (p.x as f64) <= ob.x_end as f64 + 1e-4)
             .map(|p| p.y as f64)
             .fold(f64::NEG_INFINITY, f64::max);
+        for &id in &ob.movers {
+            top = top.max(c.movers[id as usize - 1].shape.bounds().max.y as f64);
+        }
         let _ = write!(
             o,
             r#"<text x="{:.1}" y="{:.1}" class="lbl">{} {:.2}</text>"#,
@@ -119,6 +139,64 @@ fn svg(layout: &Layout) -> String {
     o
 }
 
+/// One shape as SVG: a capsule is a round-capped line as thick as it is.
+fn shape_svg(shape: &PartShape, off: Vec2, class: &str, px: &dyn Fn(f64) -> f64, py: &dyn Fn(f64) -> f64, k: f64) -> String {
+    match *shape {
+        PartShape::Capsule { a, b, radius } => format!(
+            r#"<line x1="{:.1}" y1="{:.1}" x2="{:.1}" y2="{:.1}" stroke-width="{:.2}" class="{class}"/>"#,
+            px((a.x + off.x) as f64),
+            py((a.y + off.y) as f64),
+            px((b.x + off.x) as f64),
+            py((b.y + off.y) as f64),
+            (2.0 * radius as f64 * k).max(1.0)
+        ),
+        PartShape::Circle { center, radius } => format!(
+            r#"<circle cx="{:.1}" cy="{:.1}" r="{:.2}" class="{class}"/>"#,
+            px((center.x + off.x) as f64),
+            py((center.y + off.y) as f64),
+            (radius as f64 * k).max(0.5)
+        ),
+    }
+}
+
+/// A moving part where it starts; a platform also where it travels to (with
+/// an arrow), a seesaw also turned to its lower limit and its pivot.
+fn draw_mover(o: &mut String, m: &MovingPart, px: &dyn Fn(f64) -> f64, py: &dyn Fn(f64) -> f64, k: f64) {
+    let zero = Vec2::new(0.0, 0.0);
+    match m.motion {
+        Motion::Slide { travel, period } => {
+            o.push_str(&shape_svg(&m.shape, travel, "mover ghost", px, py, k));
+            let c = m.shape.center();
+            let _ = write!(
+                o,
+                r#"<line x1="{:.1}" y1="{:.1}" x2="{:.1}" y2="{:.1}" class="travel"><title>slides {:.2} m in {:.1} s and back</title></line>"#,
+                px(c.x as f64),
+                py(c.y as f64),
+                px((c.x + travel.x) as f64),
+                py((c.y + travel.y) as f64),
+                travel.length(),
+                period / 2.0
+            );
+            o.push_str(&shape_svg(&m.shape, zero, "mover slide", px, py, k));
+        }
+        Motion::Hinge { pivot, limits, .. } => {
+            if let (Some(lim), PartShape::Capsule { a, b, radius }) = (limits, m.shape) {
+                let (sn, cs) = lim.min.sin_cos();
+                let rot = |p: Vec2| {
+                    let d = p - pivot;
+                    Vec2::new(pivot.x + d.x * cs - d.y * sn, pivot.y + d.x * sn + d.y * cs)
+                };
+                let turned = PartShape::Capsule { a: rot(a), b: rot(b), radius };
+                o.push_str(&shape_svg(&turned, zero, "mover ghost", px, py, k));
+            }
+            o.push_str(&shape_svg(&m.shape, zero, "mover hinge", px, py, k));
+            let _ = write!(o, r#"<circle cx="{:.1}" cy="{:.1}" r="2.5" class="pivot"/>"#, px(pivot.x as f64), py(pivot.y as f64));
+        }
+        Motion::Turn { .. } => o.push_str(&shape_svg(&m.shape, zero, "mover hinge", px, py, k)),
+        Motion::Loose { .. } => o.push_str(&shape_svg(&m.shape, zero, "mover loose", px, py, k)),
+    }
+}
+
 fn card(layout: &Layout, title: &str) -> String {
     let c = &layout.course;
     let issues = validate_course(c);
@@ -127,11 +205,12 @@ fn card(layout: &Layout, title: &str) -> String {
     kinds.sort();
     kinds.dedup();
     format!(
-        r#"<div class="card"><div class="hd"><b>{title}</b> <span>{} · {} obstacles ({}) · {} pts · net rise {:+.2} m · goal {:.1} m{}</span></div>{}</div>"#,
+        r#"<div class="card"><div class="hd"><b>{title}</b> <span>{} · {} obstacles ({}) · {} pts{} · net rise {:+.2} m · goal {:.1} m{}</span></div>{}</div>"#,
         c.id,
         layout.obstacles.len(),
         if kinds.is_empty() { "none".to_string() } else { kinds.join(", ") },
         c.point_count(),
+        if c.movers.is_empty() { String::new() } else { format!(" · {} moving parts", c.movers.len()) },
         c.goal.y - c.start.y,
         c.goal.x - c.start.x,
         if errs > 0 { format!(" · <em>{errs} validation errors</em>") } else { String::new() },
@@ -141,7 +220,7 @@ fn card(layout: &Layout, title: &str) -> String {
 
 fn main() {
     let tuning = Tuning::default();
-    let all = TerrainFeature::ALL.to_vec();
+    let all = TerrainFeature::STATIC.to_vec();
     let seeds = [1u32, 2, 3];
     let diffs = [0.0f32, 0.25, 0.5, 0.75, 1.0];
     let scales = [(0.5f32, "rover-sized, scale 0.5 m"), (1.55f32, "biped-sized, scale 1.55 m")];
@@ -176,10 +255,30 @@ fn main() {
         }
     }
     let _ = write!(body, "<h2>Single features at difficulty 1 (scale 1.55 m)</h2>");
-    for f in TerrainFeature::ALL {
+    for f in TerrainFeature::STATIC {
         let p = GenParams { seed: 7, difficulty: 1.0, scale: 1.55, length: LENGTH_SCALES * 1.55, features: vec![f] };
         let l = generate_layout(&p, &tuning);
         body.push_str(&card(&l, &format!("only {}", short(f))));
+    }
+    let _ = write!(body, "<h2>Moving kinds, one at a time</h2>");
+    for f in TerrainFeature::MOVING {
+        for (scale, label) in scales {
+            let _ = write!(body, "<h3>only {} ({label})</h3>", short(f));
+            for d in [0.4f32, 0.7, 1.0] {
+                let p = GenParams { seed: 7, difficulty: d, scale, length: LENGTH_SCALES * scale, features: vec![f] };
+                let l = generate_layout(&p, &tuning);
+                body.push_str(&card(&l, &format!("d = {d:.1}")));
+            }
+        }
+    }
+    let _ = write!(body, "<h2>Every kind, static and moving (scale 1.0 m)</h2>");
+    for d in [0.5f32, 0.75, 1.0] {
+        let _ = write!(body, "<h3>difficulty {d:.2}</h3>");
+        for seed in seeds {
+            let p = GenParams { seed, difficulty: d, scale: 1.0, length: LENGTH_SCALES, features: TerrainFeature::ALL.to_vec() };
+            let l = generate_layout(&p, &tuning);
+            body.push_str(&card(&l, &format!("seed {seed}")));
+        }
     }
     let _ = write!(body, "<h2>Same seed, rising difficulty (seed 11, scale 1.0 m)</h2>");
     for i in 0..=10 {
@@ -212,9 +311,17 @@ svg.course {{ display:block; margin-top:4px; }}
 .pole {{ stroke:var(--fg); stroke-width:1.5; }}
 .flag {{ fill:#dc2626; }}
 .lbl {{ font-size:10px; fill:var(--muted); text-anchor:middle; }}
+.mover {{ fill:none; stroke-linecap:round; }}
+circle.mover {{ stroke:none; }}
+.slide {{ stroke:#7c3aed; }} circle.slide {{ fill:#7c3aed; }}
+.hinge {{ stroke:#0891b2; }} circle.hinge {{ fill:#0891b2; }}
+.loose {{ stroke:#ea580c; }} circle.loose {{ fill:#ea580c; }}
+.ghost {{ stroke:var(--muted); stroke-opacity:.35; }} circle.ghost {{ fill:var(--muted); fill-opacity:.35; }}
+.travel {{ stroke:#7c3aed; stroke-width:1; stroke-dasharray:4 3; }}
+.pivot {{ fill:var(--card); stroke:var(--fg); stroke-width:1; }}
 </style></head><body>
 <h1>Tobor terrain gallery</h1>
-<p>Each drawing is to scale with equal axes; faint grid lines are one robot scale apart. Blue box: the robot's height at the start. Green dot: start. Red flag and dashed circle: goal and goal radius. Labels give each obstacle's main size in metres (height, gap width, amplitude, or ramp rise). Courses are {LENGTH_SCALES} scales long. Generation time: {:.1} µs per course.</p>
+<p>Each drawing is to scale with equal axes; faint grid lines are one robot scale apart. Blue box: the robot's height at the start. Green dot: start. Red flag and dashed circle: goal and goal radius. Labels give each obstacle's main size in metres (height, gap or platform-pit width, amplitude, ramp rise, seesaw raised-end height, or tallest loose object). Moving parts: purple, a sliding platform where it starts, with a dashed line and a faint copy where it travels to; teal, a seesaw at rest with a faint copy at its lower limit and its pivot; orange, loose balls and bars. Courses are {LENGTH_SCALES} scales long. Generation time: {:.1} µs per course.</p>
 {body}
 </body></html>"#,
         per * 1e6

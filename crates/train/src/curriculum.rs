@@ -157,7 +157,7 @@ mod tests {
 
     fn terrain(start: f32, max: f32, auto: bool) -> TerrainConfig {
         TerrainConfig {
-            features: tobor_model::TerrainFeature::ALL.to_vec(),
+            features: tobor_model::TerrainFeature::STATIC.to_vec(),
             course_length_scales: 10.0,
             start_difficulty: start,
             max_difficulty: max,

@@ -157,7 +157,11 @@ pub fn replay(req: &ReplayRequest) -> Result<ReplayData, TrainError> {
         terminate: true,
     };
     let n_parts = robot_bp.n_parts();
-    let tf = 3 * n_parts;
+    let n_movers = course_bp.n_movers();
+    // Positions per robot-frame: the parts, then the moving parts
+    // (trajectory format 2). Every robot has its own copy of the moving
+    // parts.
+    let tf = 3 * n_parts + 3 * n_movers;
 
     let (recs, extra): (Vec<Recorded>, usize) = match req.who {
         ReplayWho::Champion => {
@@ -173,7 +177,7 @@ pub fn replay(req: &ReplayRequest) -> Result<ReplayData, TrainError> {
             let push = |ep: &Episode, o: &[f32], data: &mut Vec<f32>| {
                 let base = data.len();
                 data.resize(base + stride, 0.0);
-                ep.write_transforms(&mut data[base..base + tf]);
+                ep.write_frame(&mut data[base..base + tf]);
                 mlp.forward_trace(&params, o, &mut data[base + tf..base + stride]);
             };
             drive(&mut ep, &mut obs, &mut act, None, |ep, o, a| {
@@ -231,7 +235,7 @@ pub fn replay(req: &ReplayRequest) -> Result<ReplayData, TrainError> {
                         if ep.ticks() % SWARM_FRAME_TICKS == 0 {
                             let base = data.len();
                             data.resize(base + tf, 0.0);
-                            ep.write_transforms(&mut data[base..]);
+                            ep.write_frame(&mut data[base..]);
                         }
                         policy.act(o, a);
                     })
@@ -240,7 +244,7 @@ pub fn replay(req: &ReplayRequest) -> Result<ReplayData, TrainError> {
                     // frame when the episode ended between samples.
                     let base = data.len();
                     data.resize(base + tf, 0.0);
-                    ep.write_transforms(&mut data[base..]);
+                    ep.write_frame(&mut data[base..]);
                     Ok(Recorded {
                         frames: data.len() / tf,
                         data,
@@ -268,6 +272,7 @@ pub fn replay(req: &ReplayRequest) -> Result<ReplayData, TrainError> {
         }
     }
     let traj = TrajHeader {
+        n_movers: n_movers as u32,
         id: req.replay_id,
         n_robots: recs.len() as u32,
         n_parts: n_parts as u32,
@@ -278,6 +283,7 @@ pub fn replay(req: &ReplayRequest) -> Result<ReplayData, TrainError> {
     };
     let bytes = encode_trajectory(&traj, &data);
     let header = ReplayHeader {
+        n_movers: n_movers as u32,
         replay_id: req.replay_id,
         run_id: req.run_id.to_string(),
         generation: req.generation,

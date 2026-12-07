@@ -7,6 +7,7 @@ import { useCourseEditor } from "./courseStore";
 import { isDirty, type DocSlice } from "./docStore";
 import { clone, emptyRobot, newCourseId, newRobotId } from "../model/robot";
 import { emptyCourse } from "../model/course";
+import { withMovers } from "../model/movers";
 
 const app = () => useApp.getState();
 
@@ -166,15 +167,28 @@ export async function deleteRobot(id: string, name: string) {
 export function newCourse() {
   if (!confirmDiscard("course")) return;
   useCourseEditor.getState().load(emptyCourse(newCourseId(), "Untitled course"), false);
-  useCourseEditor.setState({ selection: [], serverIssues: [] });
+  useCourseEditor.setState({ selection: [], moverSelection: [], serverIssues: [] });
   app().setWorkspace("course");
+}
+
+/** Add a starter course that is not in the library, and make it the current course. */
+export async function addStarterCourse(course: CourseSpec): Promise<boolean> {
+  try {
+    const saved = await backendOrThrow().putCourse(course);
+    await app().refreshLibrary();
+    app().toast(`Added “${saved.name}” to the library.`, "ok");
+  } catch (e) {
+    reportError(e);
+    return false;
+  }
+  return openCourse(course.id);
 }
 
 /** Replace the editor content with an unsaved course (e.g. a generated one). */
 export function loadUnsavedCourse(c: CourseSpec): boolean {
   if (!confirmDiscard("course")) return false;
-  useCourseEditor.getState().load(c, false);
-  useCourseEditor.setState({ selection: [], serverIssues: [] });
+  useCourseEditor.getState().load(withMovers(c), false);
+  useCourseEditor.setState({ selection: [], moverSelection: [], serverIssues: [] });
   return true;
 }
 
@@ -186,8 +200,8 @@ export async function openCourse(id: string, opts: { stay?: boolean } = {}): Pro
   try {
     if (ed.history.present.id !== id) {
       const c = await backendOrThrow().getCourse(id);
-      useCourseEditor.getState().load(c, true);
-      useCourseEditor.setState({ selection: [], serverIssues: [] });
+      useCourseEditor.getState().load(withMovers(c), true);
+      useCourseEditor.setState({ selection: [], moverSelection: [], serverIssues: [] });
     }
     if (!stay) app().setWorkspace("course");
     return true;

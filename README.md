@@ -25,22 +25,28 @@ cargo run --release -p tobor-server
 Then open <http://127.0.0.1:7717>. The server listens on this machine only.
 Your robots, courses and trained brains are stored in `./data`; the
 starter robots and courses come from `./presets`. A new library starts with
-all of them. A starter robot your library does not have (one added in a later
-version, or one you deleted) can be added with the + button above the robot
-list.
+all of them. A starter robot or course your library does not have (one added
+in a later version, or one you deleted) can be added with the + button above
+the robot list or the course list.
 
 ## Use
 
 The four tabs are the steps, left to right:
 
 1. **Robots** — design a body (or open a starter one) and test drive it.
-2. **Courses** — draw terrain with a start and a goal and save it.
+2. **Courses** — draw terrain with a start and a goal and save it. A course
+   can also hold moving parts, placed with the Moving part tool: a bar or a
+   ball that slides back and forth, turns steadily, swings on a pivot (a
+   seesaw) or lies loose. "Preview motion" plays the sliding and turning
+   ones.
 3. **Train** — train a brain for the selected robot. You choose what it
    practises on: generated terrain (fresh every generation, so it learns to
    cope with terrain in general), any of your saved courses, or both. Saved
    courses you leave unticked are never practised on and are used to test it.
    Brains are saved automatically; a new one never replaces another, and you
    can train any of them more later. One brain trains at a time.
+   Generated terrain can include moving platforms, seesaws and loose
+   things; these kinds are off unless you tick them.
    Switch on "Tune the body" to let training also adjust the robot's
    proportions (bone lengths, thickness, weight, motors, joint limits,
    sensors) within limits you set. The parts themselves never change, and

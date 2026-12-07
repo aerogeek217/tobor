@@ -3,6 +3,8 @@
 // champions, 30 for swarms; angles take the short
 // way round).
 import type { Trajectory } from "../../api/trajectory";
+import type { MovingPart } from "../../api/types";
+import { mirroredMover, scheduledTransform } from "../../model/movers";
 
 export const SPEEDS = [0.25, 0.5, 1, 2, 4] as const;
 
@@ -121,6 +123,47 @@ export function interpolatePose(traj: Trajectory, robot: number, seconds: number
     buf[o + 2] = lerpAngle(A[o + 2], B[o + 2], a);
   }
   return buf;
+}
+
+/**
+ * Interpolated moving-part transforms (x, y, angle per moving part) of one
+ * robot's world at time `seconds`, into `out`. Like the pose, frames past
+ * the robot's valid count hold its last valid frame.
+ */
+export function interpolateMovers(traj: Trajectory, robot: number, seconds: number, validFrames: number, out?: Float32Array): Float32Array {
+  const n = traj.header.nMovers;
+  const buf = out && out.length >= 3 * n ? out : new Float32Array(3 * n);
+  if (n === 0) return buf;
+  const valid = Math.max(1, Math.min(validFrames, traj.header.nFrames));
+  const { i0, i1, a } = frameBlend(seconds, traj.header.fps, valid);
+  const A = traj.movers(robot, i0);
+  const B = traj.movers(robot, i1);
+  for (let k = 0; k < n; k++) {
+    const o = 3 * k;
+    buf[o] = A[o] + (B[o] - A[o]) * a;
+    buf[o + 1] = A[o + 1] + (B[o + 1] - A[o + 1]) * a;
+    buf[o + 2] = lerpAngle(A[o + 2], B[o + 2], a);
+  }
+  return buf;
+}
+
+/**
+ * Puts every sliding and turning part of `pose` (a trajectory's moving-part
+ * transforms) where its schedule has it at time `seconds`. Scheduled parts
+ * follow the clock in every robot's world, so this is what keeps them moving
+ * in a swarm after the robot whose moving parts are drawn has finished and
+ * its frames only repeat. Swinging and loose parts are left as they are.
+ * `mirrored`: the replay ran on the mirrored course, whose transforms apply
+ * to the mirrored parts.
+ */
+export function scheduleMovers(pose: Float32Array, movers: readonly MovingPart[], mirrored: boolean, seconds: number): void {
+  movers.forEach((m, k) => {
+    const tf = scheduledTransform(mirrored ? mirroredMover(m) : m, seconds);
+    if (!tf || 3 * k + 2 >= pose.length) return;
+    pose[3 * k] = tf[0];
+    pose[3 * k + 1] = tf[1];
+    pose[3 * k + 2] = tf[2];
+  });
 }
 
 /** Interpolated `extra` block (activations) at time `seconds`, into `out`. */

@@ -117,8 +117,8 @@ async fn run_lifecycle_broadcasts_and_persistence() {
             assert_eq!(stats.validation_trained.n, tobor_model::VALIDATION_TRAINED_MIN);
             assert_eq!(stats.validation_bins.len(), tobor_train::VALIDATION_BINS);
             assert_eq!(stats.validation_bins.iter().map(|b| b.n).sum::<u32>(), stats.validation.n);
-            // Presets: ledges and westward are test courses.
-            assert_eq!(stats.test.unwrap().n, 2);
+            // Presets: ledges, moving-parts and westward are test courses.
+            assert_eq!(stats.test.unwrap().n, 3);
             stats.validation_trained.completion
         }
         other => panic!("expected eval, got {other:?}"),
@@ -540,7 +540,7 @@ async fn replays() {
         difficulty: 0.3,
         scale: 0.6,
         length: 4.0,
-        features: TerrainFeature::ALL.to_vec(),
+        features: TerrainFeature::STATIC.to_vec(),
     };
     let (h, th, _) = replay(
         &mut c,
@@ -667,7 +667,7 @@ async fn library_edits_reach_the_trainer() {
             _ => None,
         })
         .await;
-    assert_eq!(e.test.unwrap().n, 3);
+    assert_eq!(e.test.unwrap().n, 4);
 
     // And deleting it removes it again.
     let res = reqwest::Client::new()
@@ -677,7 +677,7 @@ async fn library_edits_reach_the_trainer() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
     c.until(T, |m| match m {
-        ServerMsg::Eval { stats } if stats.test.map(|t| t.n) == Some(2) => Some(()),
+        ServerMsg::Eval { stats } if stats.test.map(|t| t.n) == Some(3) => Some(()),
         _ => None,
     })
     .await;
@@ -805,7 +805,7 @@ async fn practice_only_run_over_the_websocket() {
     assert_eq!(ids, vec!["flat-run"]);
     // Every other saved course is held out, whatever its role.
     let held: Vec<_> = e.test_courses.iter().map(|c| c.course_id.clone().unwrap()).collect();
-    assert_eq!(held, vec!["ledges", "rolling-hills", "westward"]);
+    assert_eq!(held, vec!["ledges", "moving-parts", "rolling-hills", "westward"]);
     let g = wait_gen(&mut c, 3).await;
     assert_eq!(g.episodes, 17); // 16 candidates + the champion, one course
     assert_eq!(g.difficulty, 0.0);

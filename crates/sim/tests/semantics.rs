@@ -571,6 +571,7 @@ fn rangefinder_reads_known_geometry() {
     .unwrap();
     let b = RobotBlueprint::new(&spec, &BrainSpec { hidden: vec![], clock_hz: 0.0 }).unwrap();
     let cs = CourseSpec {
+        movers: Vec::new(),
         id: "wall".into(),
         name: "wall".into(),
         terrain: vec![
@@ -775,6 +776,7 @@ fn gait_quality_measures() {
         p.friction = 0.02;
     }
     let slope = CourseSpec {
+        movers: Vec::new(),
         id: "slope".into(),
         name: "slope".into(),
         terrain: vec![Polyline {

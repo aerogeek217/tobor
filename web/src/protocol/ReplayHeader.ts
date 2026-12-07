@@ -20,7 +20,12 @@ course: CourseSpec,
 /**
  * True if the simulation ran on the mirrored course; see the module docs.
  */
-mirrored: boolean, fps: number, n_parts: number, n_frames: number, extra: number, 
+mirrored: boolean, fps: number, n_parts: number, 
+/**
+ * Moving parts of the course (`course.movers.len()`), as in the binary
+ * message's header.
+ */
+n_movers: number, n_frames: number, extra: number, 
 /**
  * One entry per robot in the binary message, in order.
  */

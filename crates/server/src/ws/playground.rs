@@ -106,6 +106,7 @@ pub async fn start(session: &mut Session, robot: RobotSpec, course: CourseSpec) 
     session.out.send(&ServerMsg::PlaygroundStarted {
         layout: robot_bp.layout().clone(),
         n_parts: robot_bp.n_parts() as u32,
+        n_movers: course_bp.n_movers() as u32,
         mirrored: course_bp.mirrored(),
     });
 
@@ -197,9 +198,11 @@ fn simulate(
     };
     let mut ep = Episode::new(&robot, &course, &opts);
     let n_parts = ep.n_parts();
+    let n_movers = ep.n_movers();
     let n_in = ep.n_inputs();
     let n_out = ep.n_outputs();
     let header = TrajHeader {
+        n_movers: n_movers as u32,
         id: 0,
         n_robots: 1,
         n_parts: n_parts as u32,
@@ -250,9 +253,11 @@ fn simulate(
             ep = Episode::new(&robot, &course, &opts);
         }
 
-        ep.write_transforms(&mut data[..3 * n_parts]);
-        ep.observe(&mut data[3 * n_parts..3 * n_parts + n_in]);
-        data[3 * n_parts + n_in..].copy_from_slice(&actions);
+        // Part transforms, moving-part transforms, observation, actions.
+        let tf = 3 * (n_parts + n_movers);
+        ep.write_frame(&mut data[..tf]);
+        ep.observe(&mut data[tf..tf + n_in]);
+        data[tf + n_in..].copy_from_slice(&actions);
         bytes.clear();
         bytes.extend_from_slice(&header_bytes);
         for v in &data {

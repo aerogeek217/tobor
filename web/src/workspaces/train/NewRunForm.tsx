@@ -3,7 +3,7 @@
 // Labels and controls only; explanations are tooltips.
 import { useEffect, useMemo, useState } from "react";
 import type { BodyTuning, TerrainFeature, TrainConfig } from "../../api/types";
-import { ALL_TERRAIN_FEATURES } from "../../api/types";
+import { ALL_TERRAIN_FEATURES, MOVING_TERRAIN_FEATURES } from "../../api/types";
 import { NumberField, Switch } from "../../components/fields";
 import { Icon } from "../../components/icons";
 import { IssuesList } from "../../components/IssuesList";
@@ -215,7 +215,7 @@ export function NewBrainDialog({ sync }: { sync: TrainSync }) {
                 <div className="chip-list">
                   {ALL_TERRAIN_FEATURES.map((f) => (
                     <Tip key={f} text={FEATURE_HELP[f].help}>
-                      <label className={`chip-check${form.features.includes(f) || f === "flat" ? " on" : ""}${f === "flat" ? " locked" : ""}`}>
+                      <label className={`chip-check${form.features.includes(f) || f === "flat" ? " on" : ""}${f === "flat" ? " locked" : ""}${MOVING_TERRAIN_FEATURES.includes(f) ? " moving" : ""}`}>
                         <input type="checkbox" checked={form.features.includes(f) || f === "flat"} disabled={f === "flat"} onChange={(e) => toggleFeature(f, e.target.checked)} />
                         {FEATURE_HELP[f].label}
                       </label>

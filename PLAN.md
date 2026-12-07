@@ -323,7 +323,7 @@ are taken by other programs on this machine.)
 
 ## Later phases
 
-- Moving terrain: seesaws, loose boxes, moving platforms.
+- Moving course parts — the phase after body tuning, described at the end.
 - Shortest-path progress field for winding or vertical courses.
 - Failure heatmap on the terrain; milestone highlight reel.
 - Self-collision option; pistons and springs; welded compound parts.
@@ -442,3 +442,100 @@ generations per minute, dog 17.7 against 19.0 (physics steps per second
 −26 % for the dog, offset by shorter episodes). A fixed-body run gives the
 same log, line for line (timing fields aside), as before this stage
 (rover 20 and Walker 15 generations, seed 3).
+
+## Moving course parts
+
+A course may hold moving parts besides its static terrain: things a robot
+has to ride, balance on, push or get past. The contract is `MovingPart` in
+`crates/model/src/course.rs` (`CourseSpec::movers`; empty = today's course,
+bit for bit).
+
+**What a moving part is.** A bar (capsule) or a ball (circle), the same two
+shapes robots are made of, drawn where it is at the start of an attempt, with
+one of four motions:
+
+- *slide*: a platform that travels in a straight line to a second position and
+  back, smoothly, in a set time. Nothing can push it.
+- *turn*: a bar that turns steadily about a pivot. Nothing can push it.
+- *hinge*: a bar that swings about a pivot under gravity and whatever is on it
+  (a seesaw, a trapdoor), with optional limits and damping.
+- *loose*: it lies where it was put and can be pushed, rolled and stood on.
+
+**Rules.**
+
+- Robot parts collide with moving parts exactly as with terrain: contact
+  sensors read them, rangefinders see them, and a fragile part touching one is
+  a fall. Hinged and loose parts collide with terrain and with other moving
+  parts.
+- Every attempt starts with every moving part as drawn, at time 0. Motion is a
+  pure function of the course and the time (slide, turn) or simulated (hinge,
+  loose), so a replay still shows exactly what training scored.
+- Leftward courses are mirrored as before, moving parts included.
+- A course without moving parts behaves bit for bit as before, at the same
+  speed.
+- Generated terrain gains three kinds, off by default: *platform* (a gap
+  crossed by riding a sliding platform), *seesaw* and *loose* (bars and balls
+  lying in the way). Like every kind they scale with difficulty and with the
+  robot's size.
+- Replays and the test drive carry each moving part's position every frame
+  (trajectory format 2: `n_movers` in the header, mover transforms after the
+  part transforms). In a replay of variations every robot has its own copy of
+  the moving parts; the arena draws the best brain's, and once that robot's
+  attempt is over it keeps sliding and turning parts on the clock.
+- A validation problem with one moving part points at it
+  (`IssueTarget::Mover`), so the editor can select it.
+
+**Build.** `crates/physics` gains contacts between bodies (robot against
+moving parts, moving parts against each other) and bodies with prescribed
+motion; `crates/sim` puts a course's moving parts into every world;
+`crates/train` and `crates/server` carry them in replays and the test drive;
+`crates/terrain` generates the three new kinds; the web gets tools to place
+and set up moving parts in the course editor and draws them everywhere a
+course is drawn. The Rapier cross-check backend rejects courses with moving
+parts.
+
+Exit check: a starter course with one of each motion, crossed by a trained
+rover in the browser; fixed-terrain runs unchanged line for line; training
+speed on courses without moving parts within 3 % of before.
+
+**Measured (engine, simulator, replays; the browser part is the web
+agent's).** The starter course `moving-parts` (rover-sized: a seesaw ramp,
+a turning drum in a slot, a 3 s shuttle platform over a pit, a loose ball
+before the goal) was crossed by a rover practising on it alone
+(`--practice moving-parts --set courses_per_gen=0`, seed 1) from generation
+20 on, in 10.1 s, at every later evaluation; it reaches the pit just as the
+platform is at the near rim and drives along it as it travels. Practising
+on it alongside generated terrain (same seed), the champion crossed at 9 of
+the 16 evaluations from generation 70 on; every failure stops at the pit
+(progress 0.66): the platform's timing is the hard part. Both runs also
+completed all four other starters held out and 29–30 of the 32 validation
+courses. A Walker run on the static starters (20 generations, seed 2) gives
+the same log, line for line apart from timing, as before this phase, and the
+same `history.jsonl`. Speed without moving parts, against the binaries from
+before this phase, alternating runs on a shared machine: rover median of six
+`sim_bench` rounds +1.0 % single-threaded and −1.2 % on 16 threads; biped,
+hopper and dog within ±5 % in both directions across rounds (noise of the
+same size both ways). With moving parts a rover on the starter course runs
+at about 64 % of the physics steps per second of the mixed run. Robot bodies
+touching movers use contacts with two bodies; scheduled movers carry what
+rests on them through their velocity; loose balls have a rolling resistance
+of 0.02 × radius, without which a nudged ball rolls for ever.
+
+**Generated moving kinds, measured (all ten kinds on, default settings
+otherwise, 120 generations, seed 1; the validation set then holds 3
+platforms, 3 seesaws and 4 loose clusters among 32 courses).** Rover: 31/32,
+curriculum level 1.00, no failure at a platform, seesaw or loose cluster (its
+one failure is a 1.56-scale gap); 120 generations took 40 s. Walker: 11/32,
+level 0.35, and it failed at all three platforms (a fall at the pit even at
+difficulty 0.19), all three seesaws (stalled in front of one 0.07 scales
+high) and two of four loose clusters. The Walker also stalls at static
+obstacles of that size (a 0.08-scale hurdle in the same set), so this is its
+known weakness rather than something the moving kinds add; but a platform
+pit is never gentle (always at least 4.1 scales wide and 2 deep), so for
+legged robots this kind has no easy end. In the browser, against the real
+server, a rover that practised on the starter course alone reached its goal
+in 10.0 s by generation 260, riding the platform across the pit. A static
+Walker run (20 generations, seed 2, the four static starters) matches the
+binary from before this phase line for line; three alternating runs of each
+took 60.1 s and 60.2 s (medians).
+

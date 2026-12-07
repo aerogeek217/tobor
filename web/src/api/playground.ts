@@ -16,6 +16,8 @@ export class PlaygroundSession {
   state: PlaygroundState = "idle";
   layout: IoLayout | null = null;
   nParts = 0;
+  /** Moving parts of the course, each with a transform in every frame. */
+  nMovers = 0;
   mirrored = false;
   /** Latest frame. */
   frame: Trajectory | null = null;
@@ -43,6 +45,7 @@ export class PlaygroundSession {
         if (this.state !== "starting" && this.state !== "running") return;
         this.layout = m.layout;
         this.nParts = m.n_parts;
+        this.nMovers = m.n_movers ?? 0;
         this.mirrored = m.mirrored;
         this.actions = m.layout.outputs.map(() => 0);
         this.sentActions = JSON.stringify(this.actions);
@@ -135,6 +138,18 @@ export class PlaygroundSession {
     if (json === this.sentActions) return false;
     this.sentActions = json;
     return this.t.send({ type: "playground_input", actions: this.actions.slice() });
+  }
+
+  /**
+   * The moving parts' transforms in the latest frame (`x, y, angle` each, in
+   * the simulator's frame: see `moverShapeAt` for mirrored sessions), or null
+   * when the frame does not carry the course's moving parts.
+   */
+  moverPose(): Float32Array | null {
+    if (!this.frame || !this.course) return null;
+    const n = this.course.movers?.length ?? 0;
+    if (n === 0 || this.frame.header.nMovers !== n) return null;
+    return this.frame.movers(0, 0);
   }
 
   /** Observation vector and applied actions from the latest frame's extra block. */

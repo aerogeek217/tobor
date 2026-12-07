@@ -15,7 +15,7 @@ import {
 } from "./configForm";
 import { applyEval, applyGen, applyRunUpdate, difficultyBins, evalAt, formatFactor, fromDetail, gaitQuality, headlineValidation, mergeByGeneration, mergeDetail, nearestCheckpoint, realTimeFactor, upsertSummary } from "./runModel";
 import { decimate, generationDomain, linearScale, nearestIndex, niceTicks, paddedExtent } from "./chartMath";
-import { PlaybackClock, END_HOLD_SECS, angleDelta, frameBlend, interpolateExtra, interpolatePose, lerpAngle, replayDuration } from "./playback";
+import { PlaybackClock, END_HOLD_SECS, angleDelta, frameBlend, interpolateExtra, interpolateMovers, interpolatePose, lerpAngle, replayDuration, scheduleMovers } from "./playback";
 import { trailingMean } from "./Charts";
 import { brainGeometry, edgesOfNode, hitNode, layerOffsets, sensorReadingsFromActivations, strongestEdges } from "./brainLayout";
 
@@ -323,6 +323,44 @@ function traj(frames: number[][], extra = 0) {
 }
 
 describe("playback", () => {
+  it("interpolates each robot's own moving parts, holding after its last valid frame", () => {
+    // 2 robots, 1 part, 1 moving part, 1 extra; 3 frames at 60 fps.
+    const frame = (r: number, f: number) => [r, f, 0, 10 * r + f, 100 * r, f * 0.5, 7];
+    const data = [0, 1].flatMap((r) => [0, 1, 2].flatMap((f) => frame(r, f)));
+    const t = decodeTrajectory(encodeTrajectory({ id: 1, nRobots: 2, nParts: 1, nFrames: 3, extra: 1, fps: 60, kind: 0, nMovers: 1 }, data));
+    const m0 = interpolateMovers(t, 0, 0.5 / 60, 3);
+    expect(Array.from(m0)).toEqual([0.5, 0, 0.25]);
+    const m1 = interpolateMovers(t, 1, 1.5 / 60, 3);
+    expect(m1[0]).toBeCloseTo(11.5, 5);
+    expect(m1[1]).toBe(100);
+    // Past the valid count (2 frames) it holds frame 1.
+    expect(Array.from(interpolateMovers(t, 1, 5, 2))).toEqual([11, 100, 0.5]);
+    // The pose and the extras are unaffected by the moving parts in between.
+    expect(Array.from(interpolatePose(t, 1, 1 / 60, 3))).toEqual([1, 1, 0]);
+    expect(Array.from(interpolateExtra(t, 1, 1 / 60, 3))).toEqual([7]);
+  });
+  it("keeps sliding and turning parts on the clock past the end of an attempt", () => {
+    const bar = { type: "capsule" as const, a: { x: 4, y: 1 }, b: { x: 6, y: 1 }, radius: 0.05 };
+    const movers = [
+      { id: 1, shape: bar, friction: 1, motion: { type: "slide" as const, travel: { x: 3, y: 0.5 }, period: 6 } },
+      { id: 2, shape: bar, friction: 1, motion: { type: "loose" as const, density: 50 } },
+      { id: 3, shape: bar, friction: 1, motion: { type: "turn" as const, pivot: { x: 5, y: 1 }, speed: 0.5 } },
+    ];
+    // Frozen frames: everything where it was when the attempt ended.
+    const pose = new Float32Array([0.1, 0.2, 0, 7, 8, 0.3, 0.4, 0.5, 0.6]);
+    scheduleMovers(pose, movers, false, 3); // half a period: the platform is fully across
+    expect(pose[0]).toBeCloseTo(3, 5);
+    expect(pose[1]).toBeCloseTo(0.5, 5);
+    expect(pose[2]).toBe(0);
+    expect(Array.from(pose.slice(3, 6))).toEqual([7, 8, Math.fround(0.3)]); // loose: untouched
+    expect(pose[8]).toBeCloseTo(1.5, 5); // turned 0.5 rad/s for 3 s
+    // Mirrored replay: the schedule of the mirrored part (travel and turn flip).
+    const m = new Float32Array(9);
+    scheduleMovers(m, movers, true, 3);
+    expect(m[0]).toBeCloseTo(-3, 5);
+    expect(m[1]).toBeCloseTo(0.5, 5);
+    expect(m[8]).toBeCloseTo(-1.5, 5);
+  });
   it("wraps angles the short way", () => {
     expect(angleDelta(3.1, -3.1)).toBeCloseTo(2 * Math.PI - 6.2, 6);
     expect(angleDelta(-3.1, 3.1)).toBeCloseTo(-(2 * Math.PI - 6.2), 6);

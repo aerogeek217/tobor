@@ -159,6 +159,12 @@ pub enum ModelError {
     /// non-finite anchor, limit, stiffness or damping.
     BadJoint(usize),
     BadSettings(&'static str),
+    /// More than [`crate::MAX_MOVERS`] moving parts.
+    TooManyMovers(usize),
+    /// A moving part has a non-finite or non-positive radius, density or
+    /// slide period, or a negative/non-finite friction, damping or
+    /// coordinate, or bad limits.
+    BadMover(usize),
 }
 
 impl std::fmt::Display for ModelError {
@@ -170,6 +176,8 @@ impl std::fmt::Display for ModelError {
             ModelError::BadBody(i) => write!(f, "body {i} is invalid"),
             ModelError::BadJoint(i) => write!(f, "joint {i} is invalid"),
             ModelError::BadSettings(s) => write!(f, "invalid settings: {s}"),
+            ModelError::TooManyMovers(n) => write!(f, "{n} moving parts (max {})", crate::MAX_MOVERS),
+            ModelError::BadMover(i) => write!(f, "moving part {i} is invalid"),
         }
     }
 }

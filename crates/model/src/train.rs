@@ -82,10 +82,19 @@ pub enum TerrainFeature {
     Gap,
     /// A low wall or bump to get over.
     Hurdle,
+    /// A pit crossed by riding a platform that slides across it
+    /// (`Motion::Slide`).
+    Platform,
+    /// A seesaw to walk over (`Motion::Hinge`).
+    Seesaw,
+    /// Loose bars and balls lying in the way (`Motion::Loose`).
+    Loose,
 }
 
 impl TerrainFeature {
-    pub const ALL: [TerrainFeature; 7] = [
+    /// The kinds made of static terrain only. This is what a new run uses
+    /// unless told otherwise (`TrainConfig::default()`).
+    pub const STATIC: [TerrainFeature; 7] = [
         TerrainFeature::Flat,
         TerrainFeature::Slope,
         TerrainFeature::Rough,
@@ -94,6 +103,32 @@ impl TerrainFeature {
         TerrainFeature::Gap,
         TerrainFeature::Hurdle,
     ];
+
+    /// The kinds that put moving parts on the course.
+    pub const MOVING: [TerrainFeature; 3] = [
+        TerrainFeature::Platform,
+        TerrainFeature::Seesaw,
+        TerrainFeature::Loose,
+    ];
+
+    /// Every kind: [`TerrainFeature::STATIC`] then [`TerrainFeature::MOVING`].
+    pub const ALL: [TerrainFeature; 10] = [
+        TerrainFeature::Flat,
+        TerrainFeature::Slope,
+        TerrainFeature::Rough,
+        TerrainFeature::Step,
+        TerrainFeature::Stairs,
+        TerrainFeature::Gap,
+        TerrainFeature::Hurdle,
+        TerrainFeature::Platform,
+        TerrainFeature::Seesaw,
+        TerrainFeature::Loose,
+    ];
+
+    /// True for the kinds that put moving parts on the course.
+    pub fn is_moving(self) -> bool {
+        Self::MOVING.contains(&self)
+    }
 }
 
 /// Inputs to the procedural course generator. The same params always produce
@@ -437,7 +472,8 @@ impl Default for TrainConfig {
             weight_decay: 0.002,
             courses_per_gen: 6,
             terrain: TerrainConfig {
-                features: TerrainFeature::ALL.to_vec(),
+                // Static terrain only: the moving kinds are opt-in.
+                features: TerrainFeature::STATIC.to_vec(),
                 // At 30 the biped (46 m courses) ran out of time rather than
                 // skill and never completed a validation course; at 15 it
                 // reached 84 % in 12 minutes (measured in wave 2).

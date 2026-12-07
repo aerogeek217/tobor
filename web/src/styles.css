@@ -2463,6 +2463,14 @@ input[type="range"] {
   cursor: default;
   opacity: 0.75;
 }
+/* Kinds that put moving parts on the terrain: a small mark in the moving-part colour. */
+.chip-check.moving::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  border: 1.5px solid var(--cool);
+}
 .adv-wrap {
   margin-top: 12px;
 }
@@ -2818,8 +2826,9 @@ input[type="range"] {
 .more-pop .btn-label {
   display: inline !important;
 }
-/* The library's "New robot" menu: a blank robot, or a starter that is missing. */
-.new-robot-pop .label {
+/* The library's "New robot" / "New course" menus: a blank one, or a starter that is missing. */
+.new-robot-pop .label,
+.new-course-pop .label {
   padding: 6px 8px 0;
 }
 
@@ -3072,4 +3081,67 @@ input[type="range"] {
   margin-top: 2px;
   background: var(--panel-2);
   border-radius: 4px;
+}
+
+/* Course editor: the list of moving parts and the motion preview. */
+.mover-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.mover-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--r);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.mover-row:hover {
+  background: var(--panel-2);
+  color: var(--text);
+}
+.mover-row.on {
+  border-color: rgba(255, 138, 61, 0.55);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.mover-row .id {
+  width: 18px;
+  color: var(--cool);
+}
+.mover-row .what {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mover-row .shape {
+  color: var(--muted);
+}
+.mover-row.bad .id {
+  color: var(--danger);
+}
+.mover-editor .grid2 {
+  margin-top: 8px;
+}
+.preview-ctl {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+}
+.check.moving::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  border: 1.5px solid var(--cool);
 }

@@ -5,6 +5,7 @@ import { TERRAIN_HALF_THICKNESS, type CourseSpec, type Vec2 } from "../api/types
 import { isXMonotonic } from "../model/geometry";
 import { worldToScreen, type Viewport } from "./viewport";
 import { theme } from "./theme";
+import { drawMovers, type DrawMoversOptions } from "./drawMovers";
 
 export interface DrawCourseOptions {
   view: Viewport;
@@ -20,6 +21,17 @@ export interface DrawCourseOptions {
   hoverLine?: number | null;
   /** Emphasise start / goal (selected or hovered). */
   activeFlag?: "start" | "goal" | null;
+  /** Draw the moving parts (default true). */
+  showMovers?: boolean;
+  /**
+   * The moving parts' transforms from a trajectory (`x, y, angle` per part);
+   * null or missing: drawn as placed.
+   */
+  moverPose?: ArrayLike<number> | null;
+  /** The transforms come from a mirrored run (protocol.rs). */
+  moversMirrored?: boolean;
+  /** Editor extras for the moving parts. */
+  movers?: Omit<DrawMoversOptions, "view" | "pose" | "mirrored" | "alpha">;
 }
 
 let hatchCache: { dpr: number; pattern: CanvasPattern | null } | null = null;
@@ -174,6 +186,10 @@ export function drawCourse(ctx: CanvasRenderingContext2D, course: CourseSpec, op
         ctx.stroke();
       });
     });
+  }
+
+  if (opts.showMovers !== false && course.movers?.length) {
+    drawMovers(ctx, course.movers, { view: v, pose: opts.moverPose, mirrored: opts.moversMirrored, alpha: opts.alpha, ...opts.movers });
   }
 
   if (opts.showFlags !== false) {

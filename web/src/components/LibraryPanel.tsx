@@ -2,13 +2,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { selectWide, useLayout } from "../state/layout";
 import { Tip } from "./Tip";
 import type { CourseSpec, RobotSpec } from "../api/types";
-import { missingStarterRobots } from "../api/presets";
+import { missingStarterCourses, missingStarterRobots } from "../api/presets";
 import { useApp } from "../state/appStore";
 import { useRobotEditor } from "../state/robotStore";
 import { useCourseEditor } from "../state/courseStore";
 import * as lib from "../state/library";
 import { Icon } from "./icons";
-import { robotBounds } from "../model/robot";
+import { robotBounds, shapeBounds } from "../model/robot";
+import { boxInclude } from "../model/geometry";
 import { courseBounds } from "../model/course";
 import { useTrain } from "../workspaces/train/trainStore";
 import { trainArena } from "../workspaces/train/arenaStore";
@@ -49,6 +50,12 @@ export function RobotThumb({ r }: { r: RobotSpec }) {
 
 export function CourseThumb({ c }: { c: CourseSpec }) {
   const b = courseBounds(c);
+  // Moving parts as placed count toward the picture's extent.
+  for (const m of c.movers ?? []) {
+    const sb = shapeBounds(m.shape);
+    boxInclude(b, { x: sb.minX, y: sb.minY });
+    boxInclude(b, { x: sb.maxX, y: sb.maxY });
+  }
   const w = Math.max(b.maxX - b.minX, 0.01);
   const h = Math.max(b.maxY - b.minY, 0.01);
   const s = Math.min(28 / w, 14 / h, 28 / 4);
@@ -59,6 +66,22 @@ export function CourseThumb({ c }: { c: CourseSpec }) {
       {c.terrain.map((pl, i) => (
         <polyline key={i} points={pl.points.map((p) => `${X(p.x)},${Y(p.y)}`).join(" ")} fill="none" stroke="var(--text-2)" strokeWidth={1.2} />
       ))}
+      {(c.movers ?? []).map((m) =>
+        m.shape.type === "capsule" ? (
+          <line
+            key={`m${m.id}`}
+            x1={X(m.shape.a.x)}
+            y1={Y(m.shape.a.y)}
+            x2={X(m.shape.b.x)}
+            y2={Y(m.shape.b.y)}
+            stroke="var(--cool)"
+            strokeWidth={Math.max(1, m.shape.radius * 2 * s)}
+            strokeLinecap="round"
+          />
+        ) : (
+          <circle key={`m${m.id}`} cx={X(m.shape.center.x)} cy={Y(m.shape.center.y)} r={Math.max(0.8, m.shape.radius * s)} fill="var(--cool)" />
+        ),
+      )}
       <circle cx={X(c.goal.x)} cy={Y(c.goal.y) - 2} r={1.6} fill="var(--accent)" />
     </svg>
   );
@@ -170,11 +193,23 @@ export function LibraryPanel() {
 }
 
 /**
- * "New robot". With every starter robot in the library it makes a blank robot
- * straight away; otherwise it opens a menu that also offers the starters that
- * are missing (new in this version of the app, or deleted).
+ * "New robot" / "New course". With every starter in the library it makes a
+ * blank one straight away; otherwise it opens a menu that also offers the
+ * starters that are missing (new in this version of the app, or deleted).
  */
-function NewRobotButton({ starters, picked }: { starters: RobotSpec[]; picked(p: Promise<unknown> | void): void }) {
+function NewItemButton<T extends { id: string; name: string }>({
+  what,
+  starters,
+  onBlank,
+  onStarter,
+  picked,
+}: {
+  what: "robot" | "course";
+  starters: T[];
+  onBlank(): Promise<unknown> | void;
+  onStarter(item: T): Promise<unknown> | void;
+  picked(p: Promise<unknown> | void): void;
+}) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLSpanElement | null>(null);
   useEffect(() => {
@@ -199,26 +234,27 @@ function NewRobotButton({ starters, picked }: { starters: RobotSpec[]; picked(p:
 
   if (starters.length === 0) {
     return (
-      <button className="icon-btn" title="New robot" onClick={() => picked(lib.newRobot())}>
+      <button className="icon-btn" title={`New ${what}`} onClick={() => picked(onBlank())}>
         {Icon.plus}
       </button>
     );
   }
+  const plural = what === "robot" ? "Robots" : "Courses";
   return (
     <span className="more-menu" ref={ref}>
-      <button className="icon-btn" title="New robot" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button className="icon-btn" title={`New ${what}`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
         {Icon.plus}
       </button>
       {open && (
-        <div className="more-pop floating new-robot-pop" role="menu" onClick={() => setOpen(false)}>
-          <button className="btn small ghost" role="menuitem" onClick={() => picked(lib.newRobot())}>
-            Blank robot
+        <div className={`more-pop floating new-${what}-pop`} role="menu" onClick={() => setOpen(false)}>
+          <button className="btn small ghost" role="menuitem" onClick={() => picked(onBlank())}>
+            Blank {what}
           </button>
-          <span className="label" title="Robots that come with Tobor and are not in your library">
-            Add a starter robot
+          <span className="label" title={`${plural} that come with Tobor and are not in your library`}>
+            Add a starter {what}
           </span>
           {starters.map((r) => (
-            <button key={r.id} className="btn small ghost" role="menuitem" onClick={() => picked(lib.addStarterRobot(r))}>
+            <button key={r.id} className="btn small ghost" role="menuitem" onClick={() => picked(onStarter(r))}>
               {r.name}
             </button>
           ))}
@@ -272,6 +308,7 @@ function LibraryContent({
   const courseId = useCourseEditor((s) => s.history.present.id);
   // Nothing is offered until the library has loaded: before that it looks empty.
   const starters = useMemo(() => (kind === "probing" ? [] : missingStarterRobots(robots)), [kind, robots]);
+  const courseStarters = useMemo(() => (kind === "probing" ? [] : missingStarterCourses(courses)), [kind, courses]);
 
   return (
     <aside ref={innerRef} className={`library${drawer ? " drawer" : ""}${drawer && open ? " open" : ""}`} inert={drawer && !open} aria-label="Library">
@@ -279,7 +316,7 @@ function LibraryContent({
         <div className="lib-head">
           <span className="label">Robots · {robots.length}</span>
           <span>
-            <NewRobotButton starters={starters} picked={picked} />
+            <NewItemButton what="robot" starters={starters} onBlank={lib.newRobot} onStarter={lib.addStarterRobot} picked={picked} />
             <button className="icon-btn" title="Hide library" onClick={onHide} style={{ transform: "rotate(180deg)" }}>
               {Icon.chevron}
             </button>
@@ -307,9 +344,7 @@ function LibraryContent({
       <div className="lib-section" style={{ borderTop: "1px solid var(--line)" }}>
         <div className="lib-head">
           <span className="label">Courses · {courses.length}</span>
-          <button className="icon-btn" title="New course" onClick={() => picked(lib.newCourse())}>
-            {Icon.plus}
-          </button>
+          <NewItemButton what="course" starters={courseStarters} onBlank={lib.newCourse} onStarter={lib.addStarterCourse} picked={picked} />
         </div>
         <div className="lib-list">
           {courses.map((c) => (

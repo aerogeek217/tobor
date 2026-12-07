@@ -49,6 +49,46 @@ async fn hello_first_and_malformed_input_keeps_the_socket_usable() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn playground_frames_carry_moving_parts() {
+    let s = TestServer::start().await;
+    let mut c = Client::connect(&s).await;
+    c.send(&ClientMsg::PlaygroundStart {
+        robot: common::preset_robot("rover"),
+        course: common::preset_course("moving-parts"),
+    })
+    .await;
+    let (layout, n_parts, n_movers) = match c.json().await {
+        ServerMsg::PlaygroundStarted {
+            layout,
+            n_parts,
+            n_movers,
+            mirrored,
+        } => {
+            assert!(!mirrored);
+            (layout, n_parts, n_movers)
+        }
+        other => panic!("expected playground_started, got {other:?}"),
+    };
+    assert_eq!(n_movers, 4);
+    let (h, d) = c.frame().await;
+    assert_eq!(h.n_movers, 4);
+    assert_eq!(h.extra as usize, layout.n_inputs() + layout.n_outputs());
+    assert_eq!(d.len(), 3 * (n_parts + n_movers) as usize + h.extra as usize);
+    // The sliding platform (third moving part) moves between frames: its
+    // x offset is `1.25 × (1 − cos(2π t / 3)) / 2`, which is never
+    // negative and reaches 1.25 m.
+    let slide_x = 3 * n_parts as usize + 3 * 2;
+    let mut max_x = 0.0f32;
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_millis(1800) {
+        let (_, d) = c.frame().await;
+        assert!(d[slide_x] >= 0.0 && d[slide_x] <= 1.25 + 1e-4, "{}", d[slide_x]);
+        max_x = max_x.max(d[slide_x]);
+    }
+    assert!(max_x > 0.5, "the platform moved: {max_x}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn playground_streams_frames_at_60hz_and_input_drives_the_rover() {
     let s = TestServer::start().await;
     let mut c = Client::connect(&s).await;
@@ -70,6 +110,7 @@ async fn playground_streams_frames_at_60hz_and_input_drives_the_rover() {
             extra: (n_in + n_out) as u32,
             fps: TRAJ_FPS,
             kind: TRAJ_KIND_PLAYGROUND,
+            n_movers: 0,
         }
     );
     assert_eq!(d.len(), 3 * n_parts as usize + n_in + n_out);

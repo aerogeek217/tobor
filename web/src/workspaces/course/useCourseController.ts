@@ -5,7 +5,10 @@ import type { CanvasHandlers, CanvasPointer } from "../../components/WorldCanvas
 import { useCourseEditor } from "../../state/courseStore";
 import { dist, rdp, snapTo, snapV, sub, tidy, tidyV } from "../../model/geometry";
 import * as C from "../../model/course";
-import { worldToScreen, type Viewport } from "../../render/viewport";
+import * as M from "../../model/movers";
+import { worldToScreen, worldTransform, type Viewport } from "../../render/viewport";
+import { shapePath } from "../../render/drawRobot";
+import { LIMITS } from "../../api/types";
 import { theme } from "../../render/theme";
 
 type Drag =
@@ -14,7 +17,8 @@ type Drag =
   | { kind: "flag"; which: "start" | "goal" }
   | { kind: "radius" }
   | { kind: "erase" }
-  | { kind: "marquee"; start: Vec2; cur: Vec2; base: string[] };
+  | { kind: "marquee"; start: Vec2; cur: Vec2; base: string[] }
+  | { kind: "mover"; handle: M.MoverHandle; id: number; ids: number[]; start: Vec2; moved: boolean };
 
 const st = () => useCourseEditor.getState();
 const doc = () => st().history.present;
@@ -35,6 +39,24 @@ function flagAt(c: CourseSpec, view: Viewport, screen: Vec2): "start" | "goal" |
 
 function radiusHandle(c: CourseSpec): Vec2 {
   return { x: c.goal.x + c.goal_radius, y: c.goal.y };
+}
+
+/** The handle of the one selected moving part under a screen point, if any. */
+function moverHandleAt(c: CourseSpec, sel: number[], view: Viewport, screen: Vec2): { id: number; handle: M.MoverHandle } | null {
+  if (sel.length !== 1) return null;
+  const m = M.moversOf(c).find((x) => x.id === sel[0]);
+  if (!m) return null;
+  for (const h of M.moverHandles(m)) {
+    const q = worldToScreen(view, h.at);
+    if (Math.hypot(q.x - screen.x, q.y - screen.y) <= 7) return { id: m.id, handle: h.handle };
+  }
+  return null;
+}
+
+/** Ground height under a point (for setting loose parts down), or null. */
+function groundBelow(c: CourseSpec, p: Vec2): number | null {
+  const g = C.snapToGround(c, p, 0.05);
+  return g.x === p.x && g.y <= p.y + 0.05 ? g.y : null;
 }
 
 export function useCourseController() {
@@ -78,6 +100,50 @@ export function useCourseController() {
           return;
         }
       }
+      // Moving parts: their handles and bodies, from the edit and part tools.
+      if (s.tool === "edit" || s.tool === "mover") {
+        const h = moverHandleAt(c, s.moverSelection, s.view, screen);
+        if (h) {
+          s.beginGesture();
+          drag.current = { kind: "mover", handle: h.handle, id: h.id, ids: [h.id], start: world, moved: false };
+          return;
+        }
+        const onPoint = s.tool === "edit" && C.nearestPoint(c, world, 8 * px);
+        const hit = onPoint ? null : M.moverAt(c, world, 4 * px);
+        if (hit) {
+          if (event.altKey) {
+            s.apply((d) => M.deleteMovers(d, [hit.id]));
+            s.set({ moverSelection: s.moverSelection.filter((id) => id !== hit.id) });
+            return;
+          }
+          let sel = s.moverSelection;
+          if (event.shiftKey) {
+            sel = sel.includes(hit.id) ? sel.filter((k) => k !== hit.id) : [...sel, hit.id];
+            s.set({ moverSelection: sel, selection: [] });
+            if (!sel.includes(hit.id)) return;
+          } else if (!sel.includes(hit.id)) {
+            sel = [hit.id];
+            s.set({ moverSelection: sel, selection: [] });
+          }
+          s.beginGesture();
+          drag.current = { kind: "mover", handle: "body", id: hit.id, ids: sel, start: world, moved: false };
+          return;
+        }
+        if (s.tool === "mover") {
+          // Empty space: place a new part of the chosen kind and select it.
+          if (M.moversOf(c).length >= LIMITS.MAX_MOVING_PARTS) {
+            setStatus(`A course holds at most ${LIMITS.MAX_MOVING_PARTS} moving parts.`);
+            return;
+          }
+          const at = snapP(world);
+          const id = M.nextMoverId(c);
+          s.apply((d) => M.addMover(d, M.newMover(id, s.moverKind, s.moverShape, at, groundBelow(d, at))));
+          s.set({ moverSelection: [id], selection: [] });
+          setStatus(`Added moving part ${id}: ${M.MOTION_LABEL[s.moverKind].toLowerCase()}. Drag its handles to set it up.`);
+          return;
+        }
+        if (s.moverSelection.length && !event.shiftKey) s.set({ moverSelection: [] });
+      }
       switch (s.tool) {
         case "draw":
           drag.current = { kind: "stroke", pts: [tidyV(world)] };
@@ -105,7 +171,7 @@ export function useCourseController() {
               if (!sel.includes(key)) return;
             } else if (!sel.includes(key)) {
               sel = [key];
-              s.set({ selection: sel });
+              s.set({ selection: sel, moverSelection: [] });
             }
             s.beginGesture();
             drag.current = { kind: "points", start: world, refs: sel.map(parseRef), moved: false };
@@ -156,16 +222,26 @@ export function useCourseController() {
       const d = drag.current;
       if (!d) {
         // Hover feedback.
+        const mh = s.tool === "edit" || s.tool === "mover" ? moverHandleAt(c, s.moverSelection, s.view, screen) : null;
         if (s.tool === "edit") {
-          const hp = C.nearestPoint(c, world, 8 * px);
-          const hs = hp ? null : C.nearestSegment(c, world, 6 * px);
+          const hp = mh ? null : C.nearestPoint(c, world, 8 * px);
+          const hm = mh || hp ? null : M.moverAt(c, world, 4 * px);
+          const hs = hp || hm || mh ? null : C.nearestSegment(c, world, 6 * px);
           const flag = flagAt(c, s.view, screen);
           const rh = worldToScreen(s.view, radiusHandle(c));
           const onRadius = Math.hypot(rh.x - screen.x, rh.y - screen.y) <= 7;
-          s.set({ hoverPoint: hp ? refKey(hp) : null, hoverLine: hs ? hs.line : hp ? hp.line : null });
-          setCursor(hp || flag ? "move" : onRadius ? "ew-resize" : hs ? "copy" : "default");
+          const hoverMover = hm ? hm.id : null;
+          if (s.hoverMover !== hoverMover || s.hoverPoint !== (hp ? refKey(hp) : null) || s.hoverLine !== (hs ? hs.line : hp ? hp.line : null)) {
+            s.set({ hoverPoint: hp ? refKey(hp) : null, hoverLine: hs ? hs.line : hp ? hp.line : null, hoverMover });
+          }
+          setCursor(mh ? "grab" : hp || flag || hm ? "move" : onRadius ? "ew-resize" : hs ? "copy" : "default");
+        } else if (s.tool === "mover") {
+          const hm = mh ? null : M.moverAt(c, world, 4 * px);
+          const hoverMover = hm ? hm.id : null;
+          if (s.hoverMover !== hoverMover || s.hoverPoint !== null || s.hoverLine !== null) s.set({ hoverMover, hoverPoint: null, hoverLine: null });
+          setCursor(mh ? "grab" : hm ? "move" : "copy");
         } else {
-          if (s.hoverPoint !== null || s.hoverLine !== null) s.set({ hoverPoint: null, hoverLine: null });
+          if (s.hoverPoint !== null || s.hoverLine !== null || s.hoverMover !== null) s.set({ hoverPoint: null, hoverLine: null, hoverMover: null });
           setCursor(s.tool === "erase" ? "none" : "crosshair");
         }
         return;
@@ -187,6 +263,16 @@ export function useCourseController() {
         case "flag": {
           const p = C.snapToGround(doc(), snapX(world));
           s.previewFromBase((base) => ({ ...base, [d.which]: p }));
+          break;
+        }
+        case "mover": {
+          let delta = sub(world, d.start);
+          if (s.snap) delta = { x: snapTo(delta.x, s.snapStep), y: snapTo(delta.y, s.snapStep) };
+          if (!d.moved && Math.hypot(delta.x, delta.y) * s.view.scale < 2) return;
+          d.moved = true;
+          const p = snapP(world);
+          if (d.handle === "body") s.previewFromBase((base) => M.translateMovers(base, d.ids, delta));
+          else s.previewFromBase((base) => M.updateMover(base, d.id, (m) => M.dragMoverHandle(m, d.handle, p, delta)));
           break;
         }
         case "radius": {
@@ -237,6 +323,7 @@ export function useCourseController() {
         case "flag":
         case "radius":
         case "erase":
+        case "mover":
           s.endGesture();
           break;
         case "marquee":
@@ -320,8 +407,52 @@ export function useCourseController() {
       ctx.lineWidth = 1.5;
       ctx.stroke();
     }
+    // Handles of the one selected moving part.
+    if ((s.tool === "edit" || s.tool === "mover") && s.moverSelection.length === 1) {
+      const m = M.moversOf(c).find((x) => x.id === s.moverSelection[0]);
+      if (m) {
+        ctx.font = `10px ${theme.font}`;
+        ctx.textBaseline = "middle";
+        for (const h of M.moverHandles(m)) {
+          const q = S(h.at);
+          ctx.beginPath();
+          if (h.handle === "pivot") ctx.arc(q.x, q.y, 5, 0, Math.PI * 2);
+          else if (h.handle === "travel") {
+            ctx.moveTo(q.x, q.y - 6);
+            ctx.lineTo(q.x + 6, q.y);
+            ctx.lineTo(q.x, q.y + 6);
+            ctx.lineTo(q.x - 6, q.y);
+            ctx.closePath();
+          } else ctx.rect(q.x - 4, q.y - 4, 8, 8);
+          ctx.fillStyle = theme.bg;
+          ctx.fill();
+          ctx.strokeStyle = theme.accent;
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+          if (h.handle === "travel" || h.handle === "pivot") {
+            ctx.fillStyle = theme.accent;
+            ctx.textAlign = "left";
+            ctx.fillText(h.handle === "travel" ? "travels to" : "pivot", q.x + 9, q.y - 9);
+          }
+        }
+      }
+    }
     if (cw) {
       const p = S(cw);
+      if (s.tool === "mover" && !d && s.hoverMover === null && !moverHandleAt(c, s.moverSelection, view, p)) {
+        // Where a new part would go.
+        const at = snapP(cw);
+        const ghost = M.newMover(0, s.moverKind, s.moverShape, at, groundBelow(c, at));
+        ctx.save();
+        ctx.setTransform(...worldTransform(view));
+        ctx.beginPath();
+        shapePath(ctx, ghost.shape);
+        ctx.setLineDash([4 / view.scale, 3 / view.scale]);
+        ctx.strokeStyle = theme.cool;
+        ctx.lineWidth = 1.25 / view.scale;
+        ctx.stroke();
+        ctx.restore();
+      }
       if (s.tool === "erase") {
         ctx.beginPath();
         ctx.arc(p.x, p.y, s.eraserPx, 0, Math.PI * 2);

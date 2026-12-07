@@ -284,7 +284,7 @@ impl World {
         }
     }
 
-    pub fn step(&mut self, r: &RobotData, target: &[f32], _torque_scale: &[f32]) -> Tick {
+    pub fn step(&mut self, r: &RobotData, target: &[f32], _torque_scale: &[f32], _t_end: f32) -> Tick {
         let mut tick = Tick {
             steps: 0,
             fell: false,
@@ -451,5 +451,21 @@ impl World {
     #[inline]
     pub fn drive(&self) -> &[f32] {
         &self.drive
+    }
+
+    // Moving parts: this backend refuses courses that have any (see
+    // `CourseBlueprint::new`), so there is never anything to report.
+
+    #[inline]
+    pub fn write_mover_transforms(&self, _out: &mut [f32]) {}
+
+    #[inline]
+    pub fn cast_ray_movers(&self, _origin: V2, _dir: V2, _range: f32) -> Option<f32> {
+        None
+    }
+
+    #[inline]
+    pub fn ground_velocity(&self, _i: usize) -> V2 {
+        V2::ZERO
     }
 }

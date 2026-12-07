@@ -36,6 +36,7 @@ fn bumpy_course() -> CourseSpec {
         x += 0.5;
     }
     CourseSpec {
+        movers: Vec::new(),
         id: "bench-bumpy".into(),
         name: "Bench bumpy".into(),
         terrain: vec![Polyline { points }],

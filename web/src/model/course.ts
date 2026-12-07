@@ -12,12 +12,24 @@ import {
   tidyV,
   type Box,
 } from "./geometry";
+import { moversBounds } from "./movers";
 
 export function courseBounds(c: CourseSpec): Box {
   const b = emptyBox();
   for (const pl of c.terrain) for (const p of pl.points) boxInclude(b, p);
   boxInclude(b, c.start);
   boxInclude(b, c.goal);
+  return b;
+}
+
+/** courseBounds grown to hold every moving part wherever it can go (`bounds_with_movers`). */
+export function courseBoundsWithMovers(c: CourseSpec): Box {
+  const b = courseBounds(c);
+  const m = moversBounds(c);
+  if (Number.isFinite(m.minX)) {
+    boxInclude(b, { x: m.minX, y: m.minY });
+    boxInclude(b, { x: m.maxX, y: m.maxY });
+  }
   return b;
 }
 
@@ -30,6 +42,7 @@ export function emptyCourse(id: string, name: string): CourseSpec {
     goal: { x: 20, y: 0 },
     goal_radius: 0.6,
     role: "train",
+    movers: [],
   };
 }
 

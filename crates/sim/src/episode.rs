@@ -51,6 +51,8 @@ pub struct Episode {
     rest_core_height: f32,
     /// Last finite transforms (`x, y, angle` per part) and core centre.
     transforms: Vec<f32>,
+    /// Last finite moving-part transforms (`x, y, angle` per moving part).
+    mover_transforms: Vec<f32>,
     core_pos: V2,
     oob_min: V2,
     oob_max: V2,
@@ -120,6 +122,8 @@ impl Episode {
             transforms[3 * i] = offset.x;
             transforms[3 * i + 1] = offset.y;
         }
+        let mut mover_transforms = vec![0.0f32; 3 * c.n_movers];
+        world.write_mover_transforms(&mut mover_transforms);
         let core_pos = offset + part_center(&r.parts[r.core].geom);
         let start_goal_dist = c.start.distance(c.goal).max(1e-3);
         let best_dist = core_pos.distance(c.goal);
@@ -164,6 +168,7 @@ impl Episode {
             prev_actions: vec![0.0; r.n_outputs],
             rest_core_height: (part_center(&r.parts[r.core].geom).y - r.bounds.min.y).max(1e-3 * scale),
             transforms,
+            mover_transforms,
             core_pos,
             oob_min,
             oob_max,
@@ -183,6 +188,12 @@ impl Episode {
     /// Number of parts (`write_transforms` writes `3 × n_parts` floats).
     pub fn n_parts(&self) -> usize {
         self.robot.parts.len()
+    }
+
+    /// Number of the course's moving parts (`write_mover_transforms`
+    /// writes `3 × n_movers` floats).
+    pub fn n_movers(&self) -> usize {
+        self.course.n_movers
     }
 
     /// True if the course runs mirrored (see [`CourseBlueprint::mirrored`]).
@@ -258,7 +269,13 @@ impl Episode {
                 } => {
                     let o = w.transform_point(part, origin);
                     let d = w.rotate_vector(part, dir);
-                    push(match self.course.terrain.cast_ray(o, d, range) {
+                    let mut hit = self.course.terrain.cast_ray(o, d, range);
+                    if self.course.n_movers > 0
+                        && let Some(m) = w.cast_ray_movers(o, d, range)
+                    {
+                        hit = Some(hit.map_or(m, |t| t.min(m)));
+                    }
+                    push(match hit {
                         Some(toi) => 1.0 - toi / range,
                         None => 0.0,
                     });
@@ -317,7 +334,10 @@ impl Episode {
             }
         }
 
-        let tick = self.world.step(r, &self.target, &self.torque_scale);
+        // The tick ends at `time()` after it: scheduled moving parts follow
+        // that clock exactly.
+        let t_end = ((self.ticks + 1) as f64 / TICK_HZ as f64) as f32;
+        let tick = self.world.step(r, &self.target, &self.torque_scale, t_end);
         self.steps += tick.steps;
         self.ticks += 1;
 
@@ -339,6 +359,9 @@ impl Episode {
             self.transforms[3 * i] = x;
             self.transforms[3 * i + 1] = y;
             self.transforms[3 * i + 2] = a;
+        }
+        if self.course.n_movers > 0 {
+            w.write_mover_transforms(&mut self.mover_transforms);
         }
         self.core_pos = w.transform_point(r.core, part_center(&r.parts[r.core].geom));
 
@@ -369,9 +392,10 @@ impl Episode {
         self.posture_sum += (tilt + crouch).clamp(0.0, 1.0) as f64;
         let touching = w.touching();
         let mut slip = 0.0f32;
+        let movers = self.course.n_movers > 0;
         for (i, p) in r.parts.iter().enumerate() {
             if touching[i] {
-                slip += contact_slip_speed(&p.geom, w, i);
+                slip += contact_slip_speed(&p.geom, w, i, movers);
             }
         }
         // Metres skated this tick.
@@ -511,6 +535,26 @@ impl Episode {
         out[..self.transforms.len()].copy_from_slice(&self.transforms);
     }
 
+    /// Writes `x, y, angle` for every moving part (`CourseSpec::movers`
+    /// order) into `out[..3 * n_movers]`, in the canonical frame: a point
+    /// `p` of the part as drawn in the canonical course (mirrored for a
+    /// leftward course) is at `(x, y) + rotate(p, angle)`, so a part that
+    /// has not moved reads `0, 0, 0` (the convention of the trajectory
+    /// format). Sliding and turning parts read exactly
+    /// `MovingPart::scheduled_transform(time())`.
+    pub fn write_mover_transforms(&self, out: &mut [f32]) {
+        out[..self.mover_transforms.len()].copy_from_slice(&self.mover_transforms);
+    }
+
+    /// Writes one trajectory robot-frame without extras: the part
+    /// transforms then the moving-part transforms (`3 × (n_parts +
+    /// n_movers)` floats).
+    pub fn write_frame(&self, out: &mut [f32]) {
+        let n = self.transforms.len();
+        out[..n].copy_from_slice(&self.transforms);
+        out[n..n + self.mover_transforms.len()].copy_from_slice(&self.mover_transforms);
+    }
+
     /// Simulated seconds elapsed (`ticks / TICK_HZ`).
     pub fn time(&self) -> f32 {
         (self.ticks as f64 / TICK_HZ as f64) as f32
@@ -584,9 +628,11 @@ pub(crate) fn part_center(g: &PartGeom) -> V2 {
 /// Horizontal speed (m/s) of the material point of part `i` that is lowest
 /// in the world: the bottom of its lower capsule end cap, or of the circle.
 /// On level ground that is the contact point, so this is how fast a touching
-/// part slides (0 for a planted foot or a rolling wheel).
+/// part slides (0 for a planted foot or a rolling wheel). With `movers`, it
+/// is measured against the surface the part stands on: the moving part's
+/// velocity there is subtracted (a foot riding a platform does not slip).
 #[inline]
-fn contact_slip_speed(g: &PartGeom, w: &backend::World, i: usize) -> f32 {
+fn contact_slip_speed(g: &PartGeom, w: &backend::World, i: usize, movers: bool) -> f32 {
     let (s, c) = w.sin_cos(i);
     // World y of a body-local point, relative to the body origin.
     let wy = |p: V2| s * p.x + c * p.y;
@@ -599,7 +645,8 @@ fn contact_slip_speed(g: &PartGeom, w: &backend::World, i: usize) -> f32 {
     let v = w.linvel(i);
     let omega = w.angvel(i);
     // v + ω × (p − com); only the x component is needed.
-    (v.x - omega * (contact.y - com.y)).abs()
+    let vx = v.x - omega * (contact.y - com.y);
+    if movers { (vx - w.ground_velocity(i).x).abs() } else { vx.abs() }
 }
 
 /// World y of the lowest point of part `i`.
