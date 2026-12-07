@@ -40,7 +40,7 @@ async fn seeds_presets_on_first_start_with_stable_order() {
     assert_eq!(names, sorted);
     let mut ids: Vec<_> = robots.iter().map(|r| r.id.as_str()).collect();
     ids.sort();
-    assert_eq!(ids, ["biped", "dog", "hopper", "rover"]);
+    assert_eq!(ids, ["biped", "dog", "hopper", "rover", "walker"]);
     assert_eq!(robots.iter().find(|r| r.id == "rover").unwrap(), &preset_robot("rover"));
 
     let courses: Vec<CourseSpec> = client()
@@ -67,7 +67,7 @@ async fn does_not_reseed_a_library_in_use() {
     let data = tmp.path().join("data");
     let web = tmp.path().join("web");
     let s = TestServer::start_with(data.clone(), web.clone()).await;
-    for id in ["biped", "dog", "hopper"] {
+    for id in ["biped", "dog", "hopper", "walker"] {
         let r = client()
             .delete(s.url(&format!("/api/robots/{id}")))
             .send()
@@ -135,7 +135,7 @@ async fn robot_round_trip() {
         .json()
         .await
         .unwrap();
-    assert_eq!(list.len(), 5);
+    assert_eq!(list.len(), 6, "the five presets and the new robot");
     assert_eq!(list[0].id, "my-rover_2", "sorted by name");
 
     // Replace.
@@ -335,7 +335,7 @@ async fn rejects_bad_ids_mismatches_and_bodies() {
     assert!(!s.data_dir.join("escape.json").exists());
     assert!(!s.data_dir.parent().unwrap().join("escape.json").exists());
     let n = std::fs::read_dir(s.data_dir.join("robots")).unwrap().count();
-    assert_eq!(n, 4);
+    assert_eq!(n, 5);
 
     // Malformed JSON body.
     let res = c

@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { selectWide, useLayout } from "../state/layout";
 import { Tip } from "./Tip";
 import type { CourseSpec, RobotSpec } from "../api/types";
+import { missingStarterRobots } from "../api/presets";
 import { useApp } from "../state/appStore";
 import { useRobotEditor } from "../state/robotStore";
 import { useCourseEditor } from "../state/courseStore";
@@ -168,6 +169,65 @@ export function LibraryPanel() {
   );
 }
 
+/**
+ * "New robot". With every starter robot in the library it makes a blank robot
+ * straight away; otherwise it opens a menu that also offers the starters that
+ * are missing (new in this version of the app, or deleted).
+ */
+function NewRobotButton({ starters, picked }: { starters: RobotSpec[]; picked(p: Promise<unknown> | void): void }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLSpanElement | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    const down = (e: PointerEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    // Captured, so Escape closes this menu and not the library drawer under it.
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      setOpen(false);
+      ref.current?.querySelector("button")?.focus();
+    };
+    window.addEventListener("pointerdown", down);
+    window.addEventListener("keydown", key, true);
+    return () => {
+      window.removeEventListener("pointerdown", down);
+      window.removeEventListener("keydown", key, true);
+    };
+  }, [open]);
+
+  if (starters.length === 0) {
+    return (
+      <button className="icon-btn" title="New robot" onClick={() => picked(lib.newRobot())}>
+        {Icon.plus}
+      </button>
+    );
+  }
+  return (
+    <span className="more-menu" ref={ref}>
+      <button className="icon-btn" title="New robot" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {Icon.plus}
+      </button>
+      {open && (
+        <div className="more-pop floating new-robot-pop" role="menu" onClick={() => setOpen(false)}>
+          <button className="btn small ghost" role="menuitem" onClick={() => picked(lib.newRobot())}>
+            Blank robot
+          </button>
+          <span className="label" title="Robots that come with Tobor and are not in your library">
+            Add a starter robot
+          </span>
+          {starters.map((r) => (
+            <button key={r.id} className="btn small ghost" role="menuitem" onClick={() => picked(lib.addStarterRobot(r))}>
+              {r.name}
+            </button>
+          ))}
+        </div>
+      )}
+    </span>
+  );
+}
+
 function LibraryRail({ onShow, expanded }: { onShow(): void; expanded?: boolean }) {
   return (
     <aside className="library collapsed">
@@ -210,6 +270,8 @@ function LibraryContent({
   const kind = useApp((s) => s.backendKind);
   const robotId = useRobotEditor((s) => s.history.present.id);
   const courseId = useCourseEditor((s) => s.history.present.id);
+  // Nothing is offered until the library has loaded: before that it looks empty.
+  const starters = useMemo(() => (kind === "probing" ? [] : missingStarterRobots(robots)), [kind, robots]);
 
   return (
     <aside ref={innerRef} className={`library${drawer ? " drawer" : ""}${drawer && open ? " open" : ""}`} inert={drawer && !open} aria-label="Library">
@@ -217,9 +279,7 @@ function LibraryContent({
         <div className="lib-head">
           <span className="label">Robots · {robots.length}</span>
           <span>
-            <button className="icon-btn" title="New robot" onClick={() => picked(lib.newRobot())}>
-              {Icon.plus}
-            </button>
+            <NewRobotButton starters={starters} picked={picked} />
             <button className="icon-btn" title="Hide library" onClick={onHide} style={{ transform: "rotate(180deg)" }}>
               {Icon.chevron}
             </button>

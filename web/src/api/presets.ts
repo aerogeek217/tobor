@@ -9,3 +9,15 @@ const copy = <T>(x: T): T => JSON.parse(JSON.stringify(x)) as T;
 
 export const presetRobots = (): RobotSpec[] => Object.values(robotFiles).map(copy);
 export const presetCourses = (): CourseSpec[] => Object.values(courseFiles).map(copy);
+
+/**
+ * Starter robots that are not in the library, by name. A library is only
+ * seeded when it is first created, so a starter added in a later version of
+ * the app (or one that was deleted) is offered here instead.
+ */
+export function missingStarterRobots(library: readonly { id: string }[]): RobotSpec[] {
+  const have = new Set(library.map((r) => r.id));
+  return presetRobots()
+    .filter((r) => !have.has(r.id))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}

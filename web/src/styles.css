@@ -2818,6 +2818,10 @@ input[type="range"] {
 .more-pop .btn-label {
   display: inline !important;
 }
+/* The library's "New robot" menu: a blank robot, or a starter that is missing. */
+.new-robot-pop .label {
+  padding: 6px 8px 0;
+}
 
 /* dialogs fit inside 800 × 600 and scroll inside */
 .hiw {

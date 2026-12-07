@@ -24,7 +24,10 @@ cargo run --release -p tobor-server
 
 Then open <http://127.0.0.1:7717>. The server listens on this machine only.
 Your robots, courses and trained brains are stored in `./data`; the
-starter robots and courses come from `./presets`.
+starter robots and courses come from `./presets`. A new library starts with
+all of them. A starter robot your library does not have (one added in a later
+version, or one you deleted) can be added with the + button above the robot
+list.
 
 ## Use
 
@@ -96,6 +99,9 @@ To measure and draw a trained champion's gait (writes an HTML filmstrip):
 ```powershell
 cargo run --release -p tobor-train -- gait --checkpoint target/train-runs/biped-s1 --courses-dir presets/courses
 ```
+
+Add `--detail` to list every new-terrain test course with its obstacles and
+the one where a failed attempt ended.
 
 ## Layout
 

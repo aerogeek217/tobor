@@ -171,6 +171,51 @@ a measure of the body. Rapier remains selectable for cross-checks with
 `--features tobor-sim/backend-rapier` (or `--features backend-rapier` when
 building `tobor-sim` itself). Brains do not transfer exactly between engines.
 
+**Legged pass (measured, 120 generations, seeds 1 and 2 unless stated).**
+Default settings throughout. Biped all-difficulty validation 14/32 and 9/32
+(mean tilt 16–19°, hips at 0.81–0.97). The same biped with feet (driven
+ankles) reached 16 and 14; feet plus six forward rangefinders instead of
+three reached 14 and 14 with the best gait in both seeds: tilt 11°, hips at
+0.99–1.00, slip 16–17 %, flight 16 %. A 64×64 brain gave 13 and 16 with a
+worse gait. An hour-long run of the footed, six-ray biped (seed 1, 495
+generations) plateaued: 12–15/32 from minute 7 to minute 60, curriculum
+level 0.45–0.50, at most 1/8 in the third difficulty bin and 0/8 in the
+hardest. Its gait at the end: tilt 11.8°, hips at 1.02, slip 16 %, flight 19 %.
+Most failures were at gaps, hurdles and ledges. The hopper's stall is a trap at
+the start of training: until it can hop, a hop that ends in a fall scores below
+standing still. The default hopper (seed 1) stood still until about generation
+90, with curriculum level 0 throughout. Fall penalty 0.03 got it hopping by
+generation 40–60 in both seeds, but it finished level with the default (25 and
+22 against 16 and 31). A bent-knee rest pose made the trap worse (0/32 in both
+seeds). The dog (69 %, seed 1) and the biped were no worse with fall penalty
+0.03, but no default was changed on this evidence.
+
+**Walker plateau diagnosis (measured, 120 generations, default settings,
+seed 1 unless stated).** The Walker preset's feet weigh 150 (not 50): with
+light feet under a heavy body the rest pose settled too slowly (core speed
+0.0014 after 1 s, test limit 0.001); now 0.0002. It walks as before: 15/32 and
+16/32 (seeds 1 and 2), tilt 9.9° and 8.0°, hips 1.00 and 0.98. The plateau at
+level 0.40–0.45 is not the terrain mix: trained on gaps alone, hurdles alone or
+steps and stairs alone it stalls at the same level 0.40. Near the frontier a
+course is completed by nearly the whole population or by almost none of it.
+At hurdles and steps about 90 % of candidates stall in front of the obstacle
+with almost the same progress (0.63 ± 0.08 on one course), so those courses
+rank nobody for crossing. Course sampling is not the limit either: two
+gradients estimated on independent sets of 6 courses agree with cosine 0.43.
+It is exploration. Practising only three fixed hurdle courses (hurdles
+0.07–0.22 robot heights, walls and wedges), σ 0.04 and the default 0.08 learn
+none of them in 150 generations, while σ 0.16 learns all three and reaches
+18/32 on validation from those courses alone. But σ 0.16 on the normal task
+gives a crude crouching gait (tilt 37°, hips at 0.72–0.75, 61–68 % of actions
+saturated) for 16/32 and 17/32 at level 0.55. Three learner changes did not
+beat seed noise and were not kept: per-kind single-obstacle "focus" courses
+(2 of 6, difficulty kept where the population's completion is 25–60 %):
+13/32, seed 1. Half the antithetic pairs at σ 0.16, weighted 1/2: 14/32 and
+12/32, gait kept. A fall penalty capped at half of what the episode earned:
+the hopper left level 0 at generation 75 (seed 1; the default never did
+within 120) and 92 (seed 2; the default at 69), finishing at 10/32 and 7/32
+against 5/32 and 10/32.
+
 ## Wire protocol
 
 Defined in `crates/model/src/protocol.rs`; that file is authoritative.

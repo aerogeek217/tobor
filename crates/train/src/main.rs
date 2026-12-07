@@ -357,6 +357,8 @@ OPTIONS:
   --film LIST           comma-separated courses for the filmstrip: library ids, or vN for
                         validation course N (default: first library course, v8,v16,v24)
   --every N             frames between poses on the filmstrip track (default 12)
+  --detail              also list every validation course: its obstacles (kind and size in
+                        robot scales) and where a failed episode ended
 
 Prints gait metrics for the run's validation set by difficulty quartile, overall, and per
 library course. Columns: done = completion, m/s = mean horizontal speed, v/vr = speed /
@@ -376,6 +378,7 @@ fn gait_main(argv: Vec<String>) {
     let mut html: Option<PathBuf> = None;
     let mut film: Option<String> = None;
     let mut every = 12usize;
+    let mut detail = false;
     let mut it = argv.into_iter();
     while let Some(flag) = it.next() {
         let mut val = || it.next().unwrap_or_else(|| die(format!("{flag} needs a value")));
@@ -389,6 +392,7 @@ fn gait_main(argv: Vec<String>) {
             "--html" => html = Some(val().into()),
             "--film" => film = Some(val()),
             "--every" => every = val().parse().unwrap_or_else(|_| die("bad --every")),
+            "--detail" => detail = true,
             other => die(format!("unknown option {other} (see gait --help)")),
         }
     }
@@ -495,6 +499,43 @@ fn gait_main(argv: Vec<String>) {
         line += &format!(" {k} {f}/{n}");
     }
     println!("{line}");
+    if detail {
+        // One line per validation course: its obstacles in order (kind and
+        // main dimension in robot scales, `^`/`v` for a net rise or drop),
+        // with the one the episode ended at marked `*`.
+        println!("validation courses (obstacle sizes in robot scales; * = where a failed episode ended):");
+        for (i, (p, (_, tr))) in vparams.iter().zip(&results).enumerate() {
+            let lay = tobor_terrain::generate_layout(p, &tuning);
+            let r = &tr.result;
+            let stop = if r.reached {
+                None
+            } else {
+                lay.obstacles.iter().position(|o| o.x_end + 0.3 * scale >= r.final_x)
+            };
+            let mut s = format!(
+                "  v{i:<2} d {:.2} {:<8} prog {:.2} |",
+                p.difficulty,
+                end_code(r.end),
+                r.progress
+            );
+            for (j, o) in lay.obstacles.iter().enumerate() {
+                let dir = if o.rise > 0.01 * scale {
+                    "^"
+                } else if o.rise < -0.01 * scale {
+                    "v"
+                } else {
+                    ""
+                };
+                let mark = if stop == Some(j) { "*" } else { "" };
+                let kind = format!("{:?}", o.feature).to_lowercase();
+                s += &format!(" {mark}{kind}{dir}{:.2}", o.size / scale);
+            }
+            if !r.reached && stop.is_none() {
+                s += " *open";
+            }
+            println!("{s}");
+        }
+    }
 
     // Filmstrip.
     let film_list: Vec<String> = match film {

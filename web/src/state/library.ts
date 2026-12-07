@@ -40,6 +40,20 @@ export function newRobot() {
   app().setWorkspace("build");
 }
 
+/** Add a starter robot that is not in the library, and make it the current robot. */
+export async function addStarterRobot(robot: RobotSpec): Promise<boolean> {
+  try {
+    const saved = await backendOrThrow().putRobot(robot);
+    await app().refreshLibrary();
+    notifyRobotsChanged();
+    app().toast(`Added “${saved.name}” to the library.`, "ok");
+  } catch (e) {
+    reportError(e);
+    return false;
+  }
+  return openRobot(robot.id);
+}
+
 /**
  * Open a robot that is not in the library (e.g. a training run's snapshot) as
  * a new, unsaved copy, so saving it never overwrites the library robot.
