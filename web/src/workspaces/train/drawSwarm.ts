@@ -17,11 +17,12 @@ function transformed(s: PartShape, x: number, y: number, a: number): PartShape {
 
 /**
  * Draw robots `from..n-1` of a replay at time `t` as translucent ghosts.
- * `frames[r]` is each robot's valid frame count.
+ * `bodies[r]` is each robot's body (in a run that tunes its body every
+ * variation has its own) and `frames[r]` its valid frame count.
  */
 export function drawSwarm(
   ctx: CanvasRenderingContext2D,
-  robot: RobotSpec,
+  bodies: readonly RobotSpec[],
   traj: Trajectory,
   t: number,
   frames: number[],
@@ -43,6 +44,8 @@ export function drawSwarm(
   for (let r = opts.from ?? 1; r < n; r++) {
     const pose = interpolatePose(traj, r, t, frames[r] ?? traj.header.nFrames, scratch.pose ?? undefined);
     scratch.pose = pose;
+    const robot = bodies[r] ?? bodies[0];
+    if (!robot) continue;
     ctx.beginPath();
     for (let i = 0; i < robot.parts.length; i++) {
       shapePath(ctx, transformed(robot.parts[i].shape, pose[3 * i], pose[3 * i + 1], pose[3 * i + 2]));

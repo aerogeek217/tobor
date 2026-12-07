@@ -17,6 +17,7 @@ const run = (p: Partial<RunSummary>): RunSummary => ({
   test_completion: null,
   champion_completion: 1,
   robot_current: true,
+  tunes_body: false,
   ...p,
 });
 

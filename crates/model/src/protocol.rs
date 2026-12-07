@@ -11,6 +11,8 @@
 //! | `GET /courses`, `GET/PUT/DELETE /courses/{id}` | same shape with `CourseSpec` |
 //! | `POST /generate-course` | `GenParams` → `CourseSpec` (not saved) |
 //! | `GET /train-defaults` | → `TrainConfig` |
+//! | `GET /body-defaults` | → `BodyTuning` (the starting values for `TrainConfig::body`) |
+//! | `POST /body-plan` | `BodyPlanRequest` → `BodyPlan` (what a tuning would change; nothing is saved) |
 //! | `GET /runs` | → `RunSummary[]` |
 //! | `GET /runs/{id}` | → `RunDetail` |
 //! | `DELETE /runs/{id}` | → 204 |
@@ -47,6 +49,8 @@
 //! part in `RobotSpec::parts` order — the part's design-space origin
 //! transformed into the world, so a design-space point `p` of that part is
 //! drawn at `(x, y) + rotate(p, angle)` — then `extra` further floats.
+//! "Design space" is that of the robot's own body: in a replay of a run that
+//! tunes its body, robot `r` is drawn with `ReplayHeader::bodies[r]`.
 //!
 //! All coordinates are in the simulator's canonical frame. When the header's
 //! `mirrored` flag is set the renderer must draw the robot layer reflected
@@ -309,6 +313,14 @@ pub struct ReplayHeader {
     pub robots: Vec<ReplayRobotInfo>,
     /// The champion's brain, for [`ReplayWho::Champion`].
     pub brain: Option<BrainSnapshot>,
+    /// The body of each robot in the binary message, in order, when the run
+    /// tunes its body (`TrainConfig::body`): every robot of a swarm has its
+    /// own proportions, and the champion's are those of the replayed
+    /// generation. Each has the ids, parts, joints and sensors of
+    /// `RunDetail::robot`. Empty for a fixed body: every robot is
+    /// `RunDetail::robot`.
+    #[serde(default)]
+    pub bodies: Vec<RobotSpec>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]

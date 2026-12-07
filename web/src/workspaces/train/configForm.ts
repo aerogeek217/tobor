@@ -1,8 +1,9 @@
 // The "New run" settings form: a flat, editable view of TrainConfig with
 // plain-language help per field, plus the brain-shape summary. Pure so the
 // form <-> TrainConfig mapping can be tested.
-import type { BrainSpec, IoLayout, TerrainFeature, TrainConfig } from "../../api/types";
+import type { BodyTuning, BrainSpec, IoLayout, TerrainFeature, TrainConfig } from "../../api/types";
 import { ALL_TERRAIN_FEATURES } from "../../api/types";
+import { FALLBACK_BODY_DEFAULTS, MAX_BODY_BUDGET, MAX_BODY_RANGE } from "../../model/body";
 
 /**
  * A copy of `TrainConfig::default()` (crates/model/src/train.rs), used only
@@ -30,6 +31,7 @@ export const FALLBACK_TRAIN_DEFAULTS: TrainConfig = {
   min_avg_speed: 0.05,
   fitness: { finish_bonus: 1, speed_bonus: 0.5, effort_penalty: 0.05, fall_penalty: 0.1, posture_penalty: 4, slip_penalty: 2, smoothness_penalty: 1 },
   randomization: { motor_strength: 0.1, friction: 0.2, sensor_noise: 0.02 },
+  body: null,
   eval_every: 10,
   checkpoint_every: 10,
 };
@@ -141,6 +143,53 @@ export interface ConfigForm {
   practiceCourses: string[];
   hidden: string;
   numbers: Record<NumericKey, number>;
+  /** "Tune the body": off sends `body: null`. */
+  tuneBody: boolean;
+  /** The tuning sent when `tuneBody` is on (kept while it is off, so switching back restores it). */
+  body: BodyTuning;
+}
+
+const copyTuning = (t: BodyTuning): BodyTuning => ({
+  ...t,
+  locked_parts: t.locked_parts.slice(),
+  locked_joints: t.locked_joints.slice(),
+  locked_sensors: t.locked_sensors.slice(),
+  budget: { ...t.budget },
+});
+
+/** The six "what may change" switches, in display order, in plain words. */
+export const BODY_SWITCHES: Array<{ key: "lengths" | "radii" | "densities" | "motors" | "joint_limits" | "sensors"; label: string; help: string }> = [
+  { key: "lengths", label: "Bone lengths", help: "Bones get longer or shorter along their own line; whatever is attached further out moves with them. Bones in a closed loop of joints keep their length." },
+  { key: "radii", label: "Thickness and wheel size", help: "How thick each bone is and how big each wheel is." },
+  { key: "densities", label: "Weight", help: "How heavy each part is for its size (its density)." },
+  { key: "motors", label: "Motors", help: "How strong and how fast each motor is." },
+  { key: "joint_limits", label: "Joint limits", help: "How far each limited joint can bend either way." },
+  { key: "sensors", label: "Sensors", help: "Which way each rangefinder looks and how far it sees." },
+];
+
+export type LockKind = "part" | "joint" | "sensor";
+
+const LOCK_FIELD: Record<LockKind, "locked_parts" | "locked_joints" | "locked_sensors"> = { part: "locked_parts", joint: "locked_joints", sensor: "locked_sensors" };
+
+export function isLocked(t: BodyTuning, kind: LockKind, id: number): boolean {
+  return t[LOCK_FIELD[kind]].includes(id);
+}
+
+/**
+ * Lock or unlock a part, joint or sensor. With `partner` (its mirror image,
+ * when mirror pairs are kept identical) both change together, since a pair
+ * shares one set of values.
+ */
+export function toggleLock(t: BodyTuning, kind: LockKind, id: number, partner?: number): BodyTuning {
+  const field = LOCK_FIELD[kind];
+  const set = new Set(t[field]);
+  const ids = partner !== undefined ? [id, partner] : [id];
+  const lock = !set.has(id);
+  for (const x of ids) {
+    if (lock) set.add(x);
+    else set.delete(x);
+  }
+  return { ...copyTuning(t), [field]: [...set].sort((a, b) => a - b) };
 }
 
 /**
@@ -156,8 +205,10 @@ export function practiceIds(c: TrainConfig, library: Array<{ id: string; role: s
  * The form for a config. `library` supplies the default ticks (role "train")
  * when the config does not name its practice courses.
  */
-export function toForm(c: TrainConfig, library: Array<{ id: string; role: string }> = []): ConfigForm {
+export function toForm(c: TrainConfig, library: Array<{ id: string; role: string }> = [], bodyDefaults: BodyTuning = FALLBACK_BODY_DEFAULTS): ConfigForm {
   return {
+    tuneBody: c.body !== null,
+    body: copyTuning(c.body ?? bodyDefaults),
     generatedTerrain: c.courses_per_gen > 0,
     practiceCourses: practiceIds(c, library),
     population: c.population,
@@ -221,6 +272,12 @@ export function validateForm(f: ConfigForm): FormProblem[] {
   if (parseHidden(f.hidden) === null) p.push({ field: "hidden", message: "Hidden layers: up to 8 whole numbers between 1 and 1024, e.g. 32, 32." });
   if (f.start_difficulty > f.numbers.max_difficulty) p.push({ field: "start_difficulty", message: "Start difficulty is above the maximum difficulty." });
   if (!f.generatedTerrain && f.practiceCourses.length === 0) p.push({ field: "practice", message: "Tick at least one saved course to practise on, or switch generated terrain on." });
+  if (f.tuneBody) {
+    const b = f.body;
+    if (!(b.range > 0 && b.range <= MAX_BODY_RANGE)) p.push({ field: "body.range", message: `How far a value may move: above 0 and at most ${Math.round(MAX_BODY_RANGE * 100)} %.` });
+    const ok = (v: number) => v >= 1 && v <= MAX_BODY_BUDGET;
+    if (!ok(b.budget.size) || !ok(b.budget.mass) || !ok(b.budget.power)) p.push({ field: "body.budget", message: `Each limit on the whole body must be between 1× and ${MAX_BODY_BUDGET}× the design.` });
+  }
   return p;
 }
 
@@ -266,6 +323,7 @@ export function fromForm(f: ConfigForm, base: TrainConfig): TrainConfig {
       smoothness_penalty: n.smoothness_penalty,
     },
     randomization: { motor_strength: n.motor_strength, friction: n.friction, sensor_noise: n.sensor_noise },
+    body: f.tuneBody ? copyTuning(f.body) : null,
     eval_every: int(n.eval_every),
     checkpoint_every: int(n.checkpoint_every),
   };

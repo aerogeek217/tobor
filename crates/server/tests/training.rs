@@ -872,3 +872,85 @@ async fn nothing_to_practise_on_fails_cleanly() {
     wait_update(&mut c, |r| r.id == run.id && r.status == RunStatus::Running).await;
     stop_run(&mut c, &run.id).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn body_tuning_runs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let web = tmp.path().join("web");
+    let s = TestServer::start_with(data.clone(), web.clone()).await;
+    let mut c = Client::connect(&s).await;
+
+    // A fixed-body run first: no body anywhere.
+    let fixed = start_run(&mut c).await;
+    assert!(!fixed.tunes_body);
+    wait_gen(&mut c, 1).await;
+    assert_eq!(detail(&s, &fixed.id).await.body, None);
+    stop_run(&mut c, &fixed.id).await;
+
+    let mut cfg = tiny();
+    cfg.body = Some(tobor_model::BodyTuning::default());
+    c.send(&ClientMsg::TrainStart { robot_id: "rover".into(), config: cfg }).await;
+    let run = wait_update(&mut c, |r| r.status == RunStatus::Running).await;
+    assert!(run.tunes_body);
+    let id = run.id.clone();
+    let rover = common::preset_robot("rover");
+    wait_gen(&mut c, 4).await;
+
+    // While training: the live champion's body.
+    let d = detail(&s, &id).await;
+    assert!(d.summary.tunes_body);
+    let live = d.body.clone().expect("a tuned run reports its champion's body");
+    assert_eq!(d.robot, rover, "the design stays the run's robot");
+    assert_eq!(live.parts.len(), rover.parts.len());
+    assert!(d.evals.iter().all(|e| e.body.is_some()));
+    assert_eq!(d.evals[0].body.unwrap().change, 0.0, "generation 0 is the design");
+
+    // Paused: still the live champion, which equals the trainer's state.
+    c.send(&ClientMsg::TrainPause { run_id: id.clone() }).await;
+    wait_update(&mut c, |r| r.id == id && r.status == RunStatus::Paused).await;
+    let paused = detail(&s, &id).await;
+    let (_, champ) = s.state.runs.live(&id).unwrap();
+    assert_eq!(paused.body, champ.unwrap().body.clone());
+
+    // Replays: the champion with its body; a swarm at a checkpoint with
+    // each robot's own body (robot 0 = that checkpoint's champion).
+    let (h, _, _) = replay(&mut c, req(1, &id, None, lib("flat-run"), ReplayWho::Champion)).await;
+    assert_eq!(h.bodies, vec![paused.body.clone().unwrap()]);
+    let (h, _, _) = replay(&mut c, req(2, &id, Some(3), lib("flat-run"), ReplayWho::Swarm { count: 4 })).await;
+    assert_eq!(h.bodies.len(), 4);
+    let cp3 = s.state.runs.checkpoint(&id, Some(3)).unwrap();
+    assert_eq!(h.bodies[0], cp3.body().unwrap());
+    assert_ne!(h.bodies[1], h.bodies[0]);
+
+    // Stopped: the last checkpoint's body.
+    stop_run(&mut c, &id).await;
+    let stopped = detail(&s, &id).await;
+    let last = s.state.runs.checkpoint(&id, None).unwrap();
+    assert_eq!(stopped.body, last.body());
+    assert!(stopped.body.is_some());
+    s.shutdown().await;
+
+    // After a restart: still a tuned run; a stored run from before
+    // `tunes_body` existed reads false.
+    let meta_path = data.join("runs").join(&fixed.id).join("run.json");
+    let mut meta: serde_json::Value = serde_json::from_slice(&std::fs::read(&meta_path).unwrap()).unwrap();
+    meta["summary"].as_object_mut().unwrap().remove("tunes_body");
+    meta["config"].as_object_mut().unwrap().remove("body");
+    std::fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
+    let s = TestServer::start_with(data, web).await;
+    let l = list(&s).await;
+    assert!(l.iter().find(|r| r.id == id).unwrap().tunes_body);
+    assert!(!l.iter().find(|r| r.id == fixed.id).unwrap().tunes_body);
+    let d = detail(&s, &id).await;
+    assert!(d.summary.tunes_body);
+    assert_eq!(d.body, stopped.body);
+    assert_eq!(detail(&s, &fixed.id).await.body, None);
+
+    // Resumes like any run.
+    let mut c = Client::connect(&s).await;
+    c.send(&ClientMsg::TrainResume { run_id: id.clone() }).await;
+    let g = wait_gen(&mut c, 0).await;
+    assert_eq!(g.generation, stopped.summary.generation + 1);
+    stop_run(&mut c, &id).await;
+}

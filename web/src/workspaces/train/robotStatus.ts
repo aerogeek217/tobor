@@ -81,7 +81,7 @@ export function pickBrainFor(robotId: string, runs: RunSummary[]): RunSummary | 
 }
 
 /** Row wording for a brain, shared by Train's list and Run's picker. */
-export function brainRow(r: RunSummary): { when: string; generations: string; newTerrain: string | null; state: string | null; earlierBody: boolean } {
+export function brainRow(r: RunSummary): { when: string; generations: string; newTerrain: string | null; state: string | null; earlierBody: boolean; tunedBody: boolean } {
   const when = new Date(r.created_at * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
   const v = r.validation_completion;
   return {
@@ -90,10 +90,12 @@ export function brainRow(r: RunSummary): { when: string; generations: string; ne
     newTerrain: v !== null && v !== undefined ? `${Math.round(v * 100)}% new terrain` : null,
     state: r.status === "running" ? "Training now" : r.status === "paused" ? "Paused" : null,
     earlierBody: r.robot_current === false,
+    /** Training also tuned the body's proportions. */
+    tunedBody: r.tunes_body === true,
   };
 }
 
 export function brainRowText(r: RunSummary): string {
   const b = brainRow(r);
-  return [b.when, b.generations, b.newTerrain, b.state, b.earlierBody ? "earlier body" : null].filter(Boolean).join(" · ");
+  return [b.when, b.generations, b.newTerrain, b.state, b.tunedBody ? "tuned body" : null, b.earlierBody ? "earlier body" : null].filter(Boolean).join(" · ");
 }

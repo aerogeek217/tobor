@@ -4,6 +4,11 @@
 export type { Aabb } from "../protocol/Aabb";
 export type { AngleLimits } from "../protocol/AngleLimits";
 export type { ApiError } from "../protocol/ApiError";
+export type { BodyBudget } from "../protocol/BodyBudget";
+export type { BodyPlan } from "../protocol/BodyPlan";
+export type { BodyPlanRequest } from "../protocol/BodyPlanRequest";
+export type { BodyStats } from "../protocol/BodyStats";
+export type { BodyTuning } from "../protocol/BodyTuning";
 export type { BrainSnapshot } from "../protocol/BrainSnapshot";
 export type { BrainSpec } from "../protocol/BrainSpec";
 export type { ClientMsg } from "../protocol/ClientMsg";

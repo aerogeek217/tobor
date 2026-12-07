@@ -96,6 +96,21 @@ impl RobotBlueprint {
     /// Validates `spec` (rejecting any `Severity::Error` issue) and builds the
     /// physics prototype.
     pub fn new(spec: &RobotSpec, brain: &BrainSpec) -> Result<Self, SimError> {
+        Self::with_reference_scale(spec, brain, spec.scale())
+    }
+
+    /// Like [`RobotBlueprint::new`], but the episode's reference scale (the
+    /// robot-size unit of observation scales, out-of-bounds margins, stall
+    /// detection and slip normalisation; see [`RobotBlueprint::scale`]) is
+    /// `scale` instead of `spec.scale()`. Body tuning uses the design's
+    /// scale for every tuned body, so a longer leg really is longer against
+    /// the same obstacles. Everything else (spawn placement, the posture
+    /// reference height) still comes from `spec` itself. `scale` must be
+    /// finite and positive.
+    pub fn with_reference_scale(spec: &RobotSpec, brain: &BrainSpec, scale: f32) -> Result<Self, SimError> {
+        if !(scale.is_finite() && scale > 0.0) {
+            return Err(SimError::InvalidBrain(format!("reference scale must be a finite number > 0, got {scale}")));
+        }
         let issues = validate_robot(spec);
         if has_errors(&issues) {
             return Err(SimError::InvalidRobot(issues));
@@ -182,7 +197,7 @@ impl RobotBlueprint {
             data: Arc::new(RobotData {
                 spec: spec.clone(),
                 layout,
-                scale: spec.scale(),
+                scale,
                 bounds: spec.bounds(),
                 clock_hz: brain.clock_hz,
                 parts,
@@ -210,7 +225,8 @@ impl RobotBlueprint {
         self.data.parts.len()
     }
 
-    /// `RobotSpec::scale`.
+    /// The reference scale: `RobotSpec::scale` of the spec, unless built with
+    /// [`RobotBlueprint::with_reference_scale`].
     pub fn scale(&self) -> f32 {
         self.data.scale
     }

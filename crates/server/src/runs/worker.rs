@@ -108,6 +108,9 @@ impl Worker {
             brain: self.trainer.champion(),
             sigma: self.trainer.sigma(),
             generation: self.trainer.generation(),
+            body_values: self.trainer.champion_body_values(),
+            body: self.trainer.champion_body(),
+            body_step: self.trainer.checkpoint_body_step(),
         };
         *lock(&self.shared.champion) = Some(Arc::new(c));
     }

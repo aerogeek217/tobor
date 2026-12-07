@@ -15,6 +15,8 @@ import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import type {
+  BodyPlanRequest,
+  BodyTuning,
   ClientMsg,
   CourseRef,
   CourseSpec,
@@ -32,6 +34,8 @@ import { encodeTrajectory } from "../src/api/trajectory";
 import { ioLayout } from "../src/model/layout";
 import { robotScale } from "../src/model/robot";
 import { acceptWebSocket, type MockSocket } from "./wsServer";
+import { estimateBodyPlan, FALLBACK_BODY_DEFAULTS, MAX_BODY_BUDGET, MAX_BODY_RANGE } from "../src/model/body";
+import { tunedRun, type TunedRun } from "./morph";
 import { completionChance, courseDifficulty, episodeOutcome, generateCourse, hash, rng, skillAt, synthReplay } from "./sim";
 
 const PORT = Number(process.env.TOBOR_MOCK_PORT ?? 7727);
@@ -65,9 +69,13 @@ const DEFAULTS: TrainConfig = {
   min_avg_speed: 0.05,
   fitness: { finish_bonus: 1, speed_bonus: 0.5, effort_penalty: 0.05, fall_penalty: 0.1, posture_penalty: 4, slip_penalty: 2, smoothness_penalty: 1 },
   randomization: { motor_strength: 0.1, friction: 0.2, sensor_noise: 0.02 },
+  body: null,
   eval_every: 10,
   checkpoint_every: 10,
 };
+
+/** `BodyTuning::default()` (GET /api/body-defaults). */
+const BODY_DEFAULTS: BodyTuning = JSON.parse(JSON.stringify(FALLBACK_BODY_DEFAULTS)) as BodyTuning;
 
 // ------------------------------------------------------------------ runs
 
@@ -77,6 +85,8 @@ interface Run {
   difficulty: number;
   /** Rolling champion completion for the curriculum. */
   recent: number[];
+  /** Body tuning (null for a fixed body): bodies per generation and variation. */
+  tuned: TunedRun | null;
 }
 
 const runs = new Map<string, Run>();
@@ -121,8 +131,10 @@ function refreshRobotCurrent(robotId: string) {
 function newRun(robot: RobotSpec, config: TrainConfig, createdAt = Date.now() / 1000): Run {
   const id = `run-${robot.id}-${Math.floor(createdAt).toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`;
   const layout = ioLayout(robot, config.brain);
+  const seed = hash(id);
   return {
-    seed: hash(id),
+    seed,
+    tuned: tunedRun(robot, config.body, seed),
     difficulty: config.terrain.start_difficulty,
     recent: [],
     detail: {
@@ -140,9 +152,11 @@ function newRun(robot: RobotSpec, config: TrainConfig, createdAt = Date.now() / 
         test_completion: null,
         champion_completion: null,
         robot_current: true,
+        tunes_body: config.body !== null,
       },
       config,
       robot: JSON.parse(JSON.stringify(robot)) as RobotSpec,
+      body: null,
       layout,
       gens: [],
       evals: [],
@@ -283,6 +297,7 @@ function evaluate(run: Run, g: number): EvalStats {
     test: tests.length ? { n: tests.length, completion: tests.filter((t) => t.result.reached).length / tests.length, progress: tests.reduce((a, t) => a + t.result.progress, 0) / tests.length } : null,
     test_courses: tests,
     practice_courses: practice,
+    body: run.tuned ? run.tuned.stats(g) : null,
   };
 }
 
@@ -300,7 +315,19 @@ function setStatus(run: Run, status: RunSummary["status"]) {
   broadcast({ type: "run_update", run: run.detail.summary });
 }
 
-// Seed: one finished demo run with history, so the list is not empty.
+/**
+ * The newest champion body (`RunDetail::body`): the live champion while
+ * training, else the last checkpoint's.
+ */
+function withBody(run: Run): RunDetail {
+  const d = run.detail;
+  if (!run.tuned) return { ...d, body: null };
+  const g = d.summary.status === "stopped" ? (d.summary.last_checkpoint ?? 0) : d.summary.generation;
+  return { ...d, body: run.tuned.body(g) };
+}
+
+// Seed: finished demo runs with history, so the list is not empty (one
+// with a fixed body, one that tuned its body).
 if (!START_EMPTY) {
   const rover = robots.get("rover");
   if (rover) {
@@ -309,6 +336,17 @@ if (!START_EMPTY) {
     run.seed = hash("demo-rover");
     initRun(run);
     for (let i = 0; i < 360; i++) step(run);
+    run.detail.summary.status = "stopped";
+    runs.set(run.detail.summary.id, run);
+  }
+  const biped = robots.get("biped");
+  if (biped) {
+    const run = newRun(biped, { ...DEFAULTS, population: 256, body: { ...BODY_DEFAULTS, budget: { ...BODY_DEFAULTS.budget } } }, Date.now() / 1000 - 2 * 3600);
+    run.detail.summary.id = "demo-biped-tuned";
+    run.seed = hash("demo-biped-tuned");
+    run.tuned = tunedRun(biped, run.detail.config.body, run.seed);
+    initRun(run);
+    for (let i = 0; i < 240; i++) step(run);
     run.detail.summary.status = "stopped";
     runs.set(run.detail.summary.id, run);
   }
@@ -356,7 +394,9 @@ function handleReplay(sock: MockSocket, m: Extract<ClientMsg, { type: "replay_re
   }));
   const unseen = m.course.type !== "library" || course.role === "test";
   const t0 = Date.now();
-  const rep = synthReplay({ robot: d.robot, cfg: d.config, layout: d.layout, runSeed: run.seed, course, difficulty, members, champion: m.who.type === "champion", unseen });
+  // A run that tunes its body: every robot has its own body (the champion's is the generation's).
+  const bodies = run.tuned ? members.map((_, i) => run.tuned!.body(gen, i)) : [];
+  const rep = synthReplay({ robot: d.robot, cfg: d.config, layout: d.layout, runSeed: run.seed, course, difficulty, members, champion: m.who.type === "champion", unseen, bodies: bodies.length ? bodies : undefined });
   const id = replaySeq++;
   const header: Extract<ServerMsg, { type: "replay" }> = {
     type: "replay",
@@ -373,6 +413,7 @@ function handleReplay(sock: MockSocket, m: Extract<ClientMsg, { type: "replay_re
       extra: rep.extra,
       robots: rep.robots,
       brain: rep.brain,
+      bodies,
     },
   };
   const bin = encodeTrajectory({ id, nRobots: count, nParts: d.robot.parts.length, nFrames: rep.nFrames, extra: rep.extra, fps: rep.fps, kind: TRAJ_KIND_REPLAY }, rep.data);
@@ -400,6 +441,13 @@ function validateStart(robotId: string, cfg: TrainConfig): Issue[] {
   if (unknown.length) bad(`No saved course ${unknown.map((u) => `"${u}"`).join(", ")}.`);
   if (cfg.courses_per_gen < 0) bad("Courses per generation cannot be negative.");
   if (cfg.courses_per_gen === 0 && !(cfg.practice_courses && cfg.practice_courses.length)) bad("With generated terrain off it needs at least one saved course to practise on.");
+  const b = cfg.body;
+  if (b) {
+    if (!(b.range > 0 && b.range <= MAX_BODY_RANGE)) bad(`How far a value may move must be above 0 and at most ${MAX_BODY_RANGE * 100} %.`);
+    for (const [k, v] of Object.entries(b.budget)) if (!(v >= 1 && v <= MAX_BODY_BUDGET)) bad(`The ${k} budget must be between 1 and ${MAX_BODY_BUDGET}.`);
+    const robot = robots.get(robotId);
+    if (robot && estimateBodyPlan(robot, b).values === 0) bad("Body tuning is on but nothing can change: everything is locked or switched off.");
+  }
   return issues;
 }
 
@@ -527,6 +575,15 @@ const server = createServer((req, res) => {
         return void readBody(req).then((p) => json(res, 200, generateCourse(p as Parameters<typeof generateCourse>[0])));
       case "train-defaults":
         return json(res, 200, DEFAULTS);
+      case "body-defaults":
+        return json(res, 200, BODY_DEFAULTS);
+      case "body-plan":
+        if (method !== "POST") return json(res, 405, { message: "method not allowed", issues: [] });
+        return void readBody(req).then((b) => {
+          const q = b as BodyPlanRequest;
+          // Approximate: the same estimate the local backend uses.
+          json(res, 200, estimateBodyPlan(q.robot, q.tuning));
+        });
       case "runs": {
         if (!id) return json(res, 200, [...runs.values()].map((r) => r.detail.summary));
         const run = runs.get(id);
@@ -536,7 +593,7 @@ const server = createServer((req, res) => {
           runs.delete(id);
           return json(res, 204);
         }
-        return json(res, 200, run.detail);
+        return json(res, 200, withBody(run));
       }
     }
   } catch (e) {

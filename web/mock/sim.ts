@@ -376,24 +376,24 @@ export function synthReplay(opts: {
   members: SynthRobot[];
   champion: boolean;
   unseen: boolean;
+  /** Each member's own body (a run that tunes its body); default: `robot` for all. */
+  bodies?: RobotSpec[];
 }): SynthReplay {
-  const { robot, cfg, layout, course } = opts;
+  const { cfg, layout, course } = opts;
+  const design = opts.robot;
   const mirrored = course.goal.x < course.start.x;
   const canon = mirrored ? mirrorCourse(course) : course;
   const lines = canon.terrain.map((l) => l.points);
   // Champions at 60 fps; swarms at 30 (as the real server records them).
   const fps = opts.champion ? 60 : 30;
-  const nParts = robot.parts.length;
-  const scale = robotScale(robot);
-  const rest = robotBounds(robot);
-  const restCx = (rest.minX + rest.maxX) / 2;
-  const tree = jointTree(robot);
+  const nParts = design.parts.length;
+  // Terrain and observation scales stay the design's (as on the server).
+  const scale = robotScale(design);
   const partIndex = new Map<number, number>();
-  robot.parts.forEach((p, i) => partIndex.set(p.id, i));
-  const coreIdx = partIndex.get(robot.core) ?? 0;
-  const lowestRest = rest.minY;
+  design.parts.forEach((p, i) => partIndex.set(p.id, i));
+  const coreIdx = partIndex.get(design.core) ?? 0;
 
-  const outcomes = opts.members.map((m) => episodeOutcome(robot, cfg, m.skill, canon, opts.difficulty, m.memberSeed, opts.unseen));
+  const outcomes = opts.members.map((m) => episodeOutcome(design, cfg, m.skill, canon, opts.difficulty, m.memberSeed, opts.unseen));
   const framesOf = outcomes.map((o) => Math.max(2, Math.ceil(o.result.secs * fps) + 1));
   const nFrames = Math.max(...framesOf);
   const sizes = [layout.inputs.length, ...cfg.brain.hidden, layout.outputs.length];
@@ -406,6 +406,11 @@ export function synthReplay(opts: {
   const speedRef = 2 * Math.sqrt(GRAVITY * scale);
 
   opts.members.forEach((m, ri) => {
+    const robot = opts.bodies?.[ri] ?? design;
+    const rest = robotBounds(robot);
+    const restCx = (rest.minX + rest.maxX) / 2;
+    const tree = jointTree(robot);
+    const lowestRest = rest.minY;
     const o = outcomes[ri];
     const r = rng(hash("motion", m.memberSeed, m.skill.toFixed(4)));
     const phases = robot.joints.map((_, k) => (k % 2) * Math.PI + (r() - 0.5) * (1 - m.skill) * 2);

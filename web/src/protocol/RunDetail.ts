@@ -12,9 +12,17 @@ import type { TrainConfig } from "./TrainConfig";
 export type RunDetail = { summary: RunSummary, config: TrainConfig, 
 /**
  * The robot exactly as it was when the run started (later edits to the
- * library robot do not affect the run).
+ * library robot do not affect the run). For a run that tunes its body
+ * this is the design every tuned body is measured against.
  */
-robot: RobotSpec, layout: IoLayout, gens: Array<GenStats>, evals: Array<EvalStats>, 
+robot: RobotSpec, 
+/**
+ * The champion's body at the newest brain (the live champion while the
+ * run trains, otherwise its last checkpoint), when the run tunes its
+ * body. Same ids, parts, joints and sensors as `robot`; only
+ * proportions differ. `None` for a fixed body.
+ */
+body: RobotSpec | null, layout: IoLayout, gens: Array<GenStats>, evals: Array<EvalStats>, 
 /**
  * Generations for which a checkpoint exists (replays can be requested at
  * these).

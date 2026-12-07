@@ -2,6 +2,7 @@
 import type { BrainSnapshot } from "./BrainSnapshot";
 import type { CourseSpec } from "./CourseSpec";
 import type { ReplayRobotInfo } from "./ReplayRobotInfo";
+import type { RobotSpec } from "./RobotSpec";
 
 export type ReplayHeader = { 
 /**
@@ -27,4 +28,13 @@ robots: Array<ReplayRobotInfo>,
 /**
  * The champion's brain, for [`ReplayWho::Champion`].
  */
-brain: BrainSnapshot | null, };
+brain: BrainSnapshot | null, 
+/**
+ * The body of each robot in the binary message, in order, when the run
+ * tunes its body (`TrainConfig::body`): every robot of a swarm has its
+ * own proportions, and the champion's are those of the replayed
+ * generation. Each has the ids, parts, joints and sensors of
+ * `RunDetail::robot`. Empty for a fixed body: every robot is
+ * `RunDetail::robot`.
+ */
+bodies: Array<RobotSpec>, };

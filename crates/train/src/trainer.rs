@@ -11,11 +11,78 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use tobor_brain::{EsConfig, Mlp, OpenAiEs, Optimizer, OptimizerState, restore_optimizer};
 use tobor_model::{
-    BrainSnapshot, CourseRole, CourseScore, CourseSpec, EpisodeResult, EvalStats, GenParams,
+    BodyStats, BrainSnapshot, CourseRole, CourseScore, CourseSpec, EpisodeResult, EvalStats, GenParams,
     GenStats, IoLayout, Issue, IssueTarget, Randomization, RobotSpec, SetScore, Severity,
     TrainConfig, has_errors, io_layout, validate_course, validate_robot, validate_train_config,
 };
+use tobor_morph::Morph;
 use tobor_sim::{CourseBlueprint, EpisodeOptions, RobotBlueprint};
+
+/// With body tuning the optimiser's vector is the brain parameters followed
+/// by one coordinate `z` per body value, and the body value is
+/// `BODY_STEP × z` (see `tobor_morph` for what a value does). So the
+/// evolution strategy perturbs a body value by `BODY_STEP × σ` and Adam
+/// moves it by up to about `BODY_STEP × learning rate` per generation,
+/// while brain weights keep σ and the learning rate as configured. Weight
+/// decay pulls every `z` toward 0, the design. Stored in each checkpoint
+/// (`Checkpoint::body_step`), so a change here does not alter old runs.
+///
+/// Chosen by measurement (Walker, default settings and tuning, 120
+/// generations, seeds 1 and 2): with 1 the body barely moved (`change`
+/// 0.19–0.24) and validation was level with the fixed body; with 3 it moved
+/// about three times as far (0.57–0.61) and validation was again level
+/// within seed noise (mean of the last three evaluations 15.0 and 15.7 of
+/// 32 against 13.3 and 12.3 fixed).
+pub const BODY_STEP: f32 = 3.0;
+
+/// The body side of a run that tunes its body.
+#[derive(Debug, Clone)]
+struct BodyTuner {
+    morph: Morph,
+    /// Brain parameters in front of the body coordinates.
+    n_brain: usize,
+    step: f32,
+    /// The design's `RobotSpec::scale`: every body's reference scale.
+    scale: f32,
+}
+
+impl BodyTuner {
+    fn new(robot: &RobotSpec, config: &TrainConfig, n_brain: usize, step: f32) -> Option<BodyTuner> {
+        config.body.as_ref().map(|t| BodyTuner {
+            morph: Morph::new(robot, t),
+            n_brain,
+            step,
+            scale: robot.scale(),
+        })
+    }
+
+    fn n_values(&self) -> usize {
+        self.morph.n_values()
+    }
+
+    /// Body values of an optimiser vector (brain parameters, then `z`).
+    fn values(&self, full: &[f32]) -> Vec<f32> {
+        full.get(self.n_brain..).unwrap_or(&[]).iter().map(|z| z * self.step).collect()
+    }
+
+    fn body(&self, full: &[f32]) -> RobotSpec {
+        self.morph.body(&self.values(full))
+    }
+
+    /// The blueprint of the body of `full`, with the design's reference
+    /// scale. `tobor_morph` guarantees a valid body; should one ever fail,
+    /// the design itself is simulated instead.
+    fn blueprint(&self, full: &[f32], brain: &tobor_model::BrainSpec, fallback: &RobotBlueprint) -> RobotBlueprint {
+        let body = self.body(full);
+        match RobotBlueprint::with_reference_scale(&body, brain, self.scale) {
+            Ok(bp) => bp,
+            Err(_) => {
+                debug_assert!(false, "tobor-morph produced an invalid body");
+                fallback.clone()
+            }
+        }
+    }
+}
 
 /// At most this many library `train` courses join a generation; with more in
 /// the library, consecutive generations rotate through them (sorted by id).
@@ -78,6 +145,11 @@ pub struct Checkpoint {
     curriculum: Curriculum,
     optimizer: OptimizerState,
     elapsed_secs: f64,
+    /// [`BODY_STEP`] when the run was created, for runs that tune their
+    /// body; absent otherwise (and in checkpoints written before body
+    /// tuning existed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    body_step: Option<f32>,
 }
 
 impl Checkpoint {
@@ -111,19 +183,54 @@ impl Checkpoint {
         self.elapsed_secs as f32
     }
 
-    /// The champion (optimiser mean) at this generation.
-    pub fn brain(&self) -> BrainSnapshot {
-        let params = match &self.optimizer {
+    /// The optimiser's mean: brain parameters, then any body coordinates.
+    fn mean(&self) -> Vec<f32> {
+        match &self.optimizer {
             OptimizerState::OpenAiEs(s) => s.mean.clone(),
             other => restore_optimizer(other.clone())
                 .map(|o| o.mean().to_vec())
                 .unwrap_or_default(),
-        };
+        }
+    }
+
+    fn n_brain(&self) -> usize {
+        let layout = io_layout(&self.robot, &self.config.brain);
+        self.config.brain.param_count(layout.n_inputs(), layout.n_outputs())
+    }
+
+    /// The champion (optimiser mean) at this generation.
+    pub fn brain(&self) -> BrainSnapshot {
+        let mut params = self.mean();
+        if self.config.body.is_some() {
+            params.truncate(self.n_brain());
+        }
         BrainSnapshot {
             spec: self.config.brain.clone(),
             layout: io_layout(&self.robot, &self.config.brain),
             params,
         }
+    }
+
+    /// How body coordinates map to body values ([`BODY_STEP`] at the run's
+    /// creation).
+    pub fn body_step(&self) -> f32 {
+        self.body_step.unwrap_or(BODY_STEP)
+    }
+
+    /// The champion's body values at this generation (see `tobor_morph`),
+    /// when the run tunes its body.
+    pub fn body_values(&self) -> Option<Vec<f32>> {
+        self.config.body.as_ref()?;
+        let n = self.n_brain();
+        let step = self.body_step();
+        Some(self.mean().get(n..).unwrap_or(&[]).iter().map(|z| z * step).collect())
+    }
+
+    /// The champion's body at this generation, when the run tunes its body:
+    /// rebuilt from the design (`robot`), the tuning and the body values.
+    pub fn body(&self) -> Option<RobotSpec> {
+        let tuning = self.config.body.as_ref()?;
+        Some(Morph::new(&self.robot, tuning).body(&self.body_values()?))
     }
 
     /// Current perturbation σ (for swarm replays).
@@ -174,7 +281,10 @@ pub struct Trainer {
     robot: RobotSpec,
     config: TrainConfig,
     layout: IoLayout,
+    /// The design's blueprint (every individual's, for a fixed body).
     robot_bp: RobotBlueprint,
+    /// `Some` when the run tunes its body (`config.body`).
+    body: Option<BodyTuner>,
     mlp: Mlp,
     es: OpenAiEs,
     curriculum: Curriculum,
@@ -221,6 +331,11 @@ struct Parts {
     robot_bp: RobotBlueprint,
     mlp: Mlp,
     validation: Vec<(f32, CourseBlueprint)>,
+}
+
+/// Length of a run's optimiser vector: brain parameters plus body values.
+fn optimiser_dim(parts: &Parts, body: &Option<BodyTuner>) -> usize {
+    parts.mlp.param_count() + body.as_ref().map_or(0, BodyTuner::n_values)
 }
 
 fn build_parts(robot: &RobotSpec, config: &TrainConfig) -> Result<Parts, TrainError> {
@@ -276,7 +391,10 @@ impl Trainer {
         library: Vec<CourseSpec>,
     ) -> Result<Self, TrainError> {
         let parts = build_parts(&robot, &config)?;
-        let init = parts.mlp.init_params(seeds::init_seed(config.seed));
+        let body = BodyTuner::new(&robot, &config, parts.mlp.param_count(), BODY_STEP);
+        let mut init = parts.mlp.init_params(seeds::init_seed(config.seed));
+        // Body coordinates start at 0: the design.
+        init.resize(optimiser_dim(&parts, &body), 0.0);
         let es = OpenAiEs::new(init, EsConfig::from(&config), seeds::es_seed(config.seed));
         let curriculum = Curriculum::new(&config.terrain);
         let t = Self::assemble(
@@ -285,6 +403,7 @@ impl Trainer {
             config,
             library,
             parts,
+            body,
             es,
             curriculum,
             0,
@@ -333,19 +452,33 @@ impl Trainer {
             curriculum,
             optimizer,
             elapsed_secs,
+            body_step,
             ..
         } = checkpoint;
         let parts = build_parts(&robot, &config)?;
+        let step = body_step.unwrap_or(BODY_STEP);
+        if !(step.is_finite() && step > 0.0) {
+            return bad("body step is invalid".into());
+        }
+        let body = BodyTuner::new(&robot, &config, parts.mlp.param_count(), step);
         let es = match OpenAiEs::restore(optimizer) {
             Ok(es) => es,
             Err(e) => return bad(e.to_string()),
         };
-        if es.dim() != parts.mlp.param_count() {
-            return bad(format!(
-                "optimiser has {} parameters, the brain needs {}",
-                es.dim(),
-                parts.mlp.param_count()
-            ));
+        if es.dim() != optimiser_dim(&parts, &body) {
+            return bad(match &body {
+                None => format!(
+                    "optimiser has {} parameters, the brain needs {}",
+                    es.dim(),
+                    parts.mlp.param_count()
+                ),
+                Some(b) => format!(
+                    "optimiser has {} parameters, the brain and body need {} + {}",
+                    es.dim(),
+                    parts.mlp.param_count(),
+                    b.n_values()
+                ),
+            });
         }
         if es.population() != config.population as usize {
             return bad("optimiser population differs from the config".into());
@@ -374,6 +507,7 @@ impl Trainer {
             config,
             library,
             parts,
+            body,
             es,
             curriculum,
             generation,
@@ -390,6 +524,7 @@ impl Trainer {
         config: TrainConfig,
         library: Vec<CourseSpec>,
         parts: Parts,
+        body: Option<BodyTuner>,
         es: OpenAiEs,
         curriculum: Curriculum,
         generation: u32,
@@ -401,6 +536,7 @@ impl Trainer {
             config,
             layout: parts.layout,
             robot_bp: parts.robot_bp,
+            body,
             mlp: parts.mlp,
             es,
             curriculum,
@@ -504,9 +640,50 @@ impl Trainer {
         self.elapsed as f32
     }
 
-    /// The current champion: the optimiser's mean.
+    /// The current champion: the optimiser's mean (its brain part).
     pub fn champion(&self) -> BrainSnapshot {
-        tobor_brain::snapshot(&self.config.brain, &self.layout, self.es.mean())
+        let n = self.mlp.param_count();
+        tobor_brain::snapshot(&self.config.brain, &self.layout, &self.es.mean()[..n])
+    }
+
+    /// The current champion's body values, when the run tunes its body.
+    pub fn champion_body_values(&self) -> Option<Vec<f32>> {
+        self.body.as_ref().map(|b| b.values(self.es.mean()))
+    }
+
+    /// The current champion's body, when the run tunes its body.
+    pub fn champion_body(&self) -> Option<RobotSpec> {
+        self.body.as_ref().map(|b| b.body(self.es.mean()))
+    }
+
+    /// [`BodyStats`] of the current champion's body, when the run tunes its
+    /// body.
+    pub fn champion_body_stats(&self) -> Option<BodyStats> {
+        self.body.as_ref().map(|b| b.morph.stats(&b.body(self.es.mean())))
+    }
+
+    /// How body coordinates map to body values (see [`BODY_STEP`]); what
+    /// [`Checkpoint::body_step`] will report.
+    pub fn checkpoint_body_step(&self) -> f32 {
+        self.body.as_ref().map_or(BODY_STEP, |b| b.step)
+    }
+
+    /// Number of body values the run tunes (0 for a fixed body).
+    pub fn body_value_count(&self) -> usize {
+        self.body.as_ref().map_or(0, BodyTuner::n_values)
+    }
+
+    /// The body mapping of a run that tunes its body.
+    pub fn morph(&self) -> Option<&Morph> {
+        self.body.as_ref().map(|b| &b.morph)
+    }
+
+    /// Blueprint of the current champion's body.
+    fn champion_blueprint(&self) -> RobotBlueprint {
+        match &self.body {
+            Some(b) => b.blueprint(self.es.mean(), &self.config.brain, &self.robot_bp),
+            None => self.robot_bp.clone(),
+        }
     }
 
     pub fn checkpoint(&self) -> Checkpoint {
@@ -519,6 +696,7 @@ impl Trainer {
             curriculum: self.curriculum.clone(),
             optimizer: self.es.save(),
             elapsed_secs: self.elapsed,
+            body_step: self.body.as_ref().map(|b| b.step),
         }
     }
 
@@ -739,14 +917,38 @@ impl Trainer {
         let n_ind = p + 1;
         let c = courses.len();
         let es = &self.es;
-        let robot = &self.robot_bp;
         let mlp = &self.mlp;
         let courses_ref = &courses;
         let opts_ref = &opts;
+        // With body tuning every individual has its own body.
+        let bodies: Vec<RobotBlueprint> = match &self.body {
+            None => Vec::new(),
+            Some(b) => {
+                let brain = &self.config.brain;
+                let fallback = &self.robot_bp;
+                (0..n_ind)
+                    .into_par_iter()
+                    .map_init(
+                        || vec![0.0f32; es.dim()],
+                        |full, ind| {
+                            if ind < p {
+                                es.candidate(ind, full);
+                            } else {
+                                full.copy_from_slice(es.mean());
+                            }
+                            b.blueprint(full, brain, fallback)
+                        },
+                    )
+                    .collect()
+            }
+        };
+        let design_bp = &self.robot_bp;
+        let bodies_ref = &bodies;
+        let extra = self.body_value_count();
         let outcomes: Vec<Option<Rollout>> = (0..n_ind * c)
             .into_par_iter()
             .map_init(
-                || Worker::new(mlp),
+                || Worker::with_extra(mlp, extra),
                 |w, t| {
                     if cancel.load(Ordering::Relaxed) {
                         return None;
@@ -760,6 +962,7 @@ impl Trainer {
                         }
                         w.load(ind);
                     }
+                    let robot = bodies_ref.get(ind).unwrap_or(design_bp);
                     w.run(robot, &courses_ref[ci].1, &opts_ref[ci], Some(cancel))
                 },
             )
@@ -857,7 +1060,9 @@ impl Trainer {
         let practice = self.practice_eval_courses();
         let mean = self.es.mean().to_vec();
         let mlp = &self.mlp;
-        let robot = &self.robot_bp;
+        let champion_bp = self.champion_blueprint();
+        let robot = &champion_bp;
+        let extra = self.body_value_count();
         let scale = self.robot.scale();
         let config = &self.config;
         let opts = |bp: &CourseBlueprint| EpisodeOptions {
@@ -877,7 +1082,7 @@ impl Trainer {
             .par_iter()
             .map_init(
                 || {
-                    let mut w = Worker::new(mlp);
+                    let mut w = Worker::with_extra(mlp, extra);
                     w.params.copy_from_slice(&mean);
                     w.load(0);
                     w
@@ -946,6 +1151,7 @@ impl Trainer {
             test: if test.is_empty() { None } else { Some(score(&test_refs)) },
             test_courses: course_scores(&tests, test),
             practice_courses: course_scores(&practice, practised),
+            body: self.champion_body_stats(),
         };
         self.elapsed += t0.elapsed().as_secs_f64();
         stats
@@ -955,14 +1161,16 @@ impl Trainer {
     /// result), for diagnostics. Not counted in `elapsed_secs`.
     pub fn validation_detail(&self) -> Vec<(f32, EpisodeResult)> {
         let mlp = &self.mlp;
-        let robot = &self.robot_bp;
+        let champion_bp = self.champion_blueprint();
+        let robot = &champion_bp;
+        let extra = self.body_value_count();
         let mean = self.es.mean();
         let scale = self.robot.scale();
         let config = &self.config;
         self.validation
             .par_iter()
             .map(|(d, bp)| {
-                let mut w = Worker::new(mlp);
+                let mut w = Worker::with_extra(mlp, extra);
                 w.params.copy_from_slice(mean);
                 w.load(0);
                 let opts = EpisodeOptions {

@@ -22,6 +22,7 @@ import { SWARM_COUNTS, useArenaHandle } from "./arenaStore";
 import { InfoTip, Tip } from "../../components/Tip";
 import { linearScale } from "./chartMath";
 import { gaitQuality, nearestCheckpoint } from "./runModel";
+import { replayBodies } from "./bodies";
 
 /** Plain outcome of an attempt. */
 export const END_LABEL: Record<EndReason, string> = {
@@ -70,6 +71,8 @@ export const ArenaCanvas = memo(function ArenaCanvas({ robot, runId, status }: {
   const fittedFor = useRef<string>("");
   const sc = robotScale(robot);
   const valid = replay && replay.header.n_parts === robot.parts.length;
+  // Each replayed robot's own body (a run that tunes its body), else the run's robot.
+  const bodies = useMemo(() => (replay ? replayBodies(replay.header, robot) : []), [replay, robot]);
   const selected = useMemo(() => (highlight ? new Set([highlight]) : undefined), [highlight]);
 
   // Frame a new replay (or course) around the start.
@@ -123,20 +126,21 @@ export const ArenaCanvas = memo(function ArenaCanvas({ robot, runId, status }: {
     const champFrames = h.robots[0]?.frames ?? traj.header.nFrames;
     const pose = interpolatePose(traj, 0, t, champFrames, pose0.current ?? undefined);
     pose0.current = pose;
+    const champ = bodies[0] ?? robot;
 
     // Follow camera on the champion's core part (authored coordinates).
     if (useArena.getState().followCam) {
       // Aim at the middle of the whole robot (not just the core), so tall
       // legged robots keep their feet and the ground in view when zoomed in.
       let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-      robot.parts.forEach((p, i) => {
+      champ.parts.forEach((p, i) => {
         const c = applyPartTransform(pose, i, shapeCenter(p.shape));
         minX = Math.min(minX, c.x);
         maxX = Math.max(maxX, c.x);
         minY = Math.min(minY, c.y);
         maxY = Math.max(maxY, c.y);
       });
-      if (robot.parts.length) {
+      if (champ.parts.length) {
         const c = { x: (minX + maxX) / 2, y: (minY + maxY) / 2 };
         const target = { x: mirrored ? -c.x : c.x, y: c.y + sc * 0.25 };
         // Time-based, with a velocity lead; scrubbing far snaps.
@@ -150,7 +154,7 @@ export const ArenaCanvas = memo(function ArenaCanvas({ robot, runId, status }: {
     if (traj.header.nRobots > 1) {
       const endColor = h.robots.map((r) => (r.result.reached ? theme.ok : r.result.end === "fell" || r.result.end === "out_of_bounds" ? theme.danger : null));
       const alpha = Math.max(0.05, Math.min(0.2, 3 / traj.header.nRobots));
-      drawSwarm(ctx, robot, traj, t, h.robots.map((r) => r.frames), { view: v, mirrored, color: theme.inkSoft, endColor, alpha });
+      drawSwarm(ctx, bodies, traj, t, h.robots.map((r) => r.frames), { view: v, mirrored, color: theme.inkSoft, endColor, alpha });
     }
     let readings: Map<number, number> | undefined;
     if (traj.header.extra > 0 && h.brain) {
@@ -161,7 +165,7 @@ export const ArenaCanvas = memo(function ArenaCanvas({ robot, runId, status }: {
     } else {
       liveFrame.acts = null;
     }
-    drawRobot(ctx, robot, pose, { view: v, mirrored, readings, showRays: readings !== undefined, showLimits: false, selected });
+    drawRobot(ctx, champ, pose, { view: v, mirrored, readings, showRays: readings !== undefined, showLimits: false, selected });
   };
 
   return (

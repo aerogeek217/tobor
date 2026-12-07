@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
-use tobor_model::{CourseSpec, EndReason, EvalStats, GenStats, RobotSpec, TrainConfig};
+use tobor_model::{BodyStats, BodyTuning, CourseSpec, EndReason, EvalStats, GenStats, RobotSpec, TrainConfig};
 use tobor_train::{Checkpoint, Trainer};
 
 #[global_allocator]
@@ -18,6 +18,8 @@ tobor-train: headless training
 USAGE:
   tobor-train --robot ROBOT.json [options]
   tobor-train --resume DIR [options]
+  tobor-train gait --checkpoint FILE [options]     (see gait --help)
+  tobor-train body --checkpoint FILE [--out FILE]  (see body --help)
 
 OPTIONS:
   --robot PATH          robot spec (RobotSpec JSON)
@@ -27,6 +29,11 @@ OPTIONS:
   --population N        shorthand for --set population=N
   --seed N              shorthand for --set seed=N
   --sigma X             shorthand for --set sigma=X
+  --tune-body           also tune the body's proportions, starting from the default
+                        BodyTuning (GET /api/body-defaults); change its fields with
+                        --set body.FIELD=JSON, e.g. --set body.range=0.5,
+                        --set body.budget.size=1.5 or --set body.locked_parts=[1,2]
+                        (any --set body.FIELD alone also switches tuning on)
   --lr X                shorthand for --set learning_rate=X
   --courses-dir DIR     load every *.json course in DIR as the library
   --no-library          shorthand for --set use_library_courses=false
@@ -102,6 +109,11 @@ fn parse_args() -> Args {
             "--population" => a.sets.push(("population".into(), val())),
             "--seed" => a.sets.push(("seed".into(), val())),
             "--sigma" => a.sets.push(("sigma".into(), val())),
+            // First, so that later --set body.FIELD overrides apply to it.
+            "--tune-body" => a.sets.insert(
+                0,
+                ("body".into(), serde_json::to_string(&BodyTuning::default()).expect("serialisable")),
+            ),
             "--lr" => a.sets.push(("learning_rate".into(), val())),
             "--no-library" => a.sets.push(("use_library_courses".into(), "false".into())),
             "--practice" => {
@@ -163,11 +175,25 @@ fn merge(base: &mut serde_json::Value, over: serde_json::Value) {
 
 fn build_config(base: TrainConfig, file: Option<&Path>, sets: &[(String, String)]) -> TrainConfig {
     let mut v = serde_json::to_value(base).expect("serialisable");
+    // A partial `body` (in the file, or `--set body.FIELD`) starts from the
+    // default tuning rather than from `null`.
+    let default_body = || serde_json::to_value(BodyTuning::default()).expect("serialisable");
+    let start_body = |v: &mut serde_json::Value| {
+        if v.get("body").is_some_and(serde_json::Value::is_null) {
+            v["body"] = default_body();
+        }
+    };
     if let Some(p) = file {
         let over: serde_json::Value = read_json(p);
+        if over.get("body").is_some_and(serde_json::Value::is_object) {
+            start_body(&mut v);
+        }
         merge(&mut v, over);
     }
     for (key, raw) in sets {
+        if key.starts_with("body.") {
+            start_body(&mut v);
+        }
         let val: serde_json::Value = serde_json::from_str(raw)
             .unwrap_or_else(|_| serde_json::Value::String(raw.clone()));
         let mut over = val;
@@ -275,6 +301,9 @@ fn eval_lines(e: &EvalStats, t: &Trainer, quiet: bool) -> String {
     for (k, n) in ends {
         s += &format!(" {k}:{n}");
     }
+    if let Some(b) = &e.body {
+        s += &format!(" | body {}", body_stats_line(b));
+    }
     if !quiet {
         for c in &e.practice_courses {
             s += &format!(
@@ -298,6 +327,44 @@ fn eval_lines(e: &EvalStats, t: &Trainer, quiet: bool) -> String {
         }
     }
     s
+}
+
+fn body_stats_line(b: &BodyStats) -> String {
+    format!(
+        "mass {:.2} kg, {:.3} x {:.3} m, power {:.0}, change {:.3}",
+        b.mass, b.width, b.height, b.power, b.change
+    )
+}
+
+/// Body stats against the design and the `n` values that moved furthest.
+fn body_report(cp: &Checkpoint, body: &RobotSpec, n: usize) -> String {
+    let Some(tuning) = &cp.config().body else {
+        return String::new();
+    };
+    let morph = tobor_morph::Morph::new(cp.robot(), tuning);
+    let d = morph.design_stats();
+    let s = morph.stats(body);
+    let mut out = format!(
+        "body | {} values | design {} | tuned {} | mass x{:.3} width x{:.3} height x{:.3} power x{:.3}\n",
+        morph.n_values(),
+        body_stats_line(&d),
+        body_stats_line(&s),
+        s.mass / d.mass,
+        s.width / d.width,
+        s.height / d.height,
+        if d.power > 0.0 { s.power / d.power } else { 1.0 },
+    );
+    let mut ch = morph.changes(body);
+    ch.sort_by(|a, b| b.change.total_cmp(&a.change).then(a.index.cmp(&b.index)));
+    out += &format!("largest changes against the design (change = |ln ratio| / ln(1 + {})):\n", tuning.range);
+    for c in ch.iter().take(n) {
+        let ratio = if c.design != 0.0 { format!("x{:.3}", c.tuned / c.design) } else { "-".into() };
+        out += &format!(
+            "  {:<28} {:>9.4} -> {:>9.4}  {:>7}  change {:.3}\n",
+            c.label, c.design, c.tuned, ratio, c.change
+        );
+    }
+    out
 }
 
 fn append_history(path: &Path, kind: &str, v: &impl serde::Serialize) {
@@ -416,14 +483,18 @@ fn gait_main(argv: Vec<String>) {
             if p.exists() { read_json(&p) } else { Vec::new() }
         }
     };
-    let robot = cp.robot().clone();
+    let design = cp.robot().clone();
     let config = cp.config().clone();
     let brain = cp.brain();
-    let robot_bp = tobor_sim::RobotBlueprint::new(&robot, &brain.spec).unwrap_or_else(|e| die(e.to_string()));
-    let scale = robot.scale();
+    let scale = design.scale();
+    // A run that tunes its body is measured with the champion's body (and
+    // the design's reference scale, as in training).
+    let robot = cp.body().unwrap_or_else(|| design.clone());
+    let robot_bp = tobor_sim::RobotBlueprint::with_reference_scale(&robot, &brain.spec, scale)
+        .unwrap_or_else(|e| die(e.to_string()));
 
     // Validation set, then library courses.
-    let vparams = tobor_train::validation_params(&robot, &config);
+    let vparams = tobor_train::validation_params(&design, &config);
     let mut courses: Vec<(String, Option<f32>, CourseSpec)> = vparams
         .iter()
         .enumerate()
@@ -473,6 +544,7 @@ fn gait_main(argv: Vec<String>) {
         cp.difficulty()
     );
     print!("{}", gait::table(&rows));
+    print!("{}", body_report(&cp, &robot, 5));
     // Where failed validation episodes ended: the first obstacle whose far
     // end is beyond the core's final position (or "open ground").
     let mut blame: std::collections::BTreeMap<String, (u32, u32)> = std::collections::BTreeMap::new();
@@ -577,11 +649,70 @@ fn gait_main(argv: Vec<String>) {
     println!("filmstrip: {}", out.display());
 }
 
+const BODY_USAGE: &str = "\
+tobor-train body: write a checkpoint's champion body as a robot file
+
+USAGE:
+  tobor-train body --checkpoint FILE [--out FILE]
+
+OPTIONS:
+  --checkpoint PATH     checkpoint JSON of a run that tunes its body (a run directory also
+                        works: uses its checkpoint.json)
+  --out PATH            where to write the RobotSpec JSON (default: <checkpoint dir>/
+                        body-gen<N>.json)
+  --top N               how many of the largest changes to list (default 10)
+
+The robot keeps the design's parts, joints and sensors (and their ids); its id gets a
+'-gen<N>' suffix and its name ' (tuned, generation N)'. Prints the body's stats against the
+design and the values that moved furthest.
+";
+
+fn body_main(argv: Vec<String>) {
+    let mut checkpoint: Option<PathBuf> = None;
+    let mut out: Option<PathBuf> = None;
+    let mut top = 10usize;
+    let mut it = argv.into_iter();
+    while let Some(flag) = it.next() {
+        let mut val = || it.next().unwrap_or_else(|| die(format!("{flag} needs a value")));
+        match flag.as_str() {
+            "-h" | "--help" => {
+                print!("{BODY_USAGE}");
+                std::process::exit(0);
+            }
+            "--checkpoint" => checkpoint = Some(val().into()),
+            "--out" => out = Some(val().into()),
+            "--top" => top = val().parse().unwrap_or_else(|_| die("bad --top")),
+            other => die(format!("unknown option {other} (see body --help)")),
+        }
+    }
+    let mut cp_path = checkpoint.unwrap_or_else(|| die("--checkpoint is required (see body --help)"));
+    if cp_path.is_dir() {
+        cp_path = cp_path.join("checkpoint.json");
+    }
+    let cp: Checkpoint = read_json(&cp_path);
+    let Some(mut body) = cp.body() else {
+        die("this run does not tune its body: its champion's body is the design (robot.json)")
+    };
+    let g = cp.generation();
+    let id = format!("{}-gen{g}", body.id);
+    body.id = if id.len() <= 64 { id } else { body.id.clone() };
+    body.name = format!("{} (tuned, generation {g})", body.name);
+    let out = out.unwrap_or_else(|| cp_path.parent().unwrap_or(Path::new(".")).join(format!("body-gen{g}.json")));
+    write_json(&out, &body);
+    print!("{}", body_report(&cp, &body, top));
+    println!("body: {}", out.display());
+}
+
 fn main() {
     let mut argv: Vec<String> = std::env::args().skip(1).collect();
     if argv.first().is_some_and(|a| a == "gait") {
         argv.remove(0);
         gait_main(argv);
+        return;
+    }
+    if argv.first().is_some_and(|a| a == "body") {
+        argv.remove(0);
+        body_main(argv);
         return;
     }
     let args = parse_args();
@@ -666,6 +797,21 @@ fn main() {
         rayon::current_num_threads(),
         out.display(),
     );
+
+    if let Some(m) = trainer.morph() {
+        let t = m.tuning();
+        println!(
+            "body | tuning {} values, range {} | pairs {:?} | loop parts {:?} | budgets size {} mass {} power {} | design {}",
+            m.n_values(),
+            t.range,
+            m.pairs(),
+            m.loop_parts(),
+            t.budget.size,
+            t.budget.mass,
+            t.budget.power,
+            body_stats_line(&m.design_stats()),
+        );
+    }
 
     if fresh {
         let e = trainer.evaluate();

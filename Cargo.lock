@@ -1559,6 +1559,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tobor-morph"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tobor-model",
+]
+
+[[package]]
 name = "tobor-physics"
 version = "0.1.0"
 dependencies = [
@@ -1582,6 +1590,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tobor-model",
+ "tobor-morph",
  "tobor-sim",
  "tobor-terrain",
  "tobor-train",
@@ -1618,6 +1627,7 @@ dependencies = [
  "serde_json",
  "tobor-brain",
  "tobor-model",
+ "tobor-morph",
  "tobor-sim",
  "tobor-terrain",
 ]

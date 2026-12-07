@@ -89,6 +89,12 @@ pub struct LiveChampion {
     pub brain: BrainSnapshot,
     pub sigma: f32,
     pub generation: u32,
+    /// With body tuning: the champion's body values and body
+    /// (`Trainer::champion_body_values`, `Trainer::champion_body`), and the
+    /// run's body step. `None` / 1 for a fixed body.
+    pub body_values: Option<Vec<f32>>,
+    pub body: Option<RobotSpec>,
+    pub body_step: f32,
 }
 
 /// State of the active run shared between its thread and the server.
@@ -364,6 +370,7 @@ impl RunManager {
                 champion_completion: None,
                 // Recomputed whenever the summary is reported.
                 robot_current: true,
+                tunes_body: config.body.is_some(),
             };
             let meta = RunMeta {
                 summary,
@@ -564,10 +571,25 @@ impl RunManager {
                 s
             }
         };
+        // The newest champion body: the live champion's while this run is
+        // active (training or paused), otherwise its last checkpoint's.
+        let body = if meta.config.body.is_none() {
+            None
+        } else {
+            let live_body = self
+                .live(id)
+                .and_then(|(_, champ)| champ)
+                .map(|c| c.body.clone());
+            match live_body {
+                Some(b) => b,
+                None => dir.latest_checkpoint()?.and_then(|cp| cp.body()),
+            }
+        };
         Ok(Some(RunDetail {
             summary: self.report(summary, &meta.robot),
             config: meta.config,
             robot: meta.robot,
+            body,
             layout: meta.layout,
             gens,
             evals,

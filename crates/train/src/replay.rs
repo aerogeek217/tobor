@@ -31,6 +31,16 @@ pub struct ReplayData {
     pub bytes: Vec<u8>,
 }
 
+/// The body side of a replay of a run that tunes its body.
+#[derive(Debug, Clone, Copy)]
+pub struct ReplayBody<'a> {
+    /// The champion's body values (`Checkpoint::body_values`).
+    pub values: &'a [f32],
+    /// `Checkpoint::body_step`: a swarm robot's body value `k` is
+    /// `values[k] + s · sigma · step · ε`.
+    pub step: f32,
+}
+
 /// What to replay.
 #[derive(Debug, Clone, Copy)]
 pub struct ReplayRequest<'a> {
@@ -47,6 +57,10 @@ pub struct ReplayRequest<'a> {
     pub sigma: f32,
     pub course: &'a CourseSpec,
     pub who: ReplayWho,
+    /// `Some` for a run that tunes its body (`config.body` must then be
+    /// set): every robot is simulated, and listed in
+    /// `ReplayHeader::bodies`, with its own body. `robot` stays the design.
+    pub body: Option<ReplayBody<'a>>,
 }
 
 struct Recorded {
@@ -54,6 +68,8 @@ struct Recorded {
     data: Vec<f32>,
     frames: usize,
     result: EpisodeResult,
+    /// The robot's own body, with body tuning.
+    body: Option<RobotSpec>,
 }
 
 /// Records a replay.
@@ -64,6 +80,11 @@ struct Recorded {
 ///   `mean + s · sigma · ε_⌊(r−1)/2⌋` with `s = +1` for odd `r` and `−1` for
 ///   even `r` (antithetic pairs; `ε` from [`seeds::swarm_key`], so the same
 ///   request always gives the same swarm); `extra` = 0; simulated in parallel.
+///
+/// With [`ReplayRequest::body`] each robot also has its own body: the
+/// champion's from the given values, a swarm robot's from the same
+/// antithetic noise vector continued past the brain parameters (scaled by
+/// `step`), all with the design's reference scale.
 ///
 /// No randomization. Champion replays run at [`TRAJ_FPS`] (60): frame `f`
 /// shows the state at `f / 60` seconds; frame 0 is the spawn pose and each
@@ -94,6 +115,41 @@ pub fn replay(req: &ReplayRequest) -> Result<ReplayData, TrainError> {
     }
     let robot_bp = RobotBlueprint::new(req.robot, &brain.spec)?;
     let course_bp = CourseBlueprint::new(req.course)?;
+    let morph = match (&req.body, &req.config.body) {
+        (Some(b), Some(t)) => {
+            if b.values.iter().any(|v| !v.is_finite()) || !(b.step.is_finite() && b.step > 0.0) {
+                return Err(TrainError::BadRequest("non-finite body value".into()));
+            }
+            Some(tobor_morph::Morph::new(req.robot, t))
+        }
+        (Some(_), None) => {
+            return Err(TrainError::BadRequest("body values for a run that does not tune its body".into()));
+        }
+        (None, _) => None,
+    };
+    let design_scale = req.robot.scale();
+    // The body of robot `r` (0 = the champion) and its blueprint.
+    let body_of = |r: u32| -> Option<RobotSpec> {
+        let (m, b) = (morph.as_ref()?, req.body?);
+        let mut v = b.values.to_vec();
+        if r > 0 {
+            let pair = (r - 1) / 2;
+            let sign = if (r - 1).is_multiple_of(2) { 1.0 } else { -1.0 };
+            let n = params.len();
+            let mut noise = vec![0.0; n + v.len()];
+            tobor_brain::rng::fill_normal(seeds::swarm_key(req.config.seed, req.generation, pair), 0, &mut noise);
+            for (x, e) in v.iter_mut().zip(&noise[n..]) {
+                *x += sign * req.sigma * b.step * e;
+            }
+        }
+        Some(m.body(&v))
+    };
+    let blueprint_of = |body: &Option<RobotSpec>| -> Result<RobotBlueprint, TrainError> {
+        match body {
+            Some(b) => Ok(RobotBlueprint::with_reference_scale(b, &brain.spec, design_scale)?),
+            None => Ok(robot_bp.clone()),
+        }
+    };
     let opts = EpisodeOptions {
         seed: 0,
         randomization: Randomization::NONE,
@@ -109,7 +165,9 @@ pub fn replay(req: &ReplayRequest) -> Result<ReplayData, TrainError> {
             let n_out = mlp.n_outputs();
             let stride = tf + extra;
             let mut data = Vec::new();
-            let mut ep = Episode::new(&robot_bp, &course_bp, &opts);
+            let body = body_of(0);
+            let bp = blueprint_of(&body)?;
+            let mut ep = Episode::new(&bp, &course_bp, &opts);
             let mut obs = vec![0.0; mlp.n_inputs()];
             let mut act = vec![0.0; n_out];
             let push = |ep: &Episode, o: &[f32], data: &mut Vec<f32>| {
@@ -131,6 +189,7 @@ pub fn replay(req: &ReplayRequest) -> Result<ReplayData, TrainError> {
                     data,
                     frames,
                     result: ep.result(),
+                    body,
                 }],
                 extra,
             )
@@ -146,7 +205,7 @@ pub fn replay(req: &ReplayRequest) -> Result<ReplayData, TrainError> {
             }
             let recs = (0..count)
                 .into_par_iter()
-                .map(|r| {
+                .map(|r| -> Result<Recorded, TrainError> {
                     let mut p = params.clone();
                     if r > 0 {
                         let pair = (r - 1) / 2;
@@ -162,7 +221,9 @@ pub fn replay(req: &ReplayRequest) -> Result<ReplayData, TrainError> {
                         }
                     }
                     let mut policy = tobor_brain::MlpPolicy::new(&mlp, p);
-                    let mut ep = Episode::new(&robot_bp, &course_bp, &opts);
+                    let body = body_of(r);
+                    let bp = blueprint_of(&body)?;
+                    let mut ep = Episode::new(&bp, &course_bp, &opts);
                     let mut obs = vec![0.0; mlp.n_inputs()];
                     let mut act = vec![0.0; mlp.n_outputs()];
                     let mut data = Vec::new();
@@ -180,13 +241,14 @@ pub fn replay(req: &ReplayRequest) -> Result<ReplayData, TrainError> {
                     let base = data.len();
                     data.resize(base + tf, 0.0);
                     ep.write_transforms(&mut data[base..]);
-                    Recorded {
+                    Ok(Recorded {
                         frames: data.len() / tf,
                         data,
                         result: ep.result(),
-                    }
+                        body,
+                    })
                 })
-                .collect();
+                .collect::<Result<Vec<_>, _>>()?;
             (recs, 0)
         }
     };
@@ -237,6 +299,7 @@ pub fn replay(req: &ReplayRequest) -> Result<ReplayData, TrainError> {
             ReplayWho::Champion => Some(brain.clone()),
             ReplayWho::Swarm { .. } => None,
         },
+        bodies: recs.iter().filter_map(|r| r.body.clone()).collect(),
     };
     Ok(ReplayData { header, bytes })
 }

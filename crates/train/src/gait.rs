@@ -259,7 +259,8 @@ pub fn analyze(
     let core_center = robot.parts[core].shape.center();
     let bounds = robot.bounds();
     let rest_height = (core_center.y - bounds.min.y).max(1e-3);
-    let scale = robot.scale();
+    // The episode's reference scale (the design's, for a tuned body).
+    let scale = robot_bp.scale();
     let slip_thr = SLIP_SPEED_FRAC * speed_ref(scale);
     let limits: Vec<Option<AngleLimits>> = robot.joints.iter().map(|j| j.limits).collect();
 

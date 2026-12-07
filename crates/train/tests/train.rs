@@ -514,6 +514,7 @@ fn champion_replay_has_the_documented_shape() {
         config: &cfg,
         sigma: t.sigma(),
         course: &course,
+        body: None,
         who: ReplayWho::Champion,
     };
     let d = replay(&req).unwrap();
@@ -587,6 +588,7 @@ fn swarm_replay_has_the_documented_shape() {
         config: &cfg,
         sigma: 0.5,
         course: &course,
+        body: None,
         who: ReplayWho::Swarm { count: 7 },
     };
     let d = replay(&req).unwrap();
@@ -720,6 +722,7 @@ fn error_cases() {
         config: &cfg,
         sigma: 0.1,
         course: &course,
+        body: None,
         who: ReplayWho::Swarm { count: 0 },
     };
     assert!(matches!(replay(&base), Err(TrainError::BadRequest(_))));
@@ -1103,6 +1106,7 @@ fn practice_course_scores_are_the_champions_deterministic_episodes() {
             config: &cfg,
             sigma: t.sigma(),
             course: &course,
+            body: None,
             who: ReplayWho::Champion,
         })
         .unwrap();
@@ -1139,4 +1143,157 @@ fn practising_only_flat_run_reaches_the_goal() {
     assert_eq!(score_ids(&e.practice_courses), vec!["flat-run"]);
     assert!(e.practice_courses[0].result.progress > start.progress, "gen {g}: {e:?}");
     assert_eq!(t.difficulty(), 0.0);
+}
+
+// ---------------------------------------------------------------------------
+// Body tuning
+// ---------------------------------------------------------------------------
+
+fn tuned_config() -> TrainConfig {
+    let mut c = small_config();
+    c.body = Some(BodyTuning::default());
+    c
+}
+
+fn run_tuned_in_pool(threads: usize, gens: usize) -> (Vec<GenStats>, BrainSnapshot, Option<RobotSpec>) {
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+    pool.install(|| {
+        let mut t = Trainer::new("tuned", robot("biped"), tuned_config(), presets_library()).unwrap();
+        let s = run(&mut t, gens);
+        (s, t.champion(), t.champion_body())
+    })
+}
+
+#[test]
+fn tuned_runs_are_deterministic_across_thread_counts() {
+    let a = run_tuned_in_pool(1, 3);
+    let b = run_tuned_in_pool(4, 3);
+    let c = run_tuned_in_pool(8, 3);
+    assert_eq!(a, b);
+    assert_eq!(a, c);
+    let design = robot("biped");
+    let body = a.2.unwrap();
+    assert_ne!(body, design, "the champion's body moved");
+    assert!(!has_errors(&validate_robot(&body)));
+    assert_eq!(body.parts.len(), design.parts.len());
+    // The brain is the brain part of the optimiser's vector only.
+    let layout = io_layout(&design, &tuned_config().brain);
+    assert_eq!(a.1.params.len(), tuned_config().brain.param_count(layout.n_inputs(), layout.n_outputs()));
+}
+
+#[test]
+fn tuned_checkpoints_rebuild_the_body_and_resume_exactly() {
+    let cfg = tuned_config();
+    let lib = presets_library();
+    let mut a = Trainer::new("tcp", robot("biped"), cfg.clone(), lib.clone()).unwrap();
+    let full = run(&mut a, 4);
+
+    let mut b = Trainer::new("tcp", robot("biped"), cfg.clone(), lib.clone()).unwrap();
+    assert_eq!(b.champion_body(), Some(robot("biped")), "generation 0 is the design");
+    assert_eq!(b.champion_body_stats().unwrap().change, 0.0);
+    let first = run(&mut b, 2);
+    assert_eq!(first[..], full[..2]);
+    let cp0 = b.checkpoint();
+    assert_eq!(cp0.body(), b.champion_body());
+    assert_eq!(cp0.body_values(), b.champion_body_values());
+    assert_eq!(cp0.body_values().unwrap().len(), b.body_value_count());
+    assert_eq!(cp0.body_step(), BODY_STEP);
+    assert_eq!(cp0.brain(), b.champion());
+    let json = serde_json::to_string(&cp0).unwrap();
+    let cp: Checkpoint = serde_json::from_str(&json).unwrap();
+    assert_eq!(cp.body(), b.champion_body());
+    drop(b);
+    let mut r = Trainer::restore(cp, lib.clone()).unwrap();
+    let rest = run(&mut r, 2);
+    assert_eq!(rest[..], full[2..]);
+    assert_eq!(r.champion(), a.champion());
+    assert_eq!(r.champion_body(), a.champion_body());
+    let (ea, er) = (a.evaluate(), r.evaluate());
+    assert_eq!(ea.validation, er.validation);
+    assert_eq!(ea.body, er.body);
+    let stats = ea.body.unwrap();
+    assert!(stats.change > 0.0 && stats.change <= 1.0);
+    assert_eq!(stats.mass, a.champion_body().unwrap().mass());
+
+    // A checkpoint whose optimiser does not fit the body is refused.
+    let mut v = serde_json::to_value(a.checkpoint()).unwrap();
+    v["config"]["body"]["sensors"] = false.into();
+    let bad: Checkpoint = serde_json::from_value(v).unwrap();
+    assert!(matches!(Trainer::restore(bad, lib), Err(TrainError::BadCheckpoint(_))));
+}
+
+#[test]
+fn fixed_body_runs_have_no_body_anywhere() {
+    let cfg = small_config();
+    let mut t = Trainer::new("fixed", robot("rover"), cfg, vec![]).unwrap();
+    run(&mut t, 1);
+    assert_eq!(t.champion_body(), None);
+    assert_eq!(t.champion_body_values(), None);
+    assert_eq!(t.evaluate().body, None);
+    let cp = t.checkpoint();
+    assert_eq!(cp.body(), None);
+    assert_eq!(cp.body_values(), None);
+    // The checkpoint JSON has no body step, as before body tuning existed,
+    // and a config written before `body` existed still loads.
+    let mut v = serde_json::to_value(&cp).unwrap();
+    assert!(v.get("body_step").is_none());
+    v["config"].as_object_mut().unwrap().remove("body");
+    let old: Checkpoint = serde_json::from_value(v).unwrap();
+    let r = Trainer::restore(old, vec![]).unwrap();
+    assert_eq!(r.champion(), t.champion());
+}
+
+#[test]
+fn tuned_replays_carry_each_robots_body() {
+    let cfg = tuned_config();
+    let mut t = Trainer::new("trp", robot("biped"), cfg.clone(), vec![]).unwrap();
+    run(&mut t, 2);
+    let cp = t.checkpoint();
+    let brain = cp.brain();
+    let values = cp.body_values().unwrap();
+    let course = preset_course("flat-run");
+    let design = robot("biped");
+    let base = ReplayRequest {
+        replay_id: 9,
+        run_id: "trp",
+        generation: cp.generation(),
+        robot: &design,
+        brain: &brain,
+        config: &cfg,
+        sigma: cp.sigma(),
+        course: &course,
+        body: Some(ReplayBody { values: &values, step: cp.body_step() }),
+        who: ReplayWho::Champion,
+    };
+    let champ = replay(&base).unwrap();
+    assert_eq!(champ.header.bodies, vec![cp.body().unwrap()]);
+    assert_eq!(champ.header.bodies.len(), champ.header.robots.len());
+    // The champion replay simulates the champion's body: the same episode
+    // as the trainer's evaluation of that course (seed 0, no noise).
+    let e = {
+        let mut lib_t = Trainer::restore(cp.clone(), vec![course.clone()]).unwrap();
+        lib_t.evaluate()
+    };
+    assert_eq!(champ.header.robots[0].result, e.practice_courses[0].result);
+
+    let swarm = replay(&ReplayRequest { who: ReplayWho::Swarm { count: 5 }, ..base }).unwrap();
+    let bodies = &swarm.header.bodies;
+    assert_eq!(bodies.len(), 5);
+    assert_eq!(bodies.len(), swarm.header.robots.len(), "one body per robot in the binary");
+    assert_eq!(bodies[0], cp.body().unwrap());
+    for (i, b) in bodies.iter().enumerate() {
+        assert!(!has_errors(&validate_robot(b)), "robot {i}");
+        assert_eq!(b.parts.len(), design.parts.len());
+    }
+    assert_ne!(bodies[1], bodies[0]);
+    assert_ne!(bodies[1], bodies[2], "antithetic pair");
+    // Deterministic.
+    assert_eq!(replay(&ReplayRequest { who: ReplayWho::Swarm { count: 5 }, ..base }).unwrap(), swarm);
+
+    // Fixed-body requests list no bodies; body values without a tuning are
+    // refused.
+    let fixed_cfg = small_config();
+    let r = replay(&ReplayRequest { config: &fixed_cfg, body: None, ..base }).unwrap();
+    assert!(r.header.bodies.is_empty());
+    assert!(matches!(replay(&ReplayRequest { config: &fixed_cfg, ..base }), Err(TrainError::BadRequest(_))));
 }

@@ -332,7 +332,7 @@ are taken by other programs on this machine.)
 - Export/import of robot + brain + course bundles.
 - Evolving bodies — its own phase, described below.
 
-## Future phase: evolving bodies
+## Evolving bodies
 
 Let evolution change the robot's body as well as its brain, starting from the
 user's design, and judge bodies by the same headline number: completion on
@@ -384,3 +384,61 @@ What it needs from the current design:
   need a body per checkpoint and per replayed robot.
 - Stage 2 multiplies training cost by the number of bodies, so it depends on the
   fast physics engine.
+
+### Stage 1: body tuning
+
+The contract is `BodyTuning` in `crates/model/src/train.rs`
+(`TrainConfig::body`; `None` = today's fixed body, bit for bit). Its doc
+comment is authoritative for what may change, the budgets and their order.
+
+- `crates/morph` (new) turns a design, a `BodyTuning` and a vector of body
+  values into a `RobotSpec`: which values exist (after locks, mirror pairs and
+  closed loops), the bone-length transform, the budgets, `BodyStats` and the
+  `BodyPlan` the interface shows. All-zero values give back the design exactly.
+  Every body it produces passes `validate_robot`.
+- `crates/train` appends the body values to the vector the evolution strategy
+  optimises, so each individual has its own robot blueprint. Terrain, time
+  limits and observation scales use the design's scale, never the tuned
+  body's. A checkpoint holds the design, the tuning and the vector, so the
+  champion's body at any checkpointed generation can be rebuilt.
+- Replays carry each robot's body (`ReplayHeader::bodies`); run detail carries
+  the newest champion body (`RunDetail::body`); evaluations carry its size
+  (`EvalStats::body`).
+- Interface: a "Tune the body" part of the new-brain dialog (what may change,
+  how far, locked parts, mirror pairs, budgets); replays draw each robot with
+  its own body, so stepping through generations shows the body morphing and
+  "Variations" races body variants; a summary of what changed against the
+  design; "Save this body as a new robot".
+
+Exit check: on at least two starter robots and two seeds, tuned against fixed
+body at the same generations and budgets, reported as all-difficulty
+validation completion with the body's change. Whatever the result, a fixed-body
+run must be unchanged (same log, line for line, as before this stage).
+
+**Measured (120 generations, default settings and `BodyTuning::default()`,
+seeds 1 and 2, all-difficulty validation; "mean" is the mean of the last
+three evaluations).** Walker: fixed 15 and 16/32 (mean 13.3, 12.3), tuned
+15 and 15 (mean 15.0, 15.7). Dog: fixed 22 and 24 (mean 21.7, 23.0), tuned
+24 and 25 (mean 21.7, 24.3). Rover: fixed 29 and 30 (mean 29.7, 30.0), tuned
+31 and 30 (seed 2 mean 29.3; seed 1 read 31, 0, 31 at generations 100–120:
+at generation 100 that champion stood still on every course without
+randomisation: it starts with one wheel driven forward and the other
+backward, and on its tuned body, whose wheels push 154 N against about
+178 N of weight each and so grip instead of slipping, the two equal torques
+cancel exactly; motor-strength randomisation, always on in training, breaks
+the tie, and 2 % more torque on either wheel is enough. A property of that
+brain, exposed by evaluating without randomisation, not a body-tuning
+defect). None of these differences is larger than seed
+noise. The bodies did move: `change` 0.57–0.61 (Walker), 0.53–0.54 (dog),
+0.57–0.59 (rover). Both Walkers got lighter, to or near the mass budget's floor
+(×0.83–0.84) with a longer torso (×1.28) and longer feet (×1.27–1.29), and
+walked faster (1.34 against 0.75–0.96 m/s on validation); both dogs got
+lighter (×0.86) and longer (width ×1.15–1.19) with longer thighs (×1.26–1.28);
+one rover grew to the size budget (×1.2) on a thinner chassis. Body values
+are optimised in steps of 3 × σ (`BODY_STEP`): with 1 the Walker's body
+barely moved (`change` 0.19–0.24) and validation was again level (13 and
+14/32). Cost, 30 generations alone on 16 threads: Walker 14.5 against 14.8
+generations per minute, dog 17.7 against 19.0 (physics steps per second
+−26 % for the dog, offset by shorter episodes). A fixed-body run gives the
+same log, line for line (timing fields aside), as before this stage
+(rover 20 and Walker 15 generations, seed 3).

@@ -14,8 +14,8 @@ use axum::{Json, Router};
 use serde::de::DeserializeOwned;
 use std::sync::Arc;
 use tobor_model::{
-    ApiError, CourseSpec, GenParams, Issue, RobotSpec, Severity, TrainConfig, validate_course,
-    validate_robot,
+    ApiError, BodyPlan, BodyPlanRequest, BodyTuning, CourseSpec, GenParams, Issue, RobotSpec, Severity,
+    TrainConfig, validate_course, validate_robot,
 };
 
 /// Largest accepted request body (a maximal course is well under this).
@@ -81,6 +81,8 @@ pub fn router() -> Router<AppState> {
         )
         .route("/generate-course", axum::routing::post(generate_course))
         .route("/train-defaults", get(train_defaults))
+        .route("/body-defaults", get(body_defaults))
+        .route("/body-plan", axum::routing::post(body_plan))
         .route("/runs", get(list_runs))
         .route("/runs/{id}", get(get_run).delete(delete_run))
         .fallback(not_found)
@@ -278,6 +280,28 @@ async fn generate_course(body: Bytes) -> ApiResult<Json<CourseSpec>> {
 
 async fn train_defaults() -> Json<TrainConfig> {
     Json(TrainConfig::default())
+}
+
+async fn body_defaults() -> Json<BodyTuning> {
+    Json(BodyTuning::default())
+}
+
+/// What a tuning would change on a robot. The robot must be valid (422 with
+/// its errors otherwise); any tuning is answered (switched-off kinds and
+/// locks simply give fewer values).
+async fn body_plan(body: Bytes) -> ApiResult<Json<BodyPlan>> {
+    let req: BodyPlanRequest = parse_body(&body)?;
+    let errors: Vec<Issue> = validate_robot(&req.robot)
+        .into_iter()
+        .filter(|i| i.severity == Severity::Error)
+        .collect();
+    if !errors.is_empty() {
+        return Err(ApiErr::invalid("The robot is not valid.", errors));
+    }
+    let plan = tokio::task::spawn_blocking(move || tobor_morph::plan(&req))
+        .await
+        .map_err(ApiErr::internal)?;
+    Ok(Json(plan))
 }
 
 async fn list_runs(State(state): State<AppState>) -> ApiResult<Json<Vec<tobor_model::RunSummary>>> {

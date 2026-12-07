@@ -3,7 +3,7 @@ mod common;
 use common::{TestServer, preset_course, preset_robot};
 use reqwest::StatusCode;
 use tobor_model::{
-    ApiError, CourseSpec, GenParams, IssueTarget, PartShape, RobotSpec, RunSummary, Severity,
+    ApiError, BodyPlan, BodyPlanRequest, BodyTuning, CourseSpec, GenParams, IssueTarget, PartShape, RobotSpec, RunSummary, Severity,
     TerrainFeature, TrainConfig, validate_course,
 };
 
@@ -446,4 +446,78 @@ async fn train_defaults_and_stage1_runs() {
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
         api_error(res).await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn body_defaults_and_body_plan() {
+    let s = TestServer::start().await;
+    let c = client();
+    let t: BodyTuning = c
+        .get(s.url("/api/body-defaults"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(t, BodyTuning::default());
+
+    let walker = preset_robot("walker");
+    let req = BodyPlanRequest {
+        robot: walker.clone(),
+        tuning: BodyTuning::default(),
+    };
+    let res = c.post(s.url("/api/body-plan")).json(&req).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let plan: BodyPlan = res.json().await.unwrap();
+    assert_eq!(plan, tobor_morph::plan(&req));
+    assert_eq!(plan.values, 43);
+    assert_eq!(plan.pairs, vec![[2, 4], [3, 5]]);
+    assert!(plan.loop_parts.is_empty());
+    assert!((plan.design.mass - walker.mass()).abs() < 1e-4);
+    assert!((plan.design.height - walker.scale()).abs() < 1e-6);
+
+    // Locks and switches change the count; nothing is saved.
+    let locked = BodyPlanRequest {
+        robot: walker.clone(),
+        tuning: BodyTuning {
+            mirror: false,
+            sensors: false,
+            locked_parts: vec![1],
+            ..BodyTuning::default()
+        },
+    };
+    let plan: BodyPlan = c
+        .post(s.url("/api/body-plan"))
+        .json(&locked)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(plan.pairs.is_empty());
+    assert_eq!(plan.values, 6 * 3 + 6 * 4, "6 unlocked parts, 6 joints, sensors off");
+
+    // An invalid robot: 422 with its errors; malformed JSON: 400.
+    let mut broken = walker.clone();
+    broken.parts[1].density = -1.0;
+    let res = c
+        .post(s.url("/api/body-plan"))
+        .json(&BodyPlanRequest { robot: broken, tuning: BodyTuning::default() })
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let e = api_error(res).await;
+    assert!(!e.issues.is_empty());
+    let res = c
+        .post(s.url("/api/body-plan"))
+        .header("content-type", "application/json")
+        .body("{\"robot\": 3}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    api_error(res).await;
 }

@@ -60,6 +60,20 @@
 //! [`TrainError::InvalidConfig`] when `courses_per_gen == 0` and none of the
 //! chosen courses is in that library and valid.
 //!
+//! # Body tuning
+//!
+//! With `config.body` set, the optimiser's vector is the brain parameters
+//! followed by one coordinate per body value (`tobor_morph`; a value is
+//! [`BODY_STEP`] × its coordinate, which starts at 0 = the design). Every
+//! individual of a generation, and the champion, is simulated with its own
+//! body ([`tobor_morph::Morph::body`]), built into its own robot blueprint
+//! whose reference scale is the design's: terrain, episode time limits and
+//! observation scales never follow the tuned body. Evaluations report the
+//! champion body's [`tobor_model::BodyStats`]; a [`Checkpoint`] rebuilds
+//! the champion's body ([`Checkpoint::body`]); replays simulate and list
+//! each robot's own body. With `config.body == None` nothing of this runs
+//! and a run is bit-identical to one from before body tuning existed.
+//!
 //! # Determinism
 //!
 //! Everything derives from `config.seed` and the generation number through
@@ -77,9 +91,9 @@ pub mod seeds;
 mod trainer;
 
 pub use curriculum::Curriculum;
-pub use replay::{MAX_SWARM, ReplayData, ReplayRequest, replay};
+pub use replay::{MAX_SWARM, ReplayBody, ReplayData, ReplayRequest, replay};
 pub use trainer::{
-    Checkpoint, LIBRARY_COURSES_PER_GEN, NON_FINITE_FITNESS_FLOOR, Trainer, VALIDATION_BINS, VALIDATION_COURSES,
+    BODY_STEP, Checkpoint, LIBRARY_COURSES_PER_GEN, NON_FINITE_FITNESS_FLOOR, Trainer, VALIDATION_BINS, VALIDATION_COURSES,
     difficulty_bin, trained_validation_indices, validation_params,
 };
 

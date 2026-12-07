@@ -35,6 +35,7 @@ const summary = (p: Partial<RunSummary> = {}): RunSummary => ({
   test_completion: null,
   champion_completion: null,
   robot_current: true,
+  tunes_body: false,
   ...p,
 });
 
@@ -65,6 +66,7 @@ const ev = (g: number): EvalStats => ({
   practice_courses: [],
   test: null,
   test_courses: [],
+  body: null,
 });
 
 const rover = presetRobots().find((r) => r.id === "rover")!;
@@ -73,6 +75,7 @@ const detail = (p: Partial<RunDetail> = {}): RunDetail => ({
   summary: summary({ generation: 3 }),
   config: FALLBACK_TRAIN_DEFAULTS,
   robot: rover,
+  body: null,
   layout: ioLayout(rover),
   gens: [gen(0), gen(1), gen(2)],
   evals: [ev(0)],

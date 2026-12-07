@@ -41,6 +41,10 @@ The four tabs are the steps, left to right:
    courses you leave unticked are never practised on and are used to test it.
    Brains are saved automatically; a new one never replaces another, and you
    can train any of them more later. One brain trains at a time.
+   Switch on "Tune the body" to let training also adjust the robot's
+   proportions (bone lengths, thickness, weight, motors, joint limits,
+   sensors) within limits you set. The parts themselves never change, and
+   the tuned body can be saved as a new robot.
 4. **Run** — send a trained robot down any saved course or random terrain and
    see how it does.
 
@@ -102,6 +106,24 @@ cargo run --release -p tobor-train -- gait --checkpoint target/train-runs/biped-
 
 Add `--detail` to list every new-terrain test course with its obstacles and
 the one where a failed attempt ended.
+
+To let the run tune the body's proportions as well as the brain, add
+`--tune-body` (the default tuning, as in the browser); change its settings
+with `--set body.FIELD=...`:
+
+```powershell
+cargo run --release -p tobor-train -- --robot presets/robots/walker.json --courses-dir presets/courses --tune-body --set body.range=0.5 --set body.locked_parts=[1] --generations 120
+```
+
+Each `EVAL` line then ends with the champion body's mass, size, motor power
+and how far it has moved from the design. `gait` measures a tuned run with
+its champion's body and lists the values that moved furthest. To save the
+champion's body as a robot file (an ordinary `RobotSpec` JSON, with the
+design's ids and a `-gen<N>` suffix on its own id):
+
+```powershell
+cargo run --release -p tobor-train -- body --checkpoint target/train-runs/walker-s1 --out walker-tuned.json
+```
 
 ## Layout
 

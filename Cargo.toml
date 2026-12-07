@@ -6,6 +6,7 @@ members = [
     "crates/physics",
     "crates/terrain",
     "crates/brain",
+    "crates/morph",
     "crates/train",
     "crates/server",
 ]
@@ -22,6 +23,7 @@ tobor-sim = { path = "crates/sim" }
 tobor-physics = { path = "crates/physics" }
 tobor-terrain = { path = "crates/terrain" }
 tobor-brain = { path = "crates/brain" }
+tobor-morph = { path = "crates/morph" }
 tobor-train = { path = "crates/train" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

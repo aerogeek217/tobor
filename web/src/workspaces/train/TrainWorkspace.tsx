@@ -22,6 +22,7 @@ import { BrainView } from "./BrainView";
 import { BrainsSection, RunHeader } from "./TrainPanels";
 import { ArenaCourseSection, HeldOutSection, NewTerrainSection, PracticeSection } from "./TrainResults";
 import { NewBrainDialog } from "./NewRunForm";
+import { BodySection } from "./BodySummary";
 import { InfoTip } from "../../components/Tip";
 import { useRobotEditor } from "../../state/robotStore";
 import { saveRobot } from "../../state/library";
@@ -209,6 +210,7 @@ export function TrainWorkspace() {
         <BrainsSection sync={sync} />
         {run && (
           <>
+            <BodySection run={run} />
             <PracticeSection run={run} />
             <NewTerrainSection run={run} />
             <HeldOutSection run={run} />

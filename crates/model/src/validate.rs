@@ -4,7 +4,7 @@
 use crate::course::CourseSpec;
 use crate::limits::*;
 use crate::robot::{MotorSpec, PartShape, RobotSpec, SensorSpec};
-use crate::train::TrainConfig;
+use crate::train::{MAX_BODY_BUDGET, MAX_BODY_RANGE, TrainConfig};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use ts_rs::TS;
@@ -394,6 +394,27 @@ pub fn validate_train_config(c: &TrainConfig) -> Vec<Issue> {
     }
     if c.eval_every == 0 || c.checkpoint_every == 0 {
         r.error(t, "Evaluation and checkpoint intervals must be at least 1.");
+    }
+    if let Some(b) = &c.body {
+        if !(b.range > 0.0 && in_range(b.range, 0.0, MAX_BODY_RANGE)) {
+            r.error(
+                t,
+                format!("Body tuning range must be above 0 and at most {MAX_BODY_RANGE}."),
+            );
+        }
+        let g = b.budget;
+        if ![g.size, g.mass, g.power]
+            .iter()
+            .all(|v| in_range(*v, 1.0, MAX_BODY_BUDGET))
+        {
+            r.error(
+                t,
+                format!("Body budgets must be between 1 and {MAX_BODY_BUDGET} times the design."),
+            );
+        }
+        if !(b.lengths || b.radii || b.densities || b.motors || b.joint_limits || b.sensors) {
+            r.error(t, "Body tuning is on but nothing is allowed to change.");
+        }
     }
 
     r.0

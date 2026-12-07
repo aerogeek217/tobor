@@ -60,6 +60,11 @@ function BrainItem({ r, selected, sync, showRobot }: { r: RunSummary; selected: 
       <div className="run-stats">
         <span>{b.generations}</span>
         {b.newTerrain && <span className="unseen">{b.newTerrain}</span>}
+        {b.tunedBody && (
+          <Tip text="Training tuned this robot's proportions as well as its brain: the brain belongs to its tuned body.">
+            <span className="tuned-tag">tuned body</span>
+          </Tip>
+        )}
         {b.earlierBody && (
           <Tip text="Trained on an earlier version of this robot's body: it was edited since.">
             <span className="earlier-tag">earlier body</span>

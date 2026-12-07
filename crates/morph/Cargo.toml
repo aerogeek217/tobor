@@ -1,0 +1,11 @@
+[package]
+name = "tobor-morph"
+version.workspace = true
+edition.workspace = true
+description = "Body tuning for Tobor: turns a robot design, a BodyTuning and a vector of body values into a robot."
+
+[dependencies]
+tobor-model = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

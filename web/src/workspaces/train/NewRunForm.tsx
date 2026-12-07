@@ -2,7 +2,7 @@
 // brains list stays visible behind it, so it is clear nothing is replaced.
 // Labels and controls only; explanations are tooltips.
 import { useEffect, useMemo, useState } from "react";
-import type { TerrainFeature, TrainConfig } from "../../api/types";
+import type { BodyTuning, TerrainFeature, TrainConfig } from "../../api/types";
 import { ALL_TERRAIN_FEATURES } from "../../api/types";
 import { NumberField, Switch } from "../../components/fields";
 import { Icon } from "../../components/icons";
@@ -29,6 +29,8 @@ import {
   type NumericFieldDef,
 } from "./configForm";
 import { activeRun, trainStore, useTrain, type TrainSync } from "./trainStore";
+import { FALLBACK_BODY_DEFAULTS } from "../../model/body";
+import { BodyTuningPart, useBodyPlan } from "./BodyTuningPart";
 
 const POPULATIONS = [64, 128, 256, 512, 1024];
 
@@ -54,15 +56,34 @@ export function NewBrainDialog({ sync }: { sync: TrainSync }) {
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);
   const [stopError, setStopError] = useState<string | null>(null);
+  const backend = useApp((s) => s.backend);
+  const [bodyDefaults, setBodyDefaults] = useState<BodyTuning | null>(null);
+  const [bodyTouched, setBodyTouched] = useState(false);
 
   const close = () => trainStore.getState().set({ panel: "run", startError: null });
 
   useEffect(() => {
     void sync.loadDefaults(FALLBACK_TRAIN_DEFAULTS);
   }, [sync]);
+  // Starting values for "Tune the body" (the local backend has its own copy).
+  useEffect(() => {
+    if (!backend) return;
+    let live = true;
+    backend
+      .bodyDefaults()
+      .then((d) => live && setBodyDefaults(d))
+      .catch(() => live && setBodyDefaults(FALLBACK_BODY_DEFAULTS));
+    return () => {
+      live = false;
+    };
+  }, [backend]);
+  useEffect(() => {
+    if (bodyDefaults && !bodyTouched) setForm((f) => ({ ...f, body: toForm(base, [], bodyDefaults).body }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bodyDefaults, bodyTouched]);
   // Adopt server defaults when they arrive, unless the user already edited.
   useEffect(() => {
-    if (defaults && !touched) setForm(toForm(defaults, courses));
+    if (defaults && !touched) setForm((f) => ({ ...toForm(defaults, courses), tuneBody: f.tuneBody, body: f.body }));
   }, [defaults, touched, courses]);
   useEffect(() => {
     const k = (e: KeyboardEvent) => e.key === "Escape" && !busy && close();
@@ -86,7 +107,13 @@ export function NewBrainDialog({ sync }: { sync: TrainSync }) {
     const spec = { hidden, clock_hz: form.numbers.clock_hz };
     return brainSummary(spec, ioLayout(robot, spec));
   }, [robot, hidden, form.numbers.clock_hz]);
+  const editBody = (body: BodyTuning) => {
+    setBodyTouched(true);
+    edit({ body });
+  };
+  const { plan: bodyPlan, estimated: planEstimated } = useBodyPlan(robot, form.body, form.tuneBody);
   const problems = validateForm(form);
+  if (form.tuneBody && bodyPlan && bodyPlan.values === 0) problems.push({ field: "body.values", message: "Body tuning is on but nothing can change." });
   const canStart = ready && !!robot && problems.length === 0 && !hasErrors(robotIssues) && !pending && !busy;
 
   const toggleFeature = (f: TerrainFeature, on: boolean) => {
@@ -240,6 +267,12 @@ export function NewBrainDialog({ sync }: { sync: TrainSync }) {
             </div>
           </div>
 
+          <h3 className="modal-sub row" style={{ justifyContent: "flex-start", gap: 6 }}>
+            <Switch checked={form.tuneBody} onChange={(v) => edit({ tuneBody: v })} label="Tune the body" />
+            <InfoTip text="Let training change the robot's proportions as well as its brain: bone lengths, thickness, weight, motors, joint limits and sensors, within the limits set here. Parts, joints and sensors are never added or removed. The robot in the library is not changed; a tuned body can be saved as a new robot afterwards." />
+          </h3>
+          {form.tuneBody && robot && <BodyTuningPart robot={robot} tuning={form.body} onChange={editBody} plan={bodyPlan} estimated={planEstimated} />}
+
           <div className={`collapsible adv-wrap${advanced ? " open" : ""}`}>
             <button className="btn ghost small" onClick={() => setAdvanced(!advanced)}>
               {advanced ? "▾" : "▸"} Advanced{!fromServer ? " · local defaults" : ""}
@@ -279,7 +312,7 @@ export function NewBrainDialog({ sync }: { sync: TrainSync }) {
                     </div>
                   </div>
                 ))}
-                <button className="btn small ghost" onClick={() => (setForm(toForm(base, courses)), setTouched(false))}>
+                <button className="btn small ghost" onClick={() => (setForm(toForm(base, courses, bodyDefaults ?? FALLBACK_BODY_DEFAULTS)), setTouched(false), setBodyTouched(false))}>
                   {Icon.reset} Reset to defaults
                 </button>
               </>

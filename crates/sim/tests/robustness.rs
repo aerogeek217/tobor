@@ -298,3 +298,29 @@ fn extreme_specs_do_not_panic_or_produce_nans() {
         assert!(r.final_x.is_finite() && r.progress.is_finite() && r.effort.is_finite());
     }
 }
+
+#[test]
+fn reference_scale_is_given_or_taken_from_the_spec() {
+    let spec = robot("biped");
+    let brain = BrainSpec::default();
+    let own = RobotBlueprint::new(&spec, &brain).unwrap();
+    assert_eq!(own.scale(), spec.scale());
+    let same = RobotBlueprint::with_reference_scale(&spec, &brain, spec.scale()).unwrap();
+    let other = RobotBlueprint::with_reference_scale(&spec, &brain, 2.0 * spec.scale()).unwrap();
+    assert_eq!(other.scale(), 2.0 * spec.scale());
+    for bad in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+        assert!(RobotBlueprint::with_reference_scale(&spec, &brain, bad).is_err());
+    }
+    // The same scale simulates identically; another one changes the
+    // observations that are measured in robot scales.
+    let c = cb(&flat_course(-5.0, 30.0, 0.0, 0.0, 20.0));
+    let o = opts(2.0);
+    let obs = |b: &RobotBlueprint| {
+        let mut ep = Episode::new(b, &c, &o);
+        let mut v = vec![0.0; ep.n_inputs()];
+        ep.observe(&mut v);
+        v
+    };
+    assert_eq!(obs(&own), obs(&same));
+    assert_ne!(obs(&own), obs(&other));
+}

@@ -3,6 +3,9 @@
 // localStorage so the editors work with no server at all.
 import type {
   ApiError,
+  BodyPlan,
+  BodyPlanRequest,
+  BodyTuning,
   CourseSpec,
   GenParams,
   Issue,
@@ -13,6 +16,7 @@ import type {
 } from "./types";
 import { hasErrors, validateCourse, validateRobot } from "../model/validate";
 import { presetCourses, presetRobots } from "./presets";
+import { estimateBodyPlan, FALLBACK_BODY_DEFAULTS } from "../model/body";
 
 export type BackendKind = "server" | "local";
 
@@ -40,6 +44,10 @@ export interface Backend {
   generateCourse(params: GenParams): Promise<CourseSpec>;
   /** Server only. */
   trainDefaults(): Promise<TrainConfig>;
+  /** Starting values for "Tune the body" (`GET /api/body-defaults`); the local backend answers with a fallback copy. */
+  bodyDefaults(): Promise<BodyTuning>;
+  /** What a tuning would change on a robot (`POST /api/body-plan`); the local backend answers with an estimate. */
+  bodyPlan(req: BodyPlanRequest): Promise<BodyPlan>;
   listRuns(): Promise<RunSummary[]>;
   getRun(id: string): Promise<RunDetail>;
   deleteRun(id: string): Promise<void>;
@@ -94,6 +102,8 @@ export class HttpBackend implements Backend {
   deleteCourse = (id: string) => this.req<void>("DELETE", `/courses/${encodeURIComponent(id)}`);
   generateCourse = (p: GenParams) => this.req<CourseSpec>("POST", "/generate-course", p);
   trainDefaults = () => this.req<TrainConfig>("GET", "/train-defaults");
+  bodyDefaults = () => this.req<BodyTuning>("GET", "/body-defaults");
+  bodyPlan = (q: BodyPlanRequest) => this.req<BodyPlan>("POST", "/body-plan", q);
   listRuns = () => this.req<RunSummary[]>("GET", "/runs");
   getRun = (id: string) => this.req<RunDetail>("GET", `/runs/${encodeURIComponent(id)}`);
   deleteRun = (id: string) => this.req<void>("DELETE", `/runs/${encodeURIComponent(id)}`);
@@ -186,6 +196,8 @@ export class LocalBackend implements Backend {
   deleteCourse = (id: string) => this.del(COURSES_KEY, id);
   generateCourse = () => serverOnly("Generating courses");
   trainDefaults = () => serverOnly("Training");
+  bodyDefaults = () => Promise.resolve(JSON.parse(JSON.stringify(FALLBACK_BODY_DEFAULTS)) as BodyTuning);
+  bodyPlan = (q: BodyPlanRequest) => Promise.resolve(estimateBodyPlan(q.robot, q.tuning));
   listRuns = () => Promise.resolve([] as RunSummary[]);
   getRun = () => serverOnly("Training runs");
   deleteRun = () => serverOnly("Training runs");

@@ -40,4 +40,10 @@ champion_completion: number | null,
  * brain then belongs to an earlier body. The server computes this each
  * time it reports a summary; the stored value means nothing.
  */
-robot_current: boolean, };
+robot_current: boolean, 
+/**
+ * True if the run tunes its body (`TrainConfig::body` is set): its
+ * champion then has its own body, which may differ from the robot the
+ * run started from.
+ */
+tunes_body: boolean, };

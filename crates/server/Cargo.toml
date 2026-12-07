@@ -17,6 +17,7 @@ tobor-model = { workspace = true }
 tobor-sim = { workspace = true }
 tobor-terrain = { workspace = true }
 tobor-train = { workspace = true }
+tobor-morph = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 axum = { version = "0.8", features = ["ws"] }

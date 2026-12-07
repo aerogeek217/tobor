@@ -54,7 +54,10 @@ pub(crate) fn drive(
 /// Per-thread reusable state for training rollouts.
 pub(crate) struct Worker {
     pub policy: MlpPolicy,
+    /// The individual's whole optimiser vector: the brain parameters, then
+    /// any body values (which the policy does not use).
     pub params: Vec<f32>,
+    n_brain: usize,
     obs: Vec<f32>,
     actions: Vec<f32>,
     /// Which individual's parameters `policy` currently holds.
@@ -63,10 +66,17 @@ pub(crate) struct Worker {
 
 impl Worker {
     pub fn new(mlp: &Mlp) -> Self {
+        Self::with_extra(mlp, 0)
+    }
+
+    /// A worker whose `params` also hold `extra` body values after the
+    /// brain parameters.
+    pub fn with_extra(mlp: &Mlp, extra: usize) -> Self {
         let n = mlp.param_count();
         Self {
             policy: MlpPolicy::new(mlp, vec![0.0; n]),
-            params: vec![0.0; n],
+            params: vec![0.0; n + extra],
+            n_brain: n,
             obs: vec![0.0; mlp.n_inputs()],
             actions: vec![0.0; mlp.n_outputs()],
             loaded: None,
@@ -75,7 +85,7 @@ impl Worker {
 
     /// Loads `self.params` into the policy, tagged as individual `who`.
     pub fn load(&mut self, who: usize) {
-        self.policy.set_params(&self.params);
+        self.policy.set_params(&self.params[..self.n_brain]);
         self.loaded = Some(who);
     }
 

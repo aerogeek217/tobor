@@ -48,6 +48,7 @@ function header(replayId: number, generation: number, nFrames = 3): ReplayHeader
     extra: 0,
     robots: [{ frames: nFrames, fitness: 1, result: { end: "reached", reached: true, progress: 1, secs: 1, effort: 0.1, final_x: 8, final_y: 0, posture: 0.1, slip: 0.2, action_change: 0.05 } }],
     brain: null,
+    bodies: [],
   };
 }
 

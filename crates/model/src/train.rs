@@ -1,6 +1,6 @@
 use crate::course::CourseSpec;
 use crate::layout::IoLayout;
-use crate::robot::RobotSpec;
+use crate::robot::{JointId, PartId, RobotSpec, SensorId};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -165,6 +165,11 @@ pub struct TrainConfig {
     pub min_avg_speed: f32,
     pub fitness: FitnessWeights,
     pub randomization: Randomization,
+    /// Let training change the robot's proportions as well as its brain.
+    /// `None` (the default, and every run created before this field existed):
+    /// the body stays exactly as designed.
+    #[serde(default)]
+    pub body: Option<BodyTuning>,
     /// Run the held-out evaluation every this many generations.
     pub eval_every: u32,
     /// Save a checkpoint every this many generations.
@@ -256,6 +261,169 @@ impl Randomization {
     };
 }
 
+// ---------------------------------------------------------------------------
+// Body tuning (evolving bodies, stage 1)
+// ---------------------------------------------------------------------------
+
+/// Lets a run tune the robot's proportions while it trains the brain.
+///
+/// The set of parts, joints and sensors never changes, so the brain's inputs
+/// and outputs stay the same. Every individual of a generation is a slightly
+/// different body together with a slightly different brain; the champion is
+/// the optimiser's mean of both. The design the run started from
+/// (`RunDetail::robot`) is the reference for everything below.
+///
+/// **What a value may do.** Each tuned value is the design's value times a
+/// factor within `1 / (1 + range) ..= 1 + range` (a rangefinder direction
+/// instead turns by at most `range` radians either way), and always stays
+/// inside the hard limits of `limits.rs`:
+///
+/// - `lengths`: the length of each bone (capsule). A bone is stretched along
+///   its own axis about the hinge that joins it to the rest of the body on
+///   the core's side; hinges and rangefinders on it move in proportion, and
+///   everything attached beyond it moves with them, unchanged in shape. The
+///   core part is stretched about the middle of its hinges. A bone that is
+///   part of a closed loop of joints keeps its length.
+/// - `radii`: the thickness of each bone and the radius of each wheel.
+/// - `densities`: the density of each part.
+/// - `motors`: `max_torque` and `max_speed` of each driven joint.
+/// - `joint_limits`: `min` and `max` of each limited joint (0 stays 0).
+/// - `sensors`: the direction and the range of each rangefinder.
+///
+/// **What keeps it honest.**
+///
+/// - Terrain, time limits and observation scales stay those of the design
+///   (`RobotSpec::scale` of the design), so a longer leg really is longer
+///   against the same obstacle.
+/// - After the factors are applied the body is brought inside `budget`
+///   using only values that are being tuned, so locked and switched-off
+///   things never change. In this order: the tuned lengths and radii are
+///   shrunk by one common factor until the rest pose fits the size budget;
+///   the tuned densities are scaled by one factor until the mass is inside
+///   the mass budget, and if the body is still too heavy (densities locked
+///   or switched off) the tuned lengths and radii are shrunk further; the
+///   tuned motor torques are scaled down by one factor until the total
+///   motor power fits the power budget. The upper limits therefore always
+///   hold; the lower mass limit holds whenever densities are tuned.
+/// - The result always passes `validate_robot` with no error, and every
+///   hinge stays inside the parts it joins.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BodyTuning {
+    /// How far one value may move from the design, as a fraction above 0:
+    /// 0.3 keeps every factor between 1 / 1.3 and 1.3.
+    pub range: f32,
+    pub lengths: bool,
+    pub radii: bool,
+    pub densities: bool,
+    pub motors: bool,
+    pub joint_limits: bool,
+    pub sensors: bool,
+    /// Keep mirror-image parts (with their joints and sensors) identical: a
+    /// pair shares one set of values. Two parts are a pair when reflecting
+    /// one across the vertical line through the core part's centre gives the
+    /// other, with the same density and friction. Pairs are found once, on
+    /// the design. Locking either half of a pair (a part, or one of the
+    /// pair's matching joints or sensors) locks both halves. A pair's joints
+    /// keep the relation the design gives their limits: equal, or reflected.
+    pub mirror: bool,
+    /// Parts that stay exactly as designed (length, radius and density).
+    /// Ids that are not in the robot are ignored.
+    pub locked_parts: Vec<PartId>,
+    /// Joints whose motor and limits stay exactly as designed.
+    pub locked_joints: Vec<JointId>,
+    /// Sensors that stay exactly as designed.
+    pub locked_sensors: Vec<SensorId>,
+    pub budget: BodyBudget,
+}
+
+/// Limits on the whole body, each a multiple (≥ 1) of the design's own value.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BodyBudget {
+    /// The rest pose's bounding box may be at most `size ×` as wide and at
+    /// most `size ×` as tall as the design's.
+    pub size: f32,
+    /// Total mass stays within `design mass / mass ..= design mass × mass`.
+    pub mass: f32,
+    /// Total motor power, `Σ max_torque × max_speed` over driven joints, may
+    /// be at most `power ×` the design's. 1 = the motors may only be
+    /// rearranged, not strengthened.
+    pub power: f32,
+}
+
+impl Default for BodyTuning {
+    /// What the interface starts from when body tuning is switched on
+    /// (`GET /api/body-defaults`).
+    fn default() -> Self {
+        Self {
+            range: 0.3,
+            lengths: true,
+            radii: true,
+            densities: true,
+            motors: true,
+            joint_limits: true,
+            sensors: true,
+            mirror: true,
+            locked_parts: Vec::new(),
+            locked_joints: Vec::new(),
+            locked_sensors: Vec::new(),
+            budget: BodyBudget {
+                size: 1.2,
+                mass: 1.2,
+                power: 1.0,
+            },
+        }
+    }
+}
+
+/// Largest [`BodyTuning::range`].
+pub const MAX_BODY_RANGE: f32 = 1.0;
+/// Largest value of any [`BodyBudget`] field.
+pub const MAX_BODY_BUDGET: f32 = 4.0;
+
+/// Size of a body, for comparing a tuned body with its design.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BodyStats {
+    /// Total mass, kg.
+    pub mass: f32,
+    /// Width and height of the rest pose's bounding box, metres.
+    pub width: f32,
+    pub height: f32,
+    /// Total motor power, `Σ max_torque × max_speed` over driven joints.
+    pub power: f32,
+    /// How far the tuned values have moved from the design: the mean over
+    /// them of `|ln factor| / ln(1 + range)` (for a rangefinder direction,
+    /// `|turn| / range`). 0 = the design, 1 = every value at its limit.
+    pub change: f32,
+}
+
+/// `POST /api/body-plan`: what a [`BodyTuning`] would tune on a robot.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BodyPlanRequest {
+    pub robot: RobotSpec,
+    pub tuning: BodyTuning,
+}
+
+/// The answer to a [`BodyPlanRequest`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BodyPlan {
+    /// How many independent values evolution would tune (0 = nothing to
+    /// tune: everything is locked or switched off).
+    pub values: u32,
+    /// The mirror-image part pairs that would be kept identical. Empty
+    /// unless `tuning.mirror`.
+    pub pairs: Vec<[PartId; 2]>,
+    /// Parts whose length cannot be tuned because they are in a closed loop
+    /// of joints.
+    pub loop_parts: Vec<PartId>,
+    /// The design's own size, which the budgets are multiples of.
+    pub design: BodyStats,
+}
+
 impl Default for TrainConfig {
     fn default() -> Self {
         Self {
@@ -301,6 +469,7 @@ impl Default for TrainConfig {
                 friction: 0.2,
                 sensor_noise: 0.02,
             },
+            body: None,
             eval_every: 10,
             checkpoint_every: 10,
         }
@@ -472,6 +641,10 @@ pub struct EvalStats {
     /// library course, and in histories written before this field existed.
     #[serde(default)]
     pub practice_courses: Vec<CourseScore>,
+    /// The champion's body at this evaluation, when the run tunes its body
+    /// (`TrainConfig::body`). `None` for a fixed body.
+    #[serde(default)]
+    pub body: Option<BodyStats>,
 }
 
 impl EvalStats {
@@ -551,6 +724,11 @@ pub struct RunSummary {
     /// time it reports a summary; the stored value means nothing.
     #[serde(default)]
     pub robot_current: bool,
+    /// True if the run tunes its body (`TrainConfig::body` is set): its
+    /// champion then has its own body, which may differ from the robot the
+    /// run started from.
+    #[serde(default)]
+    pub tunes_body: bool,
 }
 
 /// Everything about a run, as returned by `GET /api/runs/{id}`.
@@ -560,8 +738,15 @@ pub struct RunDetail {
     pub summary: RunSummary,
     pub config: TrainConfig,
     /// The robot exactly as it was when the run started (later edits to the
-    /// library robot do not affect the run).
+    /// library robot do not affect the run). For a run that tunes its body
+    /// this is the design every tuned body is measured against.
     pub robot: RobotSpec,
+    /// The champion's body at the newest brain (the live champion while the
+    /// run trains, otherwise its last checkpoint), when the run tunes its
+    /// body. Same ids, parts, joints and sensors as `robot`; only
+    /// proportions differ. `None` for a fixed body.
+    #[serde(default)]
+    pub body: Option<RobotSpec>,
     pub layout: IoLayout,
     pub gens: Vec<GenStats>,
     pub evals: Vec<EvalStats>,
