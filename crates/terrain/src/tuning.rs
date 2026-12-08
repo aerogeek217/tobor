@@ -131,9 +131,12 @@ pub struct Tuning {
 
     // --- Moving kinds (platform, seesaw, loose) ---------------------------------
     //
-    // None of these numbers has been checked against the physics yet (moving
-    // parts could not be simulated when they were chosen). They are reasoned
-    // from the starter robots as the static kinds were measured: the rover
+    // These numbers were first chosen before moving parts could be
+    // simulated; those still marked GUESS have not been checked against the
+    // physics since. The easy ends have been (PLAN.md, "Moving kinds' easy
+    // ends, measured": the Walker and the rover trained on flat ground plus
+    // one moving kind, 120 generations). They are reasoned from the starter
+    // robots as the static kinds were measured: the rover
     // (scale 0.5 m, wheel radius 0.5 scales, 1.8-scale wheelbase, about
     // 2.8 scales long, climbs 0.9-scale walls and ~50° ramps, bridges gaps up
     // to ~2.8 scales) and the two-legged walker (stride ~0.6 scales, steps up
@@ -151,6 +154,39 @@ pub struct Tuning {
     pub moving_min_intensity: f64,
 
     // --- Platform -----------------------------------------------------------------
+    //
+    // Every platform size below is interpolated by the platform's own
+    // intensity `pm = m · M(d)^(platform_curve − 1)`, where `m = M(d) · f` is
+    // the usual obstacle magnitude and `M(d)` the magnitude curve: at
+    // difficulty 1 `pm = m` (so the hard end is what it was), below it the
+    // ride grows later than other obstacles. With the default curve 2,
+    // `pm ≤ d⁴`: at difficulty 0.3 at most 0.008 (a bridge whose deck moves
+    // 0.05 scales), at 0.5 at most 0.06 (0.27 scales), at 0.7 at most 0.24
+    // (1 scale), at 1 up to 1 (4 scales). Before this, a platform pit was
+    // never gentle (it was always at least 4.1 scales wide and 2 deep, the
+    // deck moving at least 0.43 scales) and the Walker fell in at difficulty
+    // 0.19 (measured; see PLAN.md, "Generated moving kinds, measured").
+    // Measured with this curve: the Walker, trained on flat ground and
+    // platforms, finished 18 of the 19 platform courses in the easy half of
+    // its validation sets (seeds 1 and 2; before: 4 of 19; it finished all
+    // 13 plain flat ones in both cases) and its curriculum reached 0.60 and
+    // 0.65 (before: 0.25 and 0.20).
+    /// Power of the platform's own difficulty curve (see above); 1 = the
+    /// usual magnitude. An integer so the generator stays bit-exact on every
+    /// platform.
+    pub platform_curve: u32,
+    /// Pit depth below the lower rim is `platform_depth_easy +
+    /// platform_depth_per_travel · travel`, at most `pit_depth`: the pit is
+    /// only as deep as its open stretch (the travel) makes it matter. Where
+    /// the open stretch is narrower than a foot or a wheel nobody can fall
+    /// in, and a shallow pit (0.4 at the least travel) lets a robot that
+    /// steps into a crack find its footing; once the open stretch is half a
+    /// scale (a walker's stride) the pit is the full 2 deep, as a gap's.
+    /// GUESS: not measured on its own. In the measured runs no Walker fell
+    /// into a shallow pit; every fall was at a full-depth one (difficulty
+    /// 0.5 and up), so the shallow easy end at least does no harm.
+    pub platform_depth_easy: f64,
+    pub platform_depth_per_travel: f64,
     /// Length of the sliding deck, end to end, at difficulty 0 and 1. 3.5 is
     /// long enough for the rover with room to spare; 1.8 is the rover's
     /// wheelbase, so at difficulty 1 it only just fits (the walker needs about
@@ -158,18 +194,29 @@ pub struct Tuning {
     pub platform_deck_easy: f64,
     pub platform_deck_hard: f64,
     /// How far the deck travels across the pit (the stretch of pit left open
-    /// beside it), at difficulty 0 and 1 (jittered −15 %). 0.5 is less than
-    /// the walker's stride, so at the easy end the deck is nearly a bridge;
-    /// 4 must be ridden. The pit is `deck + travel + 2 · end gap` wide, so at
-    /// least 4.1 scales: wider than any gap (3) and than anything the rover
-    /// can bridge, so the platform is always needed.
+    /// beside it), at intensity 0 and 1 (jittered −15 %). 0.02 is a crack
+    /// far narrower than a walker's foot (0.17 scales long), so the easiest
+    /// platform is a bridge that barely moves; 4 must be ridden. The pit is
+    /// `deck + travel + 2 · end gap` wide, at least 3.5 scales: wider than
+    /// any gap (3), so the deck is always needed.
     pub platform_travel_min: f64,
     pub platform_travel_max: f64,
     /// Clearance between the deck's end and the pit wall at each end of its
-    /// travel (plus the terrain's 0.02 m half-thickness): a crack any wheel
-    /// or foot steps over.
+    /// travel (plus the terrain's 0.02 m half-thickness), and the deck's
+    /// radius (half its thickness), at the easy end and at difficulty 1.
+    /// Unlike the ride these follow the difficulty alone (`M(d)^curve`,
+    /// at most 0.04 below difficulty 0.45), so at difficulty 1 every deck is
+    /// as thick and as close-fitting as before. The deck's
+    /// rounded end, the clearance and the open stretch together make a dip
+    /// in the walking surface at each rim, `travel + end gap + radius` wide
+    /// at the top. Measured: with 0.06 and 0.08 throughout (a dip of about
+    /// 0.25 scales, 0.4 m for the Walker, wider than its foot) the Walker
+    /// stalled at the far end of three near-motionless decks in the easy
+    /// half of its validation set (difficulty 0.35–0.45, seed 1); hence the
+    /// tighter, thinner deck at the easy end.
+    pub platform_end_gap_easy: f64,
     pub platform_end_gap: f64,
-    /// Radius of the deck (half its thickness).
+    pub platform_radius_easy: f64,
     pub platform_radius: f64,
     /// The far rim may be up to this much higher or lower than the near one
     /// (difficulty 1); the deck then travels on a slant, top flush with each
@@ -178,17 +225,27 @@ pub struct Tuning {
     /// Peak acceleration of the deck as a fraction of g, at difficulty 0
     /// and 1. A robot standing on it slides once this exceeds its friction
     /// coefficient (about 1), and a legged robot has to brace well before
-    /// that; 0.05 g is imperceptible, 0.3 g needs a firm stance. GUESS.
+    /// that; 0.05 g is imperceptible, 0.3 g needs a firm stance. GUESS: the
+    /// rover rides the hardest decks (it failed at no platform in its
+    /// validation set) and the Walker falls at every deck from difficulty
+    /// about 0.6 on, so where between these anyone's limit lies is not
+    /// known.
     pub platform_accel_easy: f64,
     pub platform_accel_hard: f64,
     /// Time, in τ, each cycle the deck spends within `platform_board_gap` of
     /// the near rim (the cosine motion lingers at each end), at difficulty 0
     /// and 1: the window for stepping on. 4 τ (1.6 s for the walker) is ample;
-    /// 1.5 τ (0.6 s) is about one quick step. GUESS.
+    /// 1.5 τ (0.6 s) is about one quick step. GUESS, as the acceleration.
     pub platform_window_easy: f64,
     pub platform_window_hard: f64,
     /// A deck this close to the rim counts as boardable.
     pub platform_board_gap: f64,
+    /// Shortest period, in τ. A deck that travels only a few centimetres
+    /// would otherwise shuttle every 4–5 τ (under 0.5 s for the smallest
+    /// robots, below the contract's minimum period); 8 τ keeps it a slow
+    /// sway. The two limits above give 11 τ or more once the deck travels
+    /// further than `platform_board_gap`, so this never binds there.
+    pub platform_period_min: f64,
     /// The period is the longer of what the two limits above need, times a
     /// random 1–1.2; it comes out at 11–21 τ (3.5–6.7 s at scale 1), so a
     /// robot that just misses the deck waits at most that long. The deck
@@ -209,15 +266,28 @@ pub struct Tuning {
     /// shortened instead, never below 2 scales): a fall from the top must
     /// stay survivable.
     pub seesaw_height_max: f64,
-    /// Bar radius (half its thickness): its low end is a step of twice this
-    /// (0.12) that both robots climb.
+    /// Bar radius (half its thickness) at the easy end and at difficulty 1.
+    /// Its low end is a step of twice this. Measured: with 0.06 at every
+    /// difficulty (a 0.12-scale step) the Walker trained on flat ground and
+    /// seesaws (120 generations, seed 1) stalled in front of every seesaw in
+    /// its validation set, even one tilted only 0.04 scales, and its
+    /// curriculum never left 0.20. The bar is therefore 0.03 thick at the
+    /// easy end (under 5 cm for the Walker, about the smallest static hurdle
+    /// it gets over) and thickens with the difficulty alone along the
+    /// platform's late curve (`M(d)^platform_curve`, so at most 0.035 thick
+    /// below difficulty 0.45), reaching 0.12 for every bar at difficulty 1
+    /// as before. Its density rises as it thins so its mass stays the same.
+    pub seesaw_radius_easy: f64,
     pub seesaw_radius: f64,
     /// The pivot sits this fraction of the bar's length beyond its middle, so
     /// the near arm is heavier and the bar rests near end down, ready to walk
     /// up; it tips once the robot is a little past the pivot and returns when
     /// the robot has left. With `seesaw_density` 25 the robot has to be about
     /// 0.3 scales past the pivot for the walker's mass, less for the rover's.
-    /// GUESS (depends on the robot's mass).
+    /// GUESS (depends on the robot's mass), though both the Walker and the
+    /// rover tip and cross the bars as generated: trained on flat ground and
+    /// seesaws, the Walker crossed 24 of the 26 in its validation set (seed
+    /// 1), failing only at difficulty 0.94 and 1.
     pub seesaw_offset: f64,
     /// Areal density of the bar, kg/m² (the presets use 50 for robot parts).
     /// A bar 4 scales long weighs about the walker's mass at 25.
@@ -226,7 +296,9 @@ pub struct Tuning {
     /// about the pivot) / τ, at difficulty 0 and 1. At 4 the bar takes a few τ
     /// to tip (it settles rather than slams); at 0.5 it is nearly free and
     /// slams down. Limits stop it where its far end meets the ground, and
-    /// where it rests. GUESS. Clamped to the contract's damping maximum,
+    /// where it rests. GUESS (the Walker crosses bars at both ends of this
+    /// range, see `seesaw_offset`, so neither end is at its limit). Clamped
+    /// to the contract's damping maximum,
     /// which large robots (scale above ~2.5 m) reach.
     pub seesaw_damping_easy: f64,
     pub seesaw_damping_hard: f64,
@@ -253,7 +325,13 @@ pub struct Tuning {
     /// Areal density, kg/m², at difficulty 0 and 1. At 20 every object is
     /// lighter than the walker and is simply pushed; at 120 a thick bar
     /// outweighs even the rover and must be climbed (balls still roll, but a
-    /// heavy ball is hard to push uphill or out of a row). GUESS.
+    /// heavy ball is hard to push uphill or out of a row). The easy end is
+    /// measured: trained on flat ground and loose clusters (seed 1), the
+    /// Walker finished all 16 courses in the easy half of its validation set
+    /// (objects 0.04–0.13 scales, density up to ~40) and its curriculum
+    /// reached 0.65; it stalls in front of objects 0.12 scales and taller,
+    /// as at static hurdles of that size. The hard end (120) is a GUESS:
+    /// the rover crosses it, the Walker never gets there.
     pub loose_density_easy: f32,
     pub loose_density_hard: f32,
     pub loose_friction: f32,
@@ -308,11 +386,16 @@ impl Default for Tuning {
 
             moving_min_intensity: 0.02,
 
+            platform_curve: 2,
+            platform_depth_easy: 0.35,
+            platform_depth_per_travel: 3.3,
             platform_deck_easy: 3.5,
             platform_deck_hard: 1.8,
-            platform_travel_min: 0.5,
+            platform_travel_min: 0.02,
             platform_travel_max: 4.0,
+            platform_end_gap_easy: 0.02,
             platform_end_gap: 0.06,
+            platform_radius_easy: 0.03,
             platform_radius: 0.08,
             platform_rise_max: 0.5,
             platform_accel_easy: 0.05,
@@ -320,12 +403,14 @@ impl Default for Tuning {
             platform_window_easy: 4.0,
             platform_window_hard: 1.5,
             platform_board_gap: 0.15,
+            platform_period_min: 8.0,
             platform_friction: 1.0,
 
             seesaw_len_min: 3.0,
             seesaw_len_max: 5.0,
             seesaw_slope_max: 0.6,
             seesaw_height_max: 1.6,
+            seesaw_radius_easy: 0.015,
             seesaw_radius: 0.06,
             seesaw_offset: 0.04,
             seesaw_density: 25.0,
@@ -411,11 +496,16 @@ impl Tuning {
                 d.max_elevation_per_length,
             ),
             moving_min_intensity: c(self.moving_min_intensity, 0.0, 1.0, d.moving_min_intensity),
+            platform_curve: self.platform_curve.clamp(1, 4),
+            platform_depth_easy: c(self.platform_depth_easy, 0.3, 20.0, d.platform_depth_easy),
+            platform_depth_per_travel: c(self.platform_depth_per_travel, 0.0, 100.0, d.platform_depth_per_travel),
             platform_deck_easy: c(self.platform_deck_easy, 0.5, 20.0, d.platform_deck_easy),
             platform_deck_hard: c(self.platform_deck_hard, 0.5, 20.0, d.platform_deck_hard),
             platform_travel_min,
             platform_travel_max: c(self.platform_travel_max, platform_travel_min, 20.0, d.platform_travel_max),
+            platform_end_gap_easy: c(self.platform_end_gap_easy, 0.0, 1.0, d.platform_end_gap_easy),
             platform_end_gap: c(self.platform_end_gap, 0.0, 1.0, d.platform_end_gap),
+            platform_radius_easy: c(self.platform_radius_easy, 0.01, 0.2, d.platform_radius_easy),
             platform_radius: c(self.platform_radius, 0.01, 0.2, d.platform_radius),
             platform_rise_max: c(self.platform_rise_max, 0.0, 2.0, d.platform_rise_max),
             platform_accel_easy: c(self.platform_accel_easy, 0.01, 2.0, d.platform_accel_easy),
@@ -423,11 +513,13 @@ impl Tuning {
             platform_window_easy: c(self.platform_window_easy, 0.0, 20.0, d.platform_window_easy),
             platform_window_hard: c(self.platform_window_hard, 0.0, 20.0, d.platform_window_hard),
             platform_board_gap: c(self.platform_board_gap, 0.01, 1.0, d.platform_board_gap),
+            platform_period_min: c(self.platform_period_min, 0.0, 30.0, d.platform_period_min),
             platform_friction: cf(self.platform_friction, 0.0, 4.0, d.platform_friction),
             seesaw_len_min,
             seesaw_len_max: c(self.seesaw_len_max, seesaw_len_min, 20.0, d.seesaw_len_max),
             seesaw_slope_max: c(self.seesaw_slope_max, 0.0, 1.5, d.seesaw_slope_max),
             seesaw_height_max: c(self.seesaw_height_max, 0.2, 10.0, d.seesaw_height_max),
+            seesaw_radius_easy: c(self.seesaw_radius_easy, 0.005, 0.3, d.seesaw_radius_easy),
             seesaw_radius: c(self.seesaw_radius, 0.01, 0.3, d.seesaw_radius),
             seesaw_offset: c(self.seesaw_offset, 0.0, 0.2, d.seesaw_offset),
             seesaw_density: cf(self.seesaw_density, 1.0, 2000.0, d.seesaw_density),

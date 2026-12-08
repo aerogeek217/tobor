@@ -4,9 +4,10 @@
 // mirrored-replay rule; without it they are drawn as placed. In the editor,
 // `guides` also shows where a sliding part travels and what a turning or
 // swinging part sweeps.
-import type { MovingPart, PartShape } from "../api/types";
-import { add } from "../model/geometry";
+import type { MoverShape, MovingPart, Vec2 } from "../api/types";
+import { add, dist } from "../model/geometry";
 import { moverCenter, moverShapeAt, pivotOf, sweepRadius, swungShape } from "../model/movers";
+import { boxCorners, translateMoverShape } from "../model/moverShape";
 import { shapePath } from "./drawRobot";
 import { worldTransform, type Viewport } from "./viewport";
 import { theme } from "./theme";
@@ -35,9 +36,31 @@ function tfOf(pose: ArrayLike<number> | null | undefined, i: number): ArrayLike<
   return [pose[3 * i], pose[3 * i + 1], pose[3 * i + 2]];
 }
 
-function outline(ctx: CanvasRenderingContext2D, s: PartShape, inflate = 0) {
+/**
+ * Add a moving part's outline to the current path, grown by `inflate`: a bar
+ * or a ball as robots draw them, or a box turned by its angle with its
+ * corners rounded.
+ */
+export function moverPath(ctx: CanvasRenderingContext2D, s: MoverShape, inflate = 0): void {
+  if (s.type !== "box") {
+    shapePath(ctx, s, inflate);
+    return;
+  }
+  const r = Math.max(0, Math.min(s.radius, s.half.x, s.half.y) + inflate);
+  const inner = { x: Math.max(0, s.half.x - s.radius), y: Math.max(0, s.half.y - s.radius) };
+  // The centres of the corner arcs, counter-clockwise from (+x, +y) of the box's own frame.
+  const centres = boxCorners({ center: s.center, half: inner, angle: s.angle });
+  centres.forEach((c, i) => {
+    const a0 = s.angle + (i * Math.PI) / 2;
+    if (i === 0) ctx.moveTo(c.x + r * Math.cos(a0), c.y + r * Math.sin(a0));
+    ctx.arc(c.x, c.y, r, a0, a0 + Math.PI / 2);
+  });
+  ctx.closePath();
+}
+
+function outline(ctx: CanvasRenderingContext2D, s: MoverShape, inflate = 0) {
   ctx.beginPath();
-  shapePath(ctx, s, inflate);
+  moverPath(ctx, s, inflate);
 }
 
 export function drawMovers(ctx: CanvasRenderingContext2D, movers: readonly MovingPart[], opts: DrawMoversOptions): void {
@@ -122,11 +145,7 @@ function drawGuide(ctx: CanvasRenderingContext2D, m: MovingPart, px: number, sel
     ctx.moveTo(c.x, c.y);
     ctx.lineTo(e.x, e.y);
     ctx.stroke();
-    const moved: PartShape =
-      m.shape.type === "capsule"
-        ? { ...m.shape, a: add(m.shape.a, mo.travel), b: add(m.shape.b, mo.travel) }
-        : { ...m.shape, center: add(m.shape.center, mo.travel) };
-    outline(ctx, moved);
+    outline(ctx, translateMoverShape(m.shape, mo.travel));
     ctx.stroke();
     ctx.setLineDash([]);
     arrowHead(ctx, c, e, px, color);
@@ -175,7 +194,8 @@ function drawGuide(ctx: CanvasRenderingContext2D, m: MovingPart, px: number, sel
 function farthestAngle(m: MovingPart): number {
   const p = pivotOf(m)!;
   const s = m.shape;
-  const q = s.type === "capsule" ? (Math.hypot(s.a.x - p.x, s.a.y - p.y) >= Math.hypot(s.b.x - p.x, s.b.y - p.y) ? s.a : s.b) : s.center;
+  const far = (pts: Vec2[]) => pts.reduce((best, q) => (dist(q, p) > dist(best, p) ? q : best));
+  const q = s.type === "capsule" ? far([s.a, s.b]) : s.type === "box" ? far(boxCorners(s)) : s.center;
   return Math.atan2(q.y - p.y, q.x - p.x);
 }
 

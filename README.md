@@ -35,8 +35,8 @@ The four tabs are the steps, left to right:
 
 1. **Robots** — design a body (or open a starter one) and test drive it.
 2. **Courses** — draw terrain with a start and a goal and save it. A course
-   can also hold moving parts, placed with the Moving part tool: a bar or a
-   ball that slides back and forth, turns steadily, swings on a pivot (a
+   can also hold moving parts, placed with the Moving part tool: a bar, a
+   ball or a box that slides back and forth, turns steadily, swings on a pivot (a
    seesaw) or lies loose. "Preview motion" plays the sliding and turning
    ones.
 3. **Train** — train a brain for the selected robot. You choose what it

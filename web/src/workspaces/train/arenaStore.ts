@@ -92,6 +92,11 @@ export interface ArenaHandle {
   requestReplaySoon(ms?: number): void;
   maybeSkipFailedReplay(): void;
   onPlaybackEnd(): void;
+  /**
+   * The session's status or last saved brain changed: once it has stopped,
+   * an arena showing the newest brain switches to the final one at once.
+   */
+  onRunChanged(): void;
   updateArena(p: Partial<ArenaState>, debounced?: boolean): void;
   pickGeneration(g: number | null, debounced?: boolean): void;
   seekClock(t: number): void;
@@ -207,6 +212,19 @@ export function createArena(opts: { getRun: () => RunDetail | null; useRunMeta: 
     requestReplay();
   };
 
+  // Training stopped while "live": show the final brain now, without waiting
+  // for the replay on screen to play out (onPlaybackEnd only acts while
+  // training runs, so nothing else would move the arena on).
+  const onRunChanged = () => {
+    const a = useArena.getState();
+    const run = opts.getRun();
+    if (!run || run.summary.status !== "stopped" || !a.follow || a.generation !== null || !a.course) return;
+    const last = run.summary.last_checkpoint;
+    if (last === null) return;
+    if (a.replay && a.replay.header.generation === last && !replayClient().isLoading) return;
+    requestReplay();
+  };
+
   const updateArena = (p: Partial<ArenaState>, debounced = false) => {
     useArena.getState().set(p);
     if (debounced) requestReplaySoon();
@@ -237,6 +255,7 @@ export function createArena(opts: { getRun: () => RunDetail | null; useRunMeta: 
     requestReplaySoon,
     maybeSkipFailedReplay,
     onPlaybackEnd,
+    onRunChanged,
     updateArena,
     pickGeneration,
     seekClock,

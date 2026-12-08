@@ -9,7 +9,7 @@ use tobor_model::limits::{
     MAX_HINGE_DAMPING, MAX_MOVING_PARTS, MAX_RADIUS, MAX_SLIDE_PERIOD, MAX_SLIDE_SPEED, MIN_RADIUS, MIN_SLIDE_PERIOD,
 };
 use tobor_model::{
-    AngleLimits, CourseRole, CourseSpec, GRAVITY, GenParams, Motion, MovingPart, PartShape, Polyline,
+    AngleLimits, CourseRole, CourseSpec, GRAVITY, GenParams, Motion, MovingPart, MoverShape, Polyline,
     TERRAIN_HALF_THICKNESS, TerrainFeature, Vec2,
 };
 
@@ -594,10 +594,10 @@ fn acos(x: f64) -> f64 {
 enum Plan {
     /// A deck sliding across a pit whose walls are at `x_near`/`x_far`, from
     /// the near rim (height `h_near`) to the far one (`h_far`).
-    Platform { x_near: f64, x_far: f64, h_near: f64, h_far: f64, travel: f64, radius: f64, period_tau: f64 },
+    Platform { x_near: f64, x_far: f64, h_near: f64, h_far: f64, travel: f64, radius: f64, end_gap: f64, period_tau: f64 },
     /// A seesaw resting near end down on flat ground at height `h`, its near
     /// end's centre at `x_a`, rising at `slope` toward +x.
-    Seesaw { x_a: f64, h: f64, len: f64, slope: f64, offset: f64, radius: f64, damping_rate: f64 },
+    Seesaw { x_a: f64, h: f64, len: f64, slope: f64, offset: f64, radius: f64, density: f32, damping_rate: f64 },
     /// A loose ball resting on flat ground at height `h`.
     Ball { x: f64, h: f64, radius: f64, density: f32 },
     /// A loose bar lying on flat ground at height `h`, end centres at `x0`
@@ -613,10 +613,10 @@ impl Plan {
         let v = |x: f64, y: f64| Vec2::new(x as f32, y as f32);
         let tau = (s / GRAVITY as f64).sqrt();
         match *self {
-            Plan::Platform { x_near, x_far, h_near, h_far, travel, radius, period_tau } => {
+            Plan::Platform { x_near, x_far, h_near, h_far, travel, radius, end_gap, period_tau } => {
                 let r = rad(radius);
                 // Wall surfaces, then the deck's ends at each end of its run.
-                let gap = t.platform_end_gap * s;
+                let gap = end_gap * s;
                 let left = x_near * s + lift + gap;
                 let right_far = x_far * s - lift - gap;
                 let tx = travel * s;
@@ -630,12 +630,12 @@ impl Plan {
                 period = period.max(PI * dist / (0.99 * MAX_SLIDE_SPEED as f64));
                 MovingPart {
                     id,
-                    shape: PartShape::Capsule { a: v(left + r, y), b: v(left + deck - r, y), radius: r as f32 },
+                    shape: MoverShape::Capsule { a: v(left + r, y), b: v(left + deck - r, y), radius: r as f32 },
                     friction: t.platform_friction,
                     motion: Motion::Slide { travel: v(tx, ty), period: period as f32 },
                 }
             }
-            Plan::Seesaw { x_a, h, len, slope, offset, radius, damping_rate } => {
+            Plan::Seesaw { x_a, h, len, slope, offset, radius, density, damping_rate } => {
                 let r = rad(radius);
                 let l = len * s;
                 let c = 1.0 / (1.0 + slope * slope).sqrt();
@@ -651,16 +651,16 @@ impl Plan {
                 let alpha = atan(slope);
                 let q = (near_arm * sn / far_arm).min(0.95);
                 let phi = atan(q / (1.0 - q * q).sqrt());
-                let mass = t.seesaw_density as f64 * (l * 2.0 * r + PI * r * r);
+                let mass = density as f64 * (l * 2.0 * r + PI * r * r);
                 let inertia = mass * (l * l / 12.0 + (offset * l) * (offset * l));
                 let damping = (damping_rate * inertia / tau).min(MAX_HINGE_DAMPING as f64);
                 MovingPart {
                     id,
-                    shape: PartShape::Capsule { a: v(a.0, a.1), b: v(b.0, b.1), radius: r as f32 },
+                    shape: MoverShape::Capsule { a: v(a.0, a.1), b: v(b.0, b.1), radius: r as f32 },
                     friction: t.seesaw_friction,
                     motion: Motion::Hinge {
                         pivot: v(pivot.0, pivot.1),
-                        density: t.seesaw_density,
+                        density,
                         limits: Some(AngleLimits { min: -(alpha + phi) as f32, max: 0.0 }),
                         damping: damping as f32,
                     },
@@ -670,7 +670,7 @@ impl Plan {
                 let r = rad(radius);
                 MovingPart {
                     id,
-                    shape: PartShape::Circle { center: v(x * s, h * s + lift + r), radius: r as f32 },
+                    shape: MoverShape::Circle { center: v(x * s, h * s + lift + r), radius: r as f32 },
                     friction: t.loose_friction,
                     motion: Motion::Loose { density },
                 }
@@ -680,7 +680,7 @@ impl Plan {
                 let y = h * s + lift + r;
                 MovingPart {
                     id,
-                    shape: PartShape::Capsule { a: v(x0 * s, y), b: v((x0 + len) * s, y), radius: r as f32 },
+                    shape: MoverShape::Capsule { a: v(x0 * s, y), b: v((x0 + len) * s, y), radius: r as f32 },
                     friction: t.loose_friction,
                     motion: Motion::Loose { density },
                 }
@@ -715,10 +715,31 @@ fn build_moving(
     let (x, h) = (g.x, g.h);
     match kind {
         TerrainFeature::Platform => {
-            let deck = lerp(t.platform_deck_easy, t.platform_deck_hard, m);
-            let travel = lerp(t.platform_travel_min, t.platform_travel_max, m) * r.range(0.85, 1.0);
-            let width = deck + travel + 2.0 * t.platform_end_gap;
-            let rise_mag = t.platform_rise_max * m * r.unit();
+            // The ride grows later than other obstacles (see
+            // `Tuning::platform_curve`): `pm` equals `m` at difficulty 1 and
+            // is far smaller below it, so an easy platform is a bridge.
+            // (A repeated product rather than `powi`, so the result is the
+            // same on every platform.)
+            let md = magnitude(d, t.magnitude_curve);
+            let pm = (1..t.platform_curve).fold(m, |acc, _| acc * md);
+            // The same curve without the per-obstacle fraction: 1 at
+            // difficulty 1 for every platform.
+            let dm = (1..t.platform_curve).fold(md, |acc, _| acc * md);
+            let deck = lerp(t.platform_deck_easy, t.platform_deck_hard, pm);
+            let travel = lerp(t.platform_travel_min, t.platform_travel_max, pm) * r.range(0.85, 1.0);
+            // A thinner deck with closer-fitting ends at the easy end: the
+            // deck's rounded end and the clearance to the wall add up to a
+            // dip in the walking surface at each rim. These follow the
+            // difficulty alone, so at difficulty 1 every deck is as before.
+            let end_gap = lerp(t.platform_end_gap_easy, t.platform_end_gap, dm);
+            let radius = lerp(t.platform_radius_easy, t.platform_radius, dm);
+            let width = deck + travel + 2.0 * end_gap;
+            // Only as deep as the open stretch of pit makes it matter.
+            let depth = (t.platform_depth_easy + t.platform_depth_per_travel * travel)
+                .min(t.pit_depth)
+                .max(t.platform_depth_easy)
+                .max(2.0 * radius + 0.15);
+            let rise_mag = t.platform_rise_max * pm * r.unit();
             let mut rise = if rise_mag < t.min_feature {
                 0.0
             } else if choose_up(h, rise_mag, hmax, target, u_dir) {
@@ -730,7 +751,7 @@ fn build_moving(
                 rise = 0.0;
             }
             let h2 = h + rise;
-            let floor = h.min(h2) - t.pit_depth;
+            let floor = h.min(h2) - depth;
             g.to(x, floor);
             g.to(x + width, floor);
             g.to(x + width, h2);
@@ -738,19 +759,20 @@ fn build_moving(
             // acceleration is 2π²·dist/P², and it is within `board_gap` of
             // the near rim for (P/π)·acos(1 − 2·board_gap/dist) each cycle.
             let dist = (travel * travel + rise * rise).sqrt();
-            let accel = lerp(t.platform_accel_easy, t.platform_accel_hard, m);
-            let window = lerp(t.platform_window_easy, t.platform_window_hard, m);
+            let accel = lerp(t.platform_accel_easy, t.platform_accel_hard, pm);
+            let window = lerp(t.platform_window_easy, t.platform_window_hard, pm);
             let p_accel = PI * (2.0 * dist / accel).sqrt();
             let q = t.platform_board_gap / dist;
             let p_window = if q < 1.0 { PI * window / acos(1.0 - 2.0 * q) } else { 0.0 };
-            let period_tau = p_accel.max(p_window) * r.range(1.0, 1.2);
+            let period_tau = p_accel.max(p_window).max(t.platform_period_min) * r.range(1.0, 1.2);
             let plan = Plan::Platform {
                 x_near: x,
                 x_far: x + width,
                 h_near: h,
                 h_far: h2,
                 travel,
-                radius: t.platform_radius,
+                radius,
+                end_gap,
                 period_tau,
             };
             Some((width, vec![plan]))
@@ -764,7 +786,17 @@ fn build_moving(
             }
             let c = 1.0 / (1.0 + slope * slope).sqrt();
             let offset = t.seesaw_offset;
-            let radius = t.seesaw_radius;
+            // The bar's near end is a step of twice its radius, so the bar is
+            // thin at the easy end. Its thickness follows the difficulty
+            // alone along the platform's late curve (`M(d)²` by default, 1
+            // at difficulty 1, so every bar is then as thick as before), and
+            // its density rises as it thins so its mass, and so how far past
+            // the pivot a robot must go to tip it, stays the same.
+            let md = magnitude(d, t.magnitude_curve);
+            let dm = (1..t.platform_curve).fold(md, |acc, _| acc * md);
+            let radius = lerp(t.seesaw_radius_easy, t.seesaw_radius, dm);
+            let area = |rad: f64| len * 2.0 * rad + PI * rad * rad;
+            let density = (t.seesaw_density as f64 * area(t.seesaw_radius) / area(radius)).min(2000.0) as f32;
             // Everything it can reach lies within `reach` of the pivot (the
             // near arm is the longer).
             let reach = (0.5 + offset) * len + radius;
@@ -772,7 +804,7 @@ fn build_moving(
             let x_a = px - (0.5 + offset) * len * c;
             g.to(px + reach + MARGIN, h);
             let damping_rate = lerp(t.seesaw_damping_easy, t.seesaw_damping_hard, m);
-            let plan = Plan::Seesaw { x_a, h, len, slope, offset, radius, damping_rate };
+            let plan = Plan::Seesaw { x_a, h, len, slope, offset, radius, density, damping_rate };
             Some((len * sn, vec![plan]))
         }
         TerrainFeature::Loose => {

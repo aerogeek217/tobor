@@ -5,7 +5,7 @@
 mod common;
 use common::{DT, v};
 use std::sync::Arc;
-use tobor_model::{AngleLimits, Motion, MovingPart, PartShape};
+use tobor_model::{AngleLimits, Motion, MovingPart};
 use tobor_physics::*;
 
 fn terrain(points: &[(f32, f32)]) -> Arc<Terrain> {
@@ -47,9 +47,9 @@ fn parked() -> BodyDef {
     }
 }
 
-fn mover(shape: Shape, motion: MoverMotion) -> MoverDef {
+fn mover(shape: impl Into<MoverShape>, motion: MoverMotion) -> MoverDef {
     MoverDef {
-        shape,
+        shape: shape.into(),
         friction: 1.0,
         motion,
     }
@@ -92,7 +92,7 @@ fn schedule_matches_the_contract_function_bit_for_bit() {
     let parts = [
         MovingPart {
             id: 1,
-            shape: PartShape::Capsule {
+            shape: tobor_model::MoverShape::Capsule {
                 a: tobor_model::Vec2::new(1.0, 2.0),
                 b: tobor_model::Vec2::new(3.0, 2.5),
                 radius: 0.1,
@@ -105,7 +105,7 @@ fn schedule_matches_the_contract_function_bit_for_bit() {
         },
         MovingPart {
             id: 2,
-            shape: PartShape::Capsule {
+            shape: tobor_model::MoverShape::Capsule {
                 a: tobor_model::Vec2::new(10.0, 1.0),
                 b: tobor_model::Vec2::new(12.0, 1.0),
                 radius: 0.05,

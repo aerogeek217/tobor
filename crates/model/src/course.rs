@@ -36,8 +36,157 @@ pub struct CourseSpec {
     pub movers: Vec<MovingPart>,
 }
 
-/// A moving part of a course: a bar or a ball that slides, turns, swings or
-/// lies loose (see [`Motion`]).
+/// The shape of a [`MovingPart`], in course space.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[ts(export)]
+pub enum MoverShape {
+    /// A bar: the segment `a`→`b` thickened by `radius` (rounded ends).
+    Capsule { a: Vec2, b: Vec2, radius: f32 },
+    /// A ball.
+    Circle { center: Vec2, radius: f32 },
+    /// A box, solid throughout: a rectangle `2 · half.x` wide and
+    /// `2 · half.y` tall about `center`, turned by `angle` (radians,
+    /// counter-clockwise). Its corners are rounded with `radius`, which is
+    /// inside the stated size: the flat part of a side is
+    /// `2 · (half − radius)` long.
+    Box {
+        center: Vec2,
+        half: Vec2,
+        angle: f32,
+        radius: f32,
+    },
+}
+
+impl MoverShape {
+    /// The four corners of a box's outline before rounding, counter-clockwise
+    /// from the one at `(+half.x, +half.y)` in the box's own frame.
+    fn box_corners(center: Vec2, half: Vec2, angle: f32) -> [Vec2; 4] {
+        let (sin, cos) = angle.sin_cos();
+        let at = |x: f32, y: f32| Vec2::new(center.x + x * cos - y * sin, center.y + x * sin + y * cos);
+        [
+            at(half.x, half.y),
+            at(-half.x, half.y),
+            at(-half.x, -half.y),
+            at(half.x, -half.y),
+        ]
+    }
+
+    /// The corners of a box's outline before rounding (see
+    /// [`MoverShape::Box`]); `None` for bars and balls.
+    pub fn corners(&self) -> Option<[Vec2; 4]> {
+        match *self {
+            MoverShape::Box {
+                center, half, angle, ..
+            } => Some(Self::box_corners(center, half, angle)),
+            _ => None,
+        }
+    }
+
+    /// A box that holds the shape (for a `Box`, its unrounded outline).
+    pub fn bounds(&self) -> Aabb {
+        let mut bb = Aabb::EMPTY;
+        match *self {
+            MoverShape::Capsule { a, b, radius } => {
+                for p in [a, b] {
+                    bb.include(Vec2::new(p.x - radius, p.y - radius));
+                    bb.include(Vec2::new(p.x + radius, p.y + radius));
+                }
+            }
+            MoverShape::Circle { center, radius } => {
+                bb.include(Vec2::new(center.x - radius, center.y - radius));
+                bb.include(Vec2::new(center.x + radius, center.y + radius));
+            }
+            MoverShape::Box {
+                center, half, angle, ..
+            } => {
+                for p in Self::box_corners(center, half, angle) {
+                    bb.include(p);
+                }
+            }
+        }
+        bb
+    }
+
+    /// The radius: half a bar's thickness, a ball's radius, a box's corner
+    /// rounding.
+    pub fn radius(&self) -> f32 {
+        match *self {
+            MoverShape::Capsule { radius, .. } | MoverShape::Circle { radius, .. } | MoverShape::Box { radius, .. } => {
+                radius
+            }
+        }
+    }
+
+    /// Geometric centre (also the centre of mass: density is uniform).
+    pub fn center(&self) -> Vec2 {
+        match *self {
+            MoverShape::Capsule { a, b, .. } => (a + b) * 0.5,
+            MoverShape::Circle { center, .. } | MoverShape::Box { center, .. } => center,
+        }
+    }
+
+    /// Area in m², with a box's corners rounded.
+    pub fn area(&self) -> f32 {
+        let pi = std::f32::consts::PI;
+        match *self {
+            MoverShape::Capsule { a, b, radius } => a.distance(b) * 2.0 * radius + pi * radius * radius,
+            MoverShape::Circle { radius, .. } => pi * radius * radius,
+            MoverShape::Box { half, radius, .. } => 4.0 * half.x * half.y - (4.0 - pi) * radius * radius,
+        }
+    }
+
+    /// The farthest any point of the shape is from `p`.
+    pub fn farthest_from(&self, p: Vec2) -> f32 {
+        match *self {
+            MoverShape::Capsule { a, b, radius } => p.distance(a).max(p.distance(b)) + radius,
+            MoverShape::Circle { center, radius } => p.distance(center) + radius,
+            MoverShape::Box {
+                center, half, angle, ..
+            } => Self::box_corners(center, half, angle)
+                .iter()
+                .fold(0.0f32, |far, c| far.max(p.distance(*c))),
+        }
+    }
+
+    /// This shape reflected across the vertical axis x = 0.
+    pub fn mirrored_x(&self) -> MoverShape {
+        match *self {
+            MoverShape::Capsule { a, b, radius } => MoverShape::Capsule {
+                a: a.mirrored_x(),
+                b: b.mirrored_x(),
+                radius,
+            },
+            MoverShape::Circle { center, radius } => MoverShape::Circle {
+                center: center.mirrored_x(),
+                radius,
+            },
+            MoverShape::Box {
+                center,
+                half,
+                angle,
+                radius,
+            } => MoverShape::Box {
+                center: center.mirrored_x(),
+                half,
+                angle: -angle,
+                radius,
+            },
+        }
+    }
+}
+
+impl From<PartShape> for MoverShape {
+    fn from(s: PartShape) -> MoverShape {
+        match s {
+            PartShape::Capsule { a, b, radius } => MoverShape::Capsule { a, b, radius },
+            PartShape::Circle { center, radius } => MoverShape::Circle { center, radius },
+        }
+    }
+}
+
+/// A moving part of a course: a bar, a ball or a box that slides, turns,
+/// swings or lies loose (see [`Motion`]).
 ///
 /// To a robot a moving part is solid exactly like terrain: its parts collide
 /// with it, contact sensors read it, rangefinders see it, and a fragile part
@@ -51,9 +200,8 @@ pub struct CourseSpec {
 pub struct MovingPart {
     /// Unique within the course, and stable across edits.
     pub id: u32,
-    /// The part where it is at the start of an attempt, in course space: a
-    /// bar (capsule) or a ball (circle).
-    pub shape: PartShape,
+    /// The part where it is at the start of an attempt, in course space.
+    pub shape: MoverShape,
     /// Coulomb friction coefficient.
     pub friction: f32,
     pub motion: Motion,
@@ -181,10 +329,7 @@ impl MovingPart {
                 bb.union(&moved);
             }
             Motion::Turn { pivot, .. } | Motion::Hinge { pivot, .. } => {
-                let far = match self.shape {
-                    PartShape::Capsule { a, b, radius } => pivot.distance(a).max(pivot.distance(b)) + radius,
-                    PartShape::Circle { center, radius } => pivot.distance(center) + radius,
-                };
+                let far = self.shape.farthest_from(pivot);
                 bb.include(Vec2::new(pivot.x - far, pivot.y - far));
                 bb.include(Vec2::new(pivot.x + far, pivot.y + far));
             }

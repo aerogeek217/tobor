@@ -25,7 +25,7 @@ fn circle(x: f32, y: f32, radius: f32) -> PartShape {
 fn part(id: u32, shape: PartShape, motion: Motion) -> MovingPart {
     MovingPart {
         id,
-        shape,
+        shape: shape.into(),
         friction: 1.0,
         motion,
     }
@@ -298,9 +298,12 @@ fn the_starter_course_is_valid_and_deterministic() {
             Motion::Loose { .. } => "loose",
         })
         .collect();
-    for k in ["slide", "turn", "hinge", "loose"] {
+    // One of each motion, plus a second loose part: a box.
+    for k in ["slide", "turn", "hinge"] {
         assert_eq!(kinds.iter().filter(|&&x| x == k).count(), 1, "one {k}");
     }
+    assert_eq!(kinds.iter().filter(|&&x| x == "loose").count(), 2, "a loose ball and a loose box");
+    assert!(spec.movers.iter().any(|m| m.shape.corners().is_some()), "the course has a box");
     let rb = rb(&robot("rover"));
     let c = cb(&spec);
     let a = frames(&rb, &c, 5, 900);
@@ -411,4 +414,160 @@ fn out_of_bounds_covers_where_moving_parts_reach() {
         assert!(!ep.out_of_bounds(), "out of bounds at {:?}", ep.core_position());
     }
     assert!(ep.core_position().x > 25.0, "{:?}", ep.core_position());
+}
+
+fn crate_shape(cx: f32, cy: f32, hx: f32, hy: f32, angle: f32, radius: f32) -> MoverShape {
+    MoverShape::Box {
+        center: v(cx, cy),
+        half: v(hx, hy),
+        angle,
+        radius,
+    }
+}
+
+fn box_part(id: u32, shape: MoverShape, motion: Motion) -> MovingPart {
+    MovingPart {
+        id,
+        shape,
+        friction: 1.0,
+        motion,
+    }
+}
+
+#[test]
+fn sensors_see_boxes() {
+    let rover = robot("rover");
+    let rb_ = rb(&rover);
+    let flat = flat_course(-10.0, 40.0, 0.0, 0.0, 30.0);
+    // A still box whose near face is 2.45 m ahead.
+    let pillar = crate_shape(2.75, 0.6, 0.3, 0.5, 0.0, 0.05);
+    let ahead = with_movers(
+        flat,
+        vec![box_part(1, pillar, Motion::Turn { pivot: v(2.75, 0.6), speed: 0.0 })],
+    );
+    let k = input_index(&rb_, IoGroup::Rangefinder, 1);
+    let mut obs = vec![0.0; rb_.n_inputs()];
+    Episode::new(&rb_, &cb(&ahead), &opts(5.0)).observe(&mut obs);
+    assert!((obs[k] - (1.0 - 1.9 / 3.0)).abs() < 1e-3, "box seen: {}", obs[k]);
+    // A box shelf under the rover: contact sensors read it, and fragile
+    // parts touching it fall.
+    let mut sensing = robot("rover");
+    sensing.sensors.push(SensorSpec::Contact { id: 9, part: 3 });
+    let rbs = rb(&sensing);
+    let low = flat_course(-10.0, 40.0, -1.0, 0.0, 30.0);
+    let shelf = with_movers(
+        low,
+        vec![box_part(1, crate_shape(0.0, -0.1, 2.0, 0.1, 0.0, 0.02), Motion::Turn { pivot: v(0.0, -0.1), speed: 0.0 })],
+    );
+    let rest = rest_actions(&sensing);
+    let mut ep = drive(&rbs, &cb(&shelf), &opts(5.0), &rest, 30);
+    let mut obs = vec![0.0; rbs.n_inputs()];
+    ep.observe(&mut obs);
+    assert_eq!(obs[input_index(&rbs, IoGroup::Contact, 9)], 1.0, "contact sensor reads the box");
+    assert!(ep.core_position().y > -0.1, "resting on the box: {:?}", ep.core_position());
+    ep.step(&rest);
+    let mut fragile = robot("rover");
+    for p in &mut fragile.parts {
+        p.fragile = true;
+    }
+    let on_shelf = drive(&rb(&fragile), &cb(&shelf), &opts(5.0), &rest, 300);
+    assert_eq!(on_shelf.ended(), Some(EndReason::Fell));
+    assert!(on_shelf.time() < 0.2, "fell on the box at {}", on_shelf.time());
+}
+
+#[test]
+fn a_driving_rover_pushes_a_loose_box_that_comes_to_rest() {
+    let rover = robot("rover");
+    let rb = rb(&rover);
+    let crate_ = MovingPart {
+        friction: 0.8,
+        ..box_part(1, crate_shape(2.0, 0.27, 0.25, 0.25, 0.0, 0.03), Motion::Loose { density: 20.0 })
+    };
+    let c = cb(&with_movers(flat_course(-10.0, 60.0, 0.0, 0.0, 50.0), vec![crate_]));
+    let mut ep = Episode::new(&rb, &c, &playground(20.0));
+    let go = vec![0.6; rb.n_outputs()];
+    let stop = rest_actions(&rover);
+    let mut tf = vec![0.0; 3];
+    let centre = |tf: &[f32]| to_world(tf, 0, v(2.0, 0.27));
+    let mut prev = centre(&tf);
+    let mut now = prev;
+    let mut pushed = 0.0f32;
+    for t in 0..900 {
+        ep.step(if t < 150 { &go } else { &stop });
+        ep.write_mover_transforms(&mut tf);
+        prev = now;
+        now = centre(&tf);
+        pushed = pushed.max(now.x - 2.0);
+    }
+    assert!(pushed > 0.5, "the box was pushed {pushed} m");
+    let speed = now.distance(prev) * TICK_HZ;
+    assert!(speed < 0.01, "the box came to rest: {speed} m/s");
+    // It rests flat on one of its sides, on the ground.
+    let turn = tf[2];
+    let q = (turn / std::f32::consts::FRAC_PI_2).round();
+    assert!((turn - q * std::f32::consts::FRAC_PI_2).abs() < 0.01, "lying flat: {turn}");
+    assert!((now.y - 0.27).abs() < 0.01, "box centre height {}", now.y);
+}
+
+#[test]
+fn a_rover_under_a_descending_lift_stays_out_of_the_ground() {
+    // The wedging rule through `Episode`: a heavy box-shaped lift comes
+    // down over a parked rover to below ground level and back up. The rover
+    // is never pushed into the ground, nor flung.
+    let rover = robot("rover");
+    let rb = rb(&rover);
+    let lift = box_part(
+        1,
+        crate_shape(0.0, 1.5, 1.5, 0.1, 0.0, 0.03),
+        Motion::Slide {
+            travel: v(0.0, -2.2),
+            period: 4.0,
+        },
+    );
+    let c = cb(&with_movers(flat_course(-10.0, 40.0, 0.0, 0.0, 30.0), vec![lift]));
+    let mut ep = Episode::new(&rb, &c, &playground(10.0));
+    let rest = rest_actions(&rover);
+    let n = rb.n_parts();
+    let mut f = vec![0.0f32; 3 * (n + 1)];
+    let mut lowest = f32::INFINITY;
+    let mut prev = ep.core_position();
+    let mut fastest = 0.0f32;
+    for _ in 0..480 {
+        ep.step(&rest);
+        ep.write_frame(&mut f);
+        for (i, p) in rover.parts.iter().enumerate() {
+            lowest = lowest.min(part_lowest_y(&p.shape, f[3 * i], f[3 * i + 1], f[3 * i + 2]));
+        }
+        let now = ep.core_position();
+        fastest = fastest.max(now.distance(prev) * TICK_HZ);
+        prev = now;
+    }
+    // The ground's surface is at 0.02.
+    assert!(lowest > 0.0, "pushed into the ground: lowest point {lowest}");
+    assert!(fastest < 6.0, "flung at {fastest} m/s");
+    assert!(f.iter().all(|x| x.is_finite()));
+}
+
+#[test]
+fn courses_with_boxes_are_deterministic_and_mirror() {
+    let mut spec = course("moving-parts");
+    spec.movers.push(box_part(10, crate_shape(21.0, 0.27, 0.25, 0.25, 0.3, 0.03), Motion::Loose { density: 20.0 }));
+    spec.movers.push(box_part(
+        11,
+        crate_shape(9.0, 1.2, 0.6, 0.06, 0.0, 0.02),
+        Motion::Hinge {
+            pivot: v(8.5, 1.2),
+            density: 30.0,
+            limits: Some(AngleLimits { min: -1.0, max: 0.0 }),
+            damping: 2.0,
+        },
+    ));
+    assert!(validate_course(&spec).iter().all(|i| i.severity != Severity::Error));
+    let rb = rb(&robot("rover"));
+    let a = cb(&spec);
+    let b = cb(&spec.mirrored());
+    let fa = frames(&rb, &a, 4, 600);
+    assert_eq!(fa, frames(&rb, &a, 4, 600));
+    assert_eq!(fa, frames(&rb, &b, 4, 600), "mirrored course, same frames");
+    assert!(fa.iter().all(|&x| f32::from_bits(x).is_finite()));
 }

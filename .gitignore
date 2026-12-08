@@ -1,5 +1,6 @@
 /target/
 /data/
+/.claude/worktrees/
 node_modules/
 /web/dist/
 *.log

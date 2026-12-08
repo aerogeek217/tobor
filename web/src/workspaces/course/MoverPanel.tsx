@@ -3,12 +3,13 @@
 // scrub is one step too), like the rest of the course editor.
 import { useEffect, useState } from "react";
 import type { CourseSpec, Motion, MovingPart, Vec2 } from "../../api/types";
+import type { BoxShape } from "../../model/moverShape";
 import { LIMITS as L } from "../../api/types";
 import { useCourseEditor, coursePreview, setPreviewing } from "../../state/courseStore";
 import { NumberField, Segmented, Switch, deg, rad } from "../../components/fields";
 import { InfoTip, Tip } from "../../components/Tip";
 import { Icon } from "../../components/icons";
-import { shapeArea } from "../../model/robot";
+import { moverShapeArea } from "../../model/moverShape";
 import * as M from "../../model/movers";
 
 const fmt = (v: number, p = 2) => String(Number(v.toFixed(p)));
@@ -59,7 +60,7 @@ export function MoversSection({ issuesFor }: { issuesFor: ReadonlySet<number> })
       <div className="section-head">
         <h3>
           Moving parts
-          <InfoTip text="Platforms that slide, bars that turn, seesaws, and loose bars and balls. A robot meets them like terrain: it stands on them, its sensors see them, and a fragile part touching one is a fall. Every attempt starts with each part where it is drawn." />
+          <InfoTip text="Platforms that slide, bars that turn, seesaws, and loose bars, balls and boxes. A robot meets them like terrain: it stands on them, its sensors see them, and a fragile part touching one is a fall. Every attempt starts with each part where it is drawn." />
         </h3>
         <Tip text="Add a moving part (M): choose what it does, then click on the canvas">
           <button className="btn small ghost" onClick={() => setTool("mover")} disabled={movers.length >= L.MAX_MOVING_PARTS}>
@@ -120,7 +121,7 @@ function MoverEditor({ m, course }: { m: MovingPart; course: CourseSpec }) {
   const scrub = { onScrubStart: () => s.beginGesture(), onScrubEnd: () => s.endGesture() };
   const mo = m.motion;
   const sh = m.shape;
-  const mass = (density: number) => density * shapeArea(sh);
+  const mass = (density: number) => density * moverShapeArea(sh);
   const full = M.moversOf(course).length >= L.MAX_MOVING_PARTS;
 
   return (
@@ -161,10 +162,7 @@ function MoverEditor({ m, course }: { m: MovingPart; course: CourseSpec }) {
         <Segmented
           full
           value={sh.type}
-          options={[
-            { value: "capsule", label: "Bar", title: "A bar with rounded ends" },
-            { value: "circle", label: "Ball", title: "A ball" },
-          ]}
+          options={M.SHAPE_KINDS.map((k) => ({ value: k, label: M.SHAPE_LABEL[k], title: M.SHAPE_HELP[k] }))}
           onChange={(k) => up((x) => M.withShapeKind(x, k))}
         />
       </div>
@@ -193,6 +191,8 @@ function MoverEditor({ m, course }: { m: MovingPart; course: CourseSpec }) {
             </div>
           </div>
         </>
+      ) : sh.type === "box" ? (
+        <BoxFields sh={sh} scrub={scrub} up={up} />
       ) : (
         <>
           <VecFields label="centre" value={sh.center} scrub={scrub} onChange={(center) => up((x) => (x.shape.type === "circle" ? { ...x, shape: { ...x.shape, center } } : x))} />
@@ -355,6 +355,74 @@ function MoverEditor({ m, course }: { m: MovingPart; course: CourseSpec }) {
         />
       </div>
     </div>
+  );
+}
+
+type Scrub = { onScrubStart(): void; onScrubEnd(): void };
+
+/** A box's centre, size, angle and corner rounding. */
+function BoxFields({ sh, scrub, up }: { sh: BoxShape; scrub: Scrub; up(fn: (m: MovingPart) => MovingPart): void }) {
+  const box = (fn: (b: BoxShape, m: MovingPart) => MovingPart) => up((x) => (x.shape.type === "box" ? fn(x.shape, x) : x));
+  return (
+    <>
+      <VecFields label="centre" value={sh.center} scrub={scrub} onChange={(center) => box((b, x) => ({ ...x, shape: { ...b, center } }))} />
+      <div className="grid2">
+        <NumberField
+          label="width"
+          unit="m"
+          value={sh.half.x * 2}
+          min={L.MIN_RADIUS * 2}
+          max={L.MAX_RADIUS * 2}
+          step={0.05}
+          precision={3}
+          {...scrub}
+          onChange={(v) => box((b, x) => M.withBoxHalf(x, { x: v / 2, y: b.half.y }))}
+        />
+        <NumberField
+          label="height"
+          unit="m"
+          value={sh.half.y * 2}
+          min={L.MIN_RADIUS * 2}
+          max={L.MAX_RADIUS * 2}
+          step={0.05}
+          precision={3}
+          {...scrub}
+          onChange={(v) => box((b, x) => M.withBoxHalf(x, { x: b.half.x, y: v / 2 }))}
+        />
+      </div>
+      <div className="grid2">
+        <NumberField
+          label={
+            <>
+              angle <InfoTip text="How far it is turned from level, counter-clockwise. Drag the round handle above it on the canvas to turn it." />
+            </>
+          }
+          unit="°"
+          value={deg(sh.angle)}
+          min={-180}
+          max={180}
+          step={1}
+          precision={1}
+          {...scrub}
+          onChange={(v) => box((b, x) => ({ ...x, shape: { ...b, angle: rad(v) } }))}
+        />
+        <NumberField
+          label={
+            <>
+              rounded corners <InfoTip text="The radius of its rounded corners, within its size: at most half its smaller side, which makes the ends fully round." />
+            </>
+          }
+          unit="m"
+          value={sh.radius}
+          min={L.MIN_RADIUS}
+          max={Math.max(L.MIN_RADIUS, Math.min(sh.half.x, sh.half.y))}
+          step={0.01}
+          precision={3}
+          {...scrub}
+          onChange={(radius) => box((b, x) => ({ ...x, shape: { ...b, radius } }))}
+        />
+      </div>
+    </>
   );
 }
 

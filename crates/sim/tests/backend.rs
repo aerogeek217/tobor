@@ -37,7 +37,7 @@ fn only_the_physics_backend_simulates_moving_parts() {
             fixed.movers.clear();
             assert!(CourseBlueprint::new(&fixed).is_ok());
         }
-        _ => assert_eq!(cb(&spec).n_movers(), 4),
+        _ => assert_eq!(cb(&spec).n_movers(), 5),
     }
 }
 

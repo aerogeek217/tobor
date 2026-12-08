@@ -37,6 +37,12 @@
       "shape": { "type": "circle", "center": { "x": 23, "y": 0.22 }, "radius": 0.2 },
       "friction": 0.8,
       "motion": { "type": "loose", "density": 20 }
+    },
+    {
+      "id": 5,
+      "shape": { "type": "box", "center": { "x": 20.5, "y": 0.17 }, "half": { "x": 0.2, "y": 0.15 }, "angle": 0, "radius": 0.03 },
+      "friction": 0.8,
+      "motion": { "type": "loose", "density": 15 }
     }
   ]
 }

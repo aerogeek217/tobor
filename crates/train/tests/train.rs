@@ -651,7 +651,7 @@ fn swarm_replay_has_the_documented_shape() {
 fn replays_carry_moving_parts_in_trajectory_format_2() {
     let course = preset_course("moving-parts");
     let n_movers = course.movers.len();
-    assert_eq!(n_movers, 4);
+    assert_eq!(n_movers, 5);
     // The sliding platform is the third moving part.
     let slide = course.movers.iter().position(|m| matches!(m.motion, Motion::Slide { .. })).unwrap();
     let r = robot("rover");

@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use tobor_model::limits::{MAX_MOVING_PARTS, MIN_RADIUS};
 use tobor_model::{
-    CourseSpec, GRAVITY, GenParams, Motion, MovingPart, PartShape, TERRAIN_HALF_THICKNESS, TerrainFeature as F, Vec2,
+    CourseSpec, GRAVITY, GenParams, Motion, MovingPart, MoverShape, TERRAIN_HALF_THICKNESS, TerrainFeature as F, Vec2,
     has_errors, validate_course,
 };
 use tobor_terrain::{Layout, Tuning, generate, generate_layout, generate_with, ground_height, normalize};
@@ -36,10 +36,11 @@ fn radius(m: &MovingPart) -> f32 {
 }
 
 /// Lowest point of a shape at rest.
-fn bottom(shape: &PartShape) -> f32 {
+fn bottom(shape: &MoverShape) -> f32 {
     match *shape {
-        PartShape::Capsule { a, b, radius } => a.y.min(b.y) - radius,
-        PartShape::Circle { center, radius } => center.y - radius,
+        MoverShape::Capsule { a, b, radius } => a.y.min(b.y) - radius,
+        MoverShape::Circle { center, radius } => center.y - radius,
+        MoverShape::Box { .. } => shape.bounds().min.y,
     }
 }
 
@@ -99,7 +100,7 @@ fn check_part(c: &CourseSpec, x0: f32, x1: f32, m: &MovingPart, s: f32, ctx: &st
     let r = radius(m);
     assert!(r >= MIN_RADIUS, "{ctx}");
     match (m.shape, m.motion) {
-        (PartShape::Capsule { a, b, radius }, Motion::Slide { travel, period }) => {
+        (MoverShape::Capsule { a, b, radius }, Motion::Slide { travel, period }) => {
             // A level deck, its top flush with the near rim, clear of both
             // pit walls at both ends of its run, top flush with the far rim
             // at the far end.
@@ -111,9 +112,16 @@ fn check_part(c: &CourseSpec, x0: f32, x1: f32, m: &MovingPart, s: f32, ctx: &st
             assert!(a.x - radius > x0 + LIFT, "deck in the near wall {ctx}");
             assert!(b.x + radius + travel.x < x1 - LIFT, "deck in the far wall {ctx}");
             assert!(travel.x > 0.0, "{ctx}");
-            // It starts over the pit, with the pit floor far below it.
+            // It starts over the pit, with the pit floor below it: clear of
+            // the deck, and the full pit depth once the deck travels at least
+            // half a scale (a narrow open stretch needs only a shallow pit).
             let floor = ground_height(c, 0.5 * (a.x + b.x)).unwrap();
-            assert!(floor < a.y - 1.0 * s, "{ctx}");
+            let rim = near.min(far) + LIFT;
+            assert!(floor < a.y - radius - 0.1 * s, "pit floor touches the deck {ctx}");
+            assert!(floor <= rim - 0.35 * s + tol(rim), "pit shallower than 0.35 scales {ctx}");
+            if travel.x >= 0.5 * s {
+                assert!(floor <= rim - 2.0 * s + tol(rim), "pit floor {floor} with travel {} {ctx}", travel.x);
+            }
             // Long enough to stand on.
             assert!(b.x - a.x + 2.0 * radius >= 1.75 * s - 0.05, "deck {} {ctx}", b.x - a.x + 2.0 * radius);
             // The period is positive and the deck starts at the near rim.
@@ -121,7 +129,7 @@ fn check_part(c: &CourseSpec, x0: f32, x1: f32, m: &MovingPart, s: f32, ctx: &st
             let (dx, dy, ang) = m.scheduled_transform(0.0).unwrap();
             assert_eq!((dx, dy, ang), (0.0, 0.0, 0.0));
         }
-        (PartShape::Capsule { a, b, radius }, Motion::Hinge { pivot, limits, density, damping }) => {
+        (MoverShape::Capsule { a, b, radius }, Motion::Hinge { pivot, limits, density, damping }) => {
             // Near end resting on the ground, rising toward +x, pivot on the
             // bar past its middle, turning clockwise from rest until the far
             // end meets the ground.
@@ -151,7 +159,7 @@ fn check_part(c: &CourseSpec, x0: f32, x1: f32, m: &MovingPart, s: f32, ctx: &st
             let x = shape.center().x;
             let g = ground_height(c, x).unwrap();
             assert!((bottom(&shape) - (g + LIFT)).abs() <= tol(g), "loose part not on the ground {ctx}");
-            if let PartShape::Capsule { a, b, .. } = shape {
+            if let MoverShape::Capsule { a, b, .. } = shape {
                 assert_eq!(a.y, b.y, "bar not lying flat {ctx}");
                 assert_eq!(ground_height(c, a.x), Some(g));
                 assert_eq!(ground_height(c, b.x), Some(g));
@@ -281,10 +289,10 @@ fn moving_parts_scale_with_the_robot() {
                     assert_eq!(m0.id, m.id);
                     assert_eq!(m0.friction, m.friction);
                     match (m0.shape, m.shape) {
-                        (PartShape::Capsule { a: a0, b: b0, .. }, PartShape::Capsule { a, b, .. }) => {
+                        (MoverShape::Capsule { a: a0, b: b0, .. }, MoverShape::Capsule { a, b, .. }) => {
                             assert!(near(a0, a) && near(b0, b), "{ctx}");
                         }
-                        (PartShape::Circle { center: c0, .. }, PartShape::Circle { center, .. }) => {
+                        (MoverShape::Circle { center: c0, .. }, MoverShape::Circle { center, .. }) => {
                             assert!(near(c0, center), "{ctx}");
                         }
                         _ => panic!("shape kind differs: {ctx}"),
@@ -346,12 +354,12 @@ fn stats(f: F, d: f32, s: f32) -> Stats {
             st.count += parts.len() as f64;
             for m in parts {
                 match (m.shape, m.motion) {
-                    (PartShape::Capsule { a, b, radius }, Motion::Slide { travel, period }) => {
+                    (MoverShape::Capsule { a, b, radius }, Motion::Slide { travel, period }) => {
                         st.travel += (travel.length() / s) as f64;
                         st.deck += ((b.x - a.x + 2.0 * radius) / s) as f64;
                         st.speed += std::f64::consts::PI * (travel.length() / s) as f64 / (period as f64 / tau);
                     }
-                    (PartShape::Capsule { a, b, radius }, Motion::Hinge { pivot, limits, damping, density }) => {
+                    (MoverShape::Capsule { a, b, radius }, Motion::Hinge { pivot, limits, damping, density }) => {
                         let lim = limits.unwrap();
                         st.swing += (lim.max - lim.min) as f64;
                         let l = a.distance(b) as f64;
@@ -426,7 +434,7 @@ fn moving_kind_sizes_stay_in_their_ranges() {
                         let (lo, hi) = match f {
                             // Pit width: deck + travel + two end gaps.
                             F::Platform => (
-                                t.platform_deck_hard + 0.85 * t.platform_travel_min + 2.0 * t.platform_end_gap,
+                                t.platform_deck_hard + 0.85 * t.platform_travel_min + 2.0 * t.platform_end_gap_easy,
                                 t.platform_deck_easy + t.platform_travel_max + 2.0 * t.platform_end_gap,
                             ),
                             F::Seesaw => (0.0, t.seesaw_height_max),
@@ -446,6 +454,82 @@ fn moving_kind_sizes_stay_in_their_ranges() {
             }
         }
     }
+}
+
+/// The easy end of a platform is a bridge: in the lower third of the dial
+/// its deck moves less than a walker's foot is long, over a shallow pit, and
+/// it never steps up or down. The hard end still asks for a ride: at
+/// difficulty 1 the deck travels up to the tuned maximum over a full-depth
+/// pit.
+#[test]
+fn platform_easy_end_is_a_bridge_and_hard_end_a_ride() {
+    let t = Tuning::default();
+    let (mut easy, mut hard) = (0, 0);
+    let mut longest: f32 = 0.0;
+    for seed in 0..200 {
+        for &s in &SCALES {
+            for d in [0.15f32, 0.25, 0.35] {
+                let l = layout(&gp(seed, d, s, 30.0, vec![F::Platform]));
+                for (o, m) in l.obstacles.iter().map(|o| (o, &l.course.movers[o.movers[0] as usize - 1])) {
+                    let Motion::Slide { travel, .. } = m.motion else { panic!() };
+                    assert!(travel.x <= 0.12 * s + 0.01, "d={d}: travel {} at scale {s}", travel.x);
+                    assert!(travel.y.abs() <= 0.01 * s, "d={d}: rise {}", travel.y);
+                    assert_eq!(o.rise, travel.y);
+                    let floor = ground_height(&l.course, 0.5 * (o.x_start + o.x_end)).unwrap();
+                    let rim = ground_height(&l.course, o.x_start).unwrap();
+                    assert!(rim - floor <= 0.75 * s + 1e-3, "d={d}: pit {} deep", (rim - floor) / s);
+                    easy += 1;
+                }
+            }
+            let l = layout(&gp(seed, 1.0, s, 60.0, vec![F::Platform]));
+            for (o, m) in l.obstacles.iter().map(|o| (o, &l.course.movers[o.movers[0] as usize - 1])) {
+                let Motion::Slide { travel, .. } = m.motion else { panic!() };
+                longest = longest.max(travel.length() / s);
+                let floor = ground_height(&l.course, 0.5 * (o.x_start + o.x_end)).unwrap();
+                let rim = ground_height(&l.course, o.x_start).unwrap().min(ground_height(&l.course, o.x_end).unwrap());
+                assert!(((rim - floor) / s - t.pit_depth as f32).abs() < 1e-3, "d=1: pit {} deep", (rim - floor) / s);
+                assert!(travel.x >= 1.0 * s, "d=1: travel {}", travel.x / s);
+                hard += 1;
+            }
+        }
+    }
+    assert!(easy > 300 && hard > 300, "{easy} easy, {hard} hard");
+    assert!(longest > 0.95 * t.platform_travel_max as f32, "longest travel at d=1: {longest}");
+}
+
+/// An easy seesaw is a thin bar (its near end is a step of twice its
+/// radius); at difficulty 1 every bar is as thick as the tuned maximum. The
+/// bar's mass per unit length does not depend on its thickness.
+#[test]
+fn seesaw_is_thin_at_the_easy_end_and_keeps_its_mass() {
+    let t = Tuning::default();
+    let mut seen = [0, 0];
+    for seed in 0..200 {
+        for (k, d) in [(0usize, 0.3f32), (0, 0.45), (1, 1.0)] {
+            let s = 1.55f32;
+            let l = layout(&gp(seed, d, s, 30.0, vec![F::Seesaw]));
+            for m in &l.course.movers {
+                let (MoverShape::Capsule { a, b, radius }, Motion::Hinge { density, .. }) = (m.shape, m.motion) else {
+                    panic!()
+                };
+                let r = (radius / s) as f64;
+                if k == 0 {
+                    assert!(r <= 0.0175, "d={d}: radius {r}");
+                } else {
+                    assert!((r - t.seesaw_radius).abs() < 1e-5, "d=1: radius {r}");
+                }
+                // Mass per unit area of the robot's scale² against a bar of the
+                // tuned radius and density.
+                let len = (a.distance(b) / s) as f64;
+                let area = |rr: f64| len * 2.0 * rr + std::f64::consts::PI * rr * rr;
+                let want = t.seesaw_density as f64 * area(t.seesaw_radius);
+                let got = density as f64 * area(r);
+                assert!((got / want - 1.0).abs() < 1e-3, "d={d}: mass {got} vs {want}");
+                seen[k] += 1;
+            }
+        }
+    }
+    assert!(seen[0] > 100 && seen[1] > 100, "{seen:?}");
 }
 
 #[test]

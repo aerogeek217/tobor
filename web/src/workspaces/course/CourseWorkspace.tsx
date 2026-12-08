@@ -219,10 +219,7 @@ function ToolOptions() {
           <span className="label">shape</span>
           <Segmented
             value={s.moverShape}
-            options={[
-              { value: "capsule", label: "Bar" },
-              { value: "circle", label: "Ball" },
-            ]}
+            options={M.SHAPE_KINDS.map((k) => ({ value: k, label: M.SHAPE_LABEL[k], title: M.SHAPE_HELP[k] }))}
             onChange={(v) => s.set({ moverShape: v })}
           />
         </div>

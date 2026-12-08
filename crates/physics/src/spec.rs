@@ -4,8 +4,8 @@
 //! that the port onto this engine keeps the same semantics.
 
 use crate::{
-    BodyDef, JointDef, ModelError, Motor, MoverDef, MoverMotion, MoverSet, RobotModel, Settings, Shape, Terrain,
-    TerrainError, Vec2,
+    BodyDef, JointDef, ModelError, Motor, MoverDef, MoverMotion, MoverSet, MoverShape, RobotModel, Settings, Shape,
+    Terrain, TerrainError, Vec2,
 };
 use tobor_model::{CourseSpec, JointSpec, Motion, MotorSpec, MovingPart, PartShape, RobotSpec};
 
@@ -91,13 +91,24 @@ pub fn movers(course: &CourseSpec) -> Result<MoverSet, ModelError> {
 pub fn mover_def(m: &MovingPart) -> MoverDef {
     MoverDef {
         shape: match m.shape {
-            PartShape::Capsule { a, b, radius } => Shape::Capsule {
+            tobor_model::MoverShape::Capsule { a, b, radius } => MoverShape::Capsule {
                 a: vec2(a),
                 b: vec2(b),
                 radius,
             },
-            PartShape::Circle { center, radius } => Shape::Circle {
+            tobor_model::MoverShape::Circle { center, radius } => MoverShape::Circle {
                 center: vec2(center),
+                radius,
+            },
+            tobor_model::MoverShape::Box {
+                center,
+                half,
+                angle,
+                radius,
+            } => MoverShape::Box {
+                center: vec2(center),
+                half: vec2(half),
+                angle,
                 radius,
             },
         },

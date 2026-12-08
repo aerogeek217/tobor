@@ -91,7 +91,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 /// Protocol version, bumped on any breaking change. 2: trajectory format 2
-/// (moving parts).
+/// (moving parts). Box-shaped moving parts were added without a bump: they
+/// only add a `MoverShape` variant.
 pub const PROTOCOL_VERSION: u32 = 2;
 
 /// "TRJ2" read as a little-endian u32.

@@ -8,7 +8,8 @@ import { useRobotEditor } from "../state/robotStore";
 import { useCourseEditor } from "../state/courseStore";
 import * as lib from "../state/library";
 import { Icon } from "./icons";
-import { robotBounds, shapeBounds } from "../model/robot";
+import { robotBounds } from "../model/robot";
+import { boxCorners, moverShapeBounds } from "../model/moverShape";
 import { boxInclude } from "../model/geometry";
 import { courseBounds } from "../model/course";
 import { useTrain } from "../workspaces/train/trainStore";
@@ -52,7 +53,7 @@ export function CourseThumb({ c }: { c: CourseSpec }) {
   const b = courseBounds(c);
   // Moving parts as placed count toward the picture's extent.
   for (const m of c.movers ?? []) {
-    const sb = shapeBounds(m.shape);
+    const sb = moverShapeBounds(m.shape);
     boxInclude(b, { x: sb.minX, y: sb.minY });
     boxInclude(b, { x: sb.maxX, y: sb.maxY });
   }
@@ -77,6 +78,17 @@ export function CourseThumb({ c }: { c: CourseSpec }) {
             stroke="var(--cool)"
             strokeWidth={Math.max(1, m.shape.radius * 2 * s)}
             strokeLinecap="round"
+          />
+        ) : m.shape.type === "box" ? (
+          <polygon
+            key={`m${m.id}`}
+            points={boxCorners(m.shape)
+              .map((q) => `${X(q.x)},${Y(q.y)}`)
+              .join(" ")}
+            fill="var(--cool)"
+            stroke="var(--cool)"
+            strokeWidth={0.6}
+            strokeLinejoin="round"
           />
         ) : (
           <circle key={`m${m.id}`} cx={X(m.shape.center.x)} cy={Y(m.shape.center.y)} r={Math.max(0.8, m.shape.radius * s)} fill="var(--cool)" />

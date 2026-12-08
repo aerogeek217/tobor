@@ -1,6 +1,7 @@
 // Port of validate_robot / validate_course from crates/model/src/validate.rs,
 // plus a few editor-only hints (marked `hint: true`) that the server does not
 // check but that usually indicate a mistake.
+import { boxCorners } from "./moverShape";
 import type { CourseSpec, Issue, IssueTarget, RobotSpec, Vec2 } from "../api/types";
 import { LIMITS as L } from "../api/types";
 import { dist } from "./geometry";
@@ -181,9 +182,25 @@ export function validateCourse(course: CourseSpec): EditorIssue[] {
     const err = (msg: string) => r.error({ type: "mover", id: m.id }, msg, m.id);
     if (moverIds.has(m.id)) err(`Duplicate moving part id ${m.id}.`);
     moverIds.add(m.id);
-    const pts = m.shape.type === "capsule" ? [m.shape.a, m.shape.b] : [m.shape.center];
+    const sh = m.shape;
+    // A box: the centre first (a slide is checked from it), then the corners.
+    // (A bad angle is reported on its own below, not as a position.)
+    const pts = sh.type === "capsule" ? [sh.a, sh.b] : sh.type === "box" && finite(sh.angle) ? [sh.center, ...boxCorners(sh)] : [sh.center];
     if (pts.some((q) => !inExtent(q))) err(`${what}: its position is out of range.`);
-    if (!inRange(m.shape.radius, L.MIN_RADIUS, L.MAX_RADIUS)) err(`${what}: radius must be between ${L.MIN_RADIUS} and ${L.MAX_RADIUS} m.`);
+    if (sh.type === "box") {
+      // The upper limit of a box's rounding is checked against its size below.
+      if (!(finite(sh.radius) && sh.radius >= L.MIN_RADIUS)) err(`${what}: the corner rounding must be at least ${L.MIN_RADIUS} m.`);
+    } else if (!inRange(sh.radius, L.MIN_RADIUS, L.MAX_RADIUS)) {
+      err(`${what}: radius must be between ${L.MIN_RADIUS} and ${L.MAX_RADIUS} m.`);
+    }
+    if (sh.type === "box") {
+      if (!inRange(sh.half.x, L.MIN_RADIUS, L.MAX_RADIUS) || !inRange(sh.half.y, L.MIN_RADIUS, L.MAX_RADIUS)) {
+        err(`${what}: a box must be between ${2 * L.MIN_RADIUS} and ${2 * L.MAX_RADIUS} m wide and tall.`);
+      } else if (sh.radius > Math.min(sh.half.x, sh.half.y)) {
+        err(`${what}: the corner rounding cannot be more than half the box's smaller side.`);
+      }
+      if (!finite(sh.angle)) err(`${what}: its angle is not a valid number.`);
+    }
     if (!inRange(m.friction, 0, L.MAX_FRICTION)) err(`${what}: friction must be between 0 and ${L.MAX_FRICTION}.`);
     const densityOk = (d: number) => inRange(d, L.MIN_DENSITY, L.MAX_DENSITY);
     const densityMsg = `${what}: density must be between ${L.MIN_DENSITY} and ${L.MAX_DENSITY} kg/m².`;

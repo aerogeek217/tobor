@@ -208,7 +208,7 @@ fn trajectory_header_carries_moving_parts() {
 }
 
 fn course_with_movers() -> CourseSpec {
-    let bar = |x0: f32, x1: f32, y: f32| PartShape::Capsule {
+    let bar = |x0: f32, x1: f32, y: f32| MoverShape::Capsule {
         a: Vec2::new(x0, y),
         b: Vec2::new(x1, y),
         radius: 0.05,
@@ -255,7 +255,7 @@ fn course_with_movers() -> CourseSpec {
             },
             MovingPart {
                 id: 4,
-                shape: PartShape::Circle {
+                shape: MoverShape::Circle {
                     center: Vec2::new(20.0, 0.3),
                     radius: 0.25,
                 },
@@ -389,3 +389,104 @@ fn bad_moving_parts_are_rejected() {
     assert_eq!(TrainConfig::default().terrain.features, TerrainFeature::STATIC.to_vec());
     assert!(TerrainFeature::Seesaw.is_moving() && !TerrainFeature::Gap.is_moving());
 }
+
+#[test]
+fn box_shaped_moving_parts() {
+    let crate_ = MoverShape::Box {
+        center: Vec2::new(22.0, 0.42),
+        half: Vec2::new(0.5, 0.4),
+        angle: 0.0,
+        radius: 0.05,
+    };
+    let mut c = course_with_movers();
+    c.movers.push(MovingPart {
+        id: 5,
+        shape: crate_,
+        friction: 0.8,
+        motion: Motion::Loose { density: 40.0 },
+    });
+    assert_eq!(validate_course(&c), vec![]);
+
+    // JSON: tagged like the other shapes; older shapes are unchanged.
+    let json = serde_json::to_value(&c.movers[4].shape).unwrap();
+    assert_eq!(json["type"], "box");
+    assert_eq!(json["half"]["x"], 0.5);
+    assert_eq!(serde_json::to_value(&c.movers[0].shape).unwrap()["type"], "capsule");
+    assert_eq!(serde_json::to_value(&c.movers[3].shape).unwrap()["type"], "circle");
+    assert_eq!(serde_json::from_value::<MoverShape>(json).unwrap(), crate_);
+    // A robot part's shape converts to the same moving-part shape.
+    let p = PartShape::Circle {
+        center: Vec2::new(1.0, 2.0),
+        radius: 0.3,
+    };
+    assert_eq!(
+        MoverShape::from(p),
+        MoverShape::Circle {
+            center: Vec2::new(1.0, 2.0),
+            radius: 0.3
+        }
+    );
+
+    // Geometry.
+    let bb = crate_.bounds();
+    assert!((bb.width() - 1.0).abs() < 1e-6 && (bb.height() - 0.8).abs() < 1e-6);
+    assert_eq!(crate_.center(), Vec2::new(22.0, 0.42));
+    let rounded = (4.0 - std::f32::consts::PI) * 0.05 * 0.05;
+    assert!((crate_.area() - (0.8 - rounded)).abs() < 1e-6);
+    let turned = MoverShape::Box {
+        center: Vec2::ZERO,
+        half: Vec2::new(2.0, 1.0),
+        angle: std::f32::consts::FRAC_PI_2,
+        radius: 0.1,
+    };
+    let bb = turned.bounds();
+    assert!((bb.width() - 2.0).abs() < 1e-5 && (bb.height() - 4.0).abs() < 1e-5);
+    assert!((turned.farthest_from(Vec2::ZERO) - 5.0f32.sqrt()).abs() < 1e-5);
+    let m = turned.mirrored_x();
+    assert_eq!(m.mirrored_x(), turned);
+    match m {
+        MoverShape::Box { angle, .. } => assert_eq!(angle, -std::f32::consts::FRAC_PI_2),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(turned.corners().unwrap().len(), 4);
+    assert!(c.movers[0].shape.corners().is_none());
+
+    // Bad boxes are rejected, and the problem points at the part.
+    let bad = |f: &dyn Fn(&mut MoverShape)| {
+        let mut c = c.clone();
+        f(&mut c.movers[4].shape);
+        validate_course(&c)
+            .iter()
+            .filter(|i| i.severity == Severity::Error && i.target == IssueTarget::Mover { id: 5 })
+            .count()
+    };
+    let set = |half: Vec2, radius: f32, angle: f32| {
+        move |s: &mut MoverShape| {
+            *s = MoverShape::Box {
+                center: Vec2::new(22.0, 0.42),
+                half,
+                angle,
+                radius,
+            }
+        }
+    };
+    assert_eq!(bad(&|_| {}), 0);
+    assert!(bad(&set(Vec2::new(0.0, 0.4), 0.05, 0.0)) > 0, "no width");
+    assert!(bad(&set(Vec2::new(0.5, 0.4), 0.45, 0.0)) > 0, "rounding larger than the smaller half side");
+    assert!(bad(&set(Vec2::new(0.5, 0.4), 0.001, 0.0)) > 0, "rounding too small");
+    assert!(bad(&set(Vec2::new(0.5, 0.4), 0.05, f32::NAN)) > 0, "bad angle");
+    // The message about rounding names the corners, not a radius.
+    let mut small = c.clone();
+    set(Vec2::new(0.5, 0.4), 0.001, 0.0)(&mut small.movers[4].shape);
+    assert!(validate_course(&small)[0].message.contains("corner rounding"));
+    // A box is out of range when any corner is, not only its centre.
+    let mut far = c.clone();
+    far.movers[4].shape = MoverShape::Box {
+        center: Vec2::new(tobor_model::limits::MAX_COURSE_EXTENT - 1.0, 0.42),
+        half: Vec2::new(3.0, 0.4),
+        angle: 0.0,
+        radius: 0.05,
+    };
+    assert!(validate_course(&far).iter().any(|i| i.message.contains("out of range")));
+}
+

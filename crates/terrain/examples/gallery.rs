@@ -9,7 +9,7 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::time::Instant;
-use tobor_model::{GenParams, Motion, MovingPart, PartShape, TerrainFeature, Vec2, validate_course};
+use tobor_model::{GenParams, Motion, MovingPart, MoverShape, TerrainFeature, Vec2, validate_course};
 use tobor_terrain::{Layout, Tuning, generate_layout};
 
 const WIDTH_PX: f64 = 1100.0;
@@ -140,9 +140,9 @@ fn svg(layout: &Layout) -> String {
 }
 
 /// One shape as SVG: a capsule is a round-capped line as thick as it is.
-fn shape_svg(shape: &PartShape, off: Vec2, class: &str, px: &dyn Fn(f64) -> f64, py: &dyn Fn(f64) -> f64, k: f64) -> String {
+fn shape_svg(shape: &MoverShape, off: Vec2, class: &str, px: &dyn Fn(f64) -> f64, py: &dyn Fn(f64) -> f64, k: f64) -> String {
     match *shape {
-        PartShape::Capsule { a, b, radius } => format!(
+        MoverShape::Capsule { a, b, radius } => format!(
             r#"<line x1="{:.1}" y1="{:.1}" x2="{:.1}" y2="{:.1}" stroke-width="{:.2}" class="{class}"/>"#,
             px((a.x + off.x) as f64),
             py((a.y + off.y) as f64),
@@ -150,12 +150,21 @@ fn shape_svg(shape: &PartShape, off: Vec2, class: &str, px: &dyn Fn(f64) -> f64,
             py((b.y + off.y) as f64),
             (2.0 * radius as f64 * k).max(1.0)
         ),
-        PartShape::Circle { center, radius } => format!(
+        MoverShape::Circle { center, radius } => format!(
             r#"<circle cx="{:.1}" cy="{:.1}" r="{:.2}" class="{class}"/>"#,
             px((center.x + off.x) as f64),
             py((center.y + off.y) as f64),
             (radius as f64 * k).max(0.5)
         ),
+        MoverShape::Box { .. } => {
+            let pts: Vec<String> = shape
+                .corners()
+                .unwrap_or_default()
+                .iter()
+                .map(|c| format!("{:.1},{:.1}", px((c.x + off.x) as f64), py((c.y + off.y) as f64)))
+                .collect();
+            format!(r#"<polygon points="{}" class="{class}"/>"#, pts.join(" "))
+        }
     }
 }
 
@@ -180,13 +189,13 @@ fn draw_mover(o: &mut String, m: &MovingPart, px: &dyn Fn(f64) -> f64, py: &dyn 
             o.push_str(&shape_svg(&m.shape, zero, "mover slide", px, py, k));
         }
         Motion::Hinge { pivot, limits, .. } => {
-            if let (Some(lim), PartShape::Capsule { a, b, radius }) = (limits, m.shape) {
+            if let (Some(lim), MoverShape::Capsule { a, b, radius }) = (limits, m.shape) {
                 let (sn, cs) = lim.min.sin_cos();
                 let rot = |p: Vec2| {
                     let d = p - pivot;
                     Vec2::new(pivot.x + d.x * cs - d.y * sn, pivot.y + d.x * sn + d.y * cs)
                 };
-                let turned = PartShape::Capsule { a: rot(a), b: rot(b), radius };
+                let turned = MoverShape::Capsule { a: rot(a), b: rot(b), radius };
                 o.push_str(&shape_svg(&turned, zero, "mover ghost", px, py, k));
             }
             o.push_str(&shape_svg(&m.shape, zero, "mover hinge", px, py, k));
@@ -264,10 +273,10 @@ fn main() {
     for f in TerrainFeature::MOVING {
         for (scale, label) in scales {
             let _ = write!(body, "<h3>only {} ({label})</h3>", short(f));
-            for d in [0.4f32, 0.7, 1.0] {
+            for d in [0.25f32, 0.5, 0.75, 1.0] {
                 let p = GenParams { seed: 7, difficulty: d, scale, length: LENGTH_SCALES * scale, features: vec![f] };
                 let l = generate_layout(&p, &tuning);
-                body.push_str(&card(&l, &format!("d = {d:.1}")));
+                body.push_str(&card(&l, &format!("d = {d:.2}")));
             }
         }
     }

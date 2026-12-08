@@ -7,7 +7,7 @@ import { dist, rdp, snapTo, snapV, sub, tidy, tidyV } from "../../model/geometry
 import * as C from "../../model/course";
 import * as M from "../../model/movers";
 import { worldToScreen, worldTransform, type Viewport } from "../../render/viewport";
-import { shapePath } from "../../render/drawRobot";
+import { moverPath } from "../../render/drawMovers";
 import { LIMITS } from "../../api/types";
 import { theme } from "../../render/theme";
 
@@ -41,16 +41,31 @@ function radiusHandle(c: CourseSpec): Vec2 {
   return { x: c.goal.x + c.goal_radius, y: c.goal.y };
 }
 
+/** Snapping turns a box in steps of this many radians (15°). */
+const ANGLE_STEP = Math.PI / 12;
+
 /** The handle of the one selected moving part under a screen point, if any. */
 function moverHandleAt(c: CourseSpec, sel: number[], view: Viewport, screen: Vec2): { id: number; handle: M.MoverHandle } | null {
   if (sel.length !== 1) return null;
   const m = M.moversOf(c).find((x) => x.id === sel[0]);
   if (!m) return null;
-  for (const h of M.moverHandles(m)) {
+  for (const h of M.moverHandles(m, 1 / view.scale)) {
     const q = worldToScreen(view, h.at);
     if (Math.hypot(q.x - screen.x, q.y - screen.y) <= 7) return { id: m.id, handle: h.handle };
   }
   return null;
+}
+
+/** The cursor over a moving part's handle: a resize arrow along a box's turned side or corner. */
+function handleCursor(c: CourseSpec, id: number, handle: M.MoverHandle): string {
+  const m = M.moversOf(c).find((x) => x.id === id);
+  if (!m || m.shape.type !== "box" || !(handle.startsWith("corner") || handle.startsWith("side"))) return "grab";
+  const i = Number(handle.slice(-1));
+  // Direction from the centre to the handle in the box's frame, turned by its angle.
+  const local = handle.startsWith("corner") ? Math.PI / 4 + (i * Math.PI) / 2 : (i * Math.PI) / 2;
+  const deg = (((((local + m.shape.angle) * 180) / Math.PI) % 180) + 180) % 180;
+  const k = Math.round(deg / 45) % 4;
+  return ["ew-resize", "nesw-resize", "ns-resize", "nwse-resize"][k];
 }
 
 /** Ground height under a point (for setting loose parts down), or null. */
@@ -234,12 +249,12 @@ export function useCourseController() {
           if (s.hoverMover !== hoverMover || s.hoverPoint !== (hp ? refKey(hp) : null) || s.hoverLine !== (hs ? hs.line : hp ? hp.line : null)) {
             s.set({ hoverPoint: hp ? refKey(hp) : null, hoverLine: hs ? hs.line : hp ? hp.line : null, hoverMover });
           }
-          setCursor(mh ? "grab" : hp || flag || hm ? "move" : onRadius ? "ew-resize" : hs ? "copy" : "default");
+          setCursor(mh ? handleCursor(c, mh.id, mh.handle) : hp || flag || hm ? "move" : onRadius ? "ew-resize" : hs ? "copy" : "default");
         } else if (s.tool === "mover") {
           const hm = mh ? null : M.moverAt(c, world, 4 * px);
           const hoverMover = hm ? hm.id : null;
           if (s.hoverMover !== hoverMover || s.hoverPoint !== null || s.hoverLine !== null) s.set({ hoverMover, hoverPoint: null, hoverLine: null });
-          setCursor(mh ? "grab" : hm ? "move" : "copy");
+          setCursor(mh ? handleCursor(c, mh.id, mh.handle) : hm ? "move" : "copy");
         } else {
           if (s.hoverPoint !== null || s.hoverLine !== null || s.hoverMover !== null) s.set({ hoverPoint: null, hoverLine: null, hoverMover: null });
           setCursor(s.tool === "erase" ? "none" : "crosshair");
@@ -270,9 +285,12 @@ export function useCourseController() {
           if (s.snap) delta = { x: snapTo(delta.x, s.snapStep), y: snapTo(delta.y, s.snapStep) };
           if (!d.moved && Math.hypot(delta.x, delta.y) * s.view.scale < 2) return;
           d.moved = true;
-          const p = snapP(world);
+          // A box turns to where the pointer is (in 15° steps when snapping), not to a grid point.
+          const turning = d.handle === "rotate";
+          const p = turning ? world : snapP(world);
+          const opts = { angleStep: turning && s.snap ? ANGLE_STEP : undefined };
           if (d.handle === "body") s.previewFromBase((base) => M.translateMovers(base, d.ids, delta));
-          else s.previewFromBase((base) => M.updateMover(base, d.id, (m) => M.dragMoverHandle(m, d.handle, p, delta)));
+          else s.previewFromBase((base) => M.updateMover(base, d.id, (m) => M.dragMoverHandle(m, d.handle, p, delta, opts)));
           break;
         }
         case "radius": {
@@ -413,10 +431,24 @@ export function useCourseController() {
       if (m) {
         ctx.font = `10px ${theme.font}`;
         ctx.textBaseline = "middle";
-        for (const h of M.moverHandles(m)) {
+        const sh = m.shape;
+        if (sh.type === "box") {
+          // A stem from the middle of the top side to the turning handle.
+          const top = S(M.rotateHandleAt(sh, 0));
+          const knob = S(M.rotateHandleAt(sh, 1 / view.scale));
+          ctx.beginPath();
+          ctx.moveTo(top.x, top.y);
+          ctx.lineTo(knob.x, knob.y);
+          ctx.strokeStyle = theme.accent;
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        }
+        for (const h of M.moverHandles(m, 1 / view.scale)) {
           const q = S(h.at);
           ctx.beginPath();
           if (h.handle === "pivot") ctx.arc(q.x, q.y, 5, 0, Math.PI * 2);
+          else if (h.handle === "rotate") ctx.arc(q.x, q.y, 4.5, 0, Math.PI * 2);
+          else if (h.handle.startsWith("side")) ctx.rect(q.x - 3, q.y - 3, 6, 6);
           else if (h.handle === "travel") {
             ctx.moveTo(q.x, q.y - 6);
             ctx.lineTo(q.x + 6, q.y);
@@ -446,7 +478,7 @@ export function useCourseController() {
         ctx.save();
         ctx.setTransform(...worldTransform(view));
         ctx.beginPath();
-        shapePath(ctx, ghost.shape);
+        moverPath(ctx, ghost.shape);
         ctx.setLineDash([4 / view.scale, 3 / view.scale]);
         ctx.strokeStyle = theme.cool;
         ctx.lineWidth = 1.25 / view.scale;

@@ -69,9 +69,9 @@ async fn playground_frames_carry_moving_parts() {
         }
         other => panic!("expected playground_started, got {other:?}"),
     };
-    assert_eq!(n_movers, 4);
+    assert_eq!(n_movers, 5);
     let (h, d) = c.frame().await;
-    assert_eq!(h.n_movers, 4);
+    assert_eq!(h.n_movers, 5);
     assert_eq!(h.extra as usize, layout.n_inputs() + layout.n_outputs());
     assert_eq!(d.len(), 3 * (n_parts + n_movers) as usize + h.extra as usize);
     // The sliding platform (third moving part) moves between frames: its

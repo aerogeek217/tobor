@@ -30,6 +30,7 @@ export type { IssueTarget } from "../protocol/IssueTarget";
 export type { JointSpec } from "../protocol/JointSpec";
 export type { Motion } from "../protocol/Motion";
 export type { MotorSpec } from "../protocol/MotorSpec";
+export type { MoverShape } from "../protocol/MoverShape";
 export type { MovingPart } from "../protocol/MovingPart";
 export type { PartShape } from "../protocol/PartShape";
 export type { PartSpec } from "../protocol/PartSpec";

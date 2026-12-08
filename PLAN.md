@@ -216,6 +216,75 @@ the hopper left level 0 at generation 75 (seed 1; the default never did
 within 120) and 92 (seed 2; the default at 69), finishing at 10/32 and 7/32
 against 5/32 and 10/32.
 
+**Walker plateau, third pass (measured; default settings, seeds 1–3, mean of
+the last three evaluations at 120 generations).** Unchanged learner: 13.3,
+12.3 and 15.3 of 32 (final 15, 16, 15; level 0.40, 0.45, 0.40; tilt 8–10°).
+Probing the whole population at plateau checkpoints on 60–120 fresh courses
+at the curriculum's spread: at σ 0.08 a few candidates do get past the
+obstacle the champion stalls at (0–23 of 256 at steps, stairs and hurdles,
+many more at gaps) and the ranking already puts them high (mean centred rank
++0.13 to +0.47). Getting past is a trait of the candidate, not luck:
+crossings on one half of the failed courses correlate 0.34 and 0.54 (seeds 3
+and 1) with crossings on the other half, and crossers also fail fewer easy
+courses and walk better (gait divisor correlation −0.29 and −0.31), so it
+is no trade-off. The generation's rank gradient points 0.34 of the way
+(cosine) toward the crossing gradient over 120 courses, 0.20 per 6-course
+generation; courses the champion completes carry about 90 % of the fitness
+variance. Everything tried offline to raise that alignment failed: per-course
+rank or z-score normalisation (cosine 0.19–0.24), finish bonus 0–0.5
+(0.29–0.39), weighting courses by difficulty (0.30–0.39). Among candidates
+that stall, progress, reach of the foremost point and foot lift do not
+predict crossing on other courses (correlations −0.26 to +0.24, signs not
+consistent), so a fitness term for them would rank on noise. Widening σ at
+the plateau hurts exploration: the same candidates at σ 0.16 complete 17 %
+of courses instead of 65 % and fewer get past (21 → 3 at a 0.09 step, 174 →
+66 at a gap). Averaging the means of generations 90–120 scores like the
+average of those generations (13, 13, 16). Learning rate 0.01: 13.0, 11.0,
+15.3. Population 512 (seed 1): 11/32 at generation 70. A stall schedule (σ
+grows ×1.02 per generation up to 0.16 once the highest level has not risen
+for 20 generations, shrinks ÷1.05 per generation after a new high; a
+trigger on "level unchanged" barely fires because the level keeps stepping
+between 0.35 and 0.45): 13.3, 12.3, 14.7, because σ only starts rising after
+generation 60–100; continued to 300 generations (seed 1) it read 14.7
+against 12.7 for the unchanged learner, with the level still 0.40–0.45 and
+the walk kept (tilt 8.0°, hips 0.98) but 64 % of actions saturated against
+26 %. None of these was kept.
+
+**Other update rules, offline (measured at generation 120 of seeds 1–3, same
+probes: the whole population on 120 fresh courses).** (a) Moving the mean to
+a CMA-ES-style weighted recombination of the best μ candidates (log weights)
+points less toward crossing than the current rule, for every μ and seed:
+cosine with the crossing direction 0.11–0.31 for μ = 128 and −0.00–0.20 for
+μ = 16, against 0.33–0.34; within one generation's 6 courses 0.03–0.18
+against 0.20–0.27, falling as μ shrinks. Against a crossing direction
+estimated the same top-weighted way it is no better (−0.06 to 0.28). Applied
+once to the mean, neither rule's single step changed completion on 120 more
+fresh courses beyond noise (88–96 against 91–95 of 120). Selecting the best
+few amplifies whatever separates the top of the ranking, which is mostly the
+courses the champion already finishes, not the rare crossers. (b) For
+step sizes per parameter, the rank-μ variance estimate from the best 64
+(what separable CMA-ES accumulates) barely repeats between two halves of
+the selected set (correlation over parameters 0.04–0.09) and is no more
+related to the parameters the crossing direction uses (0.03–0.07) than to
+those the finished courses use (0.05–0.09), so there is no sign that it
+would widen the search where crossing needs it while keeping it narrow for
+the gait. This is a one-generation proxy; separable CMA-ES averages it over
+many generations, which was not run. Neither rule was built.
+
+**Following the best single candidate, offline (measured at generation 120
+of seeds 1–3; 256 candidates and the champion on 120 fresh courses, 300
+random splits per size).** The candidate (or champion) that completes most
+of a selection set of 12, 24 or 48 courses, ties broken by fitness, does
+not complete clearly more of the remaining courses than the champion: −2.5
+to +0.2 percentage points with 12 or 24 selection courses and +1.3, +1.6 and
++1.8 with 48 (champion 72–82 %), beating it in 56–69 % of splits at best.
+Picking only among the 16 best of one generation's 6 courses does worse:
+−3.3 to +1.0 points. A pick still walks (tilt 7–10° against 6.5–8.6°,
+height 0.97–0.99), but it is brittle: 64 candidates around it at σ 0.08
+complete 48–61 % of the held-back courses, against 64–78 % around the
+champion, so training continued from it would start from a worse
+neighbourhood. Not built.
+
 ## Wire protocol
 
 Defined in `crates/model/src/protocol.rs`; that file is authoritative.
@@ -538,4 +607,82 @@ in 10.0 s by generation 260, riding the platform across the pit. A static
 Walker run (20 generations, seed 2, the four static starters) matches the
 binary from before this phase line for line; three alternating runs of each
 took 60.1 s and 60.2 s (medians).
+
+**Boxes and the engine's weak spots, measured.** A box is a core rectangle
+(its size less the corner rounding) thickened by the rounding radius and
+collided through that core: separating-axis test and edge clipping against
+bars and boxes (Box2D v3's polygon manifold), point against rectangle for
+balls, corner by corner and cap by cap against terrain; its mass and
+inertia are those of the exact rounded outline, and a box rounded to its
+half height is simulated as a bar (to both, as a ball). A loose box rests
+flat without creeping (under 1 mm in 10 s), boxes of every angle land on a
+side, the contract's smallest and largest boxes rest, towers of 8 boxes, a
+4-3-2-1 pyramid and pits of 16 balls, bars, boxes or a mix come to rest and
+stay there. Soft contacts overlap about 0.6 mm per box of load above, so the
+8-box tower stands about 3 cm lower than drawn. Bars whose cores cross now
+go through the same polygon test (before, a deep crossing had no contact
+and a bar fell through). Wedging rule: a contact through which a slide or
+turn part pushes a body held on the opposite side, by terrain directly or
+through other bodies, or a hinged part pushed along its arm or into a limit
+it is at, pushes with at most 2 × the weight of the lightest body in the
+chain (the robot counts whole); beyond that the part passes through the
+body, which is pushed out at the 3 m/s push-out speed. Without it, test
+bodies were pushed up to 475 m through the ground; with it nothing ends
+more than a few millimetres inside terrain and speeds stay within the
+part's speed plus the push-out speed. A rover practising on the starter
+course alone (seed 1) reached the goal at every evaluation from generation
+10 to 60, and as well with a loose box added at x = 20.5 (10.4 s against
+10.1 s); the box is not in the preset because `crates/train`'s replay test
+expects exactly four moving parts. A static Walker run (20 generations,
+seed 2) matches the binary from before boxes line for line, timing aside.
+Speed without moving parts, alternating runs on a heavily shared machine
+(single runs varied by up to ±80 %): over 20 rounds the median per-round
+ratio was +2.7 % (hopper) and +2.8 % (rover) on 16 threads, +4.6 % and
++2.5 % single-threaded; the robot-only code path is unchanged.
+
+**Moving kinds' easy ends, measured (120 generations, default settings,
+`terrain.features` = flat plus one moving kind unless stated; "easy half" =
+validation courses of difficulty below 0.5).** A platform now has a late
+curve of its own: its ride (deck travel, deck length, acceleration,
+boarding window, rim rise) follows `m · M(d)` instead of `m`, equal at
+difficulty 1 and at most `d⁴` below it, so up to difficulty ~0.45 it is a
+bridge whose deck moves 0.02–0.2 robot heights; the pit is only as deep as
+the open stretch needs (0.4 at the least travel, the full 2 from half a
+height of travel), and at the easy end the deck is thinner (radius 0.03,
+not 0.08) and fits closer to the walls (0.02, not 0.06), both following
+`M(d)²` back to the old values at difficulty 1. A first version without the
+thinner deck still left a 0.25-height dip at each rim, and the Walker
+stalled at the far end of three nearly motionless decks. Walker on flat and
+platforms: 11/32 and 7/32 at curriculum level 0.25 and 0.20 before (seeds 1
+and 2), 18/32 and 20/32 at 0.60 and 0.65 after; in the easy half it
+finished 4 of 19 platform courses before and 18 of 19 after, against 13 of
+13 plain flat courses both times. It still falls at nearly every platform
+whose deck must really be ridden (difficulty 0.6 and up). A seesaw's bar
+was 0.12 thick at every difficulty, so its near end was a 0.12 step: the
+Walker (seed 1) stalled in front of all 26 seesaws in its validation set,
+even one tilted 0.04, at 6/32 and level 0.20. The bar is now 0.03 thick at
+the easy end, thickening along `M(d)²` to 0.12 at difficulty 1, with its
+density raised so its mass is unchanged: 30/32 at level 0.95, failing only
+the seesaws at difficulty 0.94 and 1. Loose clusters were already gentle and
+are unchanged: the Walker (seed 1) finished all 16 easy-half courses, 17/32
+at level 0.65, stalling at objects 0.12 high and taller. Rover with all ten
+kinds (seed 1): 31/32 at level 1.00 before and after, its one failure the
+same 1.56-height gap. At difficulty 1 seesaws and loose clusters are as
+before; platform decks are the same except that the least travel of the
+range fell from 0.5 to 0.02, so a difficulty-1 deck travels 1.2–4 heights
+instead of 1.5–4. Moving kinds still first appear at difficulty about 0.14
+(`moving_min_intensity`); generation without moving kinds is unchanged
+(`tests/static_golden.rs`).
+
+**After merging the polish work (boxes, the squeeze rule, crossed bars, the
+gentler easy ends), measured on the merged tree.** The starter course has a
+fifth moving part, a loose box; a rover practising on it alone reaches the
+goal from generation 10, and the brain trained before the box existed still
+crosses it (10.4 s, in the browser against the real server). The Walker on
+flat ground plus platforms (seed 1, 120 generations) finishes 18/32 at level
+0.65. A static Walker run (20 generations, seed 2, the four static starters)
+matches the binary from before the polish line for line; four alternating
+runs of each on an idle machine took 77.7 s and 79.9 s (medians; means 78.6 s
+and 79.6 s), so static terrain is 1–3 % slower by this measurement, at the
+edge of what it can resolve.
 

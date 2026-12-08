@@ -15,7 +15,7 @@
 //! robot's joints with the world as body `a`.
 
 use super::{Delta, InvMass, Pose, Soft, State, Vel};
-use crate::collide::{CandBuf, collide_body};
+use crate::collide::{CandBuf, collide_body, collide_box};
 use crate::math::{Rot, Vec2, clampf, cross_sv, max0, wrap_angle};
 use crate::model::{RobotModel, Settings};
 use crate::movers::{Core, Kind, MAX_MOVERS, MAX_PAIR_CONTACTS, MoverSet, PairBuf, PairCand, collide_cores, ray_core};
@@ -44,7 +44,12 @@ pub(super) struct Pair {
     pub friction: f32,
     /// Rolling resistance length (0 = none).
     pub roll: f32,
+    /// Largest normal force this contact may apply, N (infinite except
+    /// where a scheduled mover squeezes a body against terrain: see
+    /// [`WEDGE_WEIGHTS`]).
+    pub max_force: f32,
     // Prepared per step.
+    max_ni: f32,
     rna: f32,
     rta: f32,
     rnb: f32,
@@ -205,13 +210,16 @@ impl MoverWorld {
     pub fn core(&self, k: usize) -> Core {
         let ms = &self.set.movers[k];
         let p = &self.pose[k];
-        let q0 = p.c + p.q.rotate(ms.p0);
-        Core {
-            q0,
-            q1: if ms.is_circle { q0 } else { p.c + p.q.rotate(ms.p1) },
-            r: ms.radius,
-            circle: ms.is_circle,
+        if ms.is_box {
+            return Core::rect(p.c, p.q.rotate(ms.ax), ms.he, ms.radius);
         }
+        let q0 = p.c + p.q.rotate(ms.p0);
+        Core::segment(
+            q0,
+            if ms.is_circle { q0 } else { p.c + p.q.rotate(ms.p1) },
+            ms.radius,
+            ms.is_circle,
+        )
     }
 
     pub fn is_finite(&self) -> bool {
@@ -306,12 +314,7 @@ impl MoverWorld {
             motor_speed[js.a & BODY_MASK] += ms * js.reach_a;
             motor_speed[js.b & BODY_MASK] += ms * js.reach_b;
         }
-        let empty = Core {
-            q0: Vec2::ZERO,
-            q1: Vec2::ZERO,
-            r: 0.0,
-            circle: true,
-        };
+        let empty = Core::segment(Vec2::ZERO, Vec2::ZERO, 0.0, true);
         let mut rc = [empty; MAX_BODIES];
         let mut rspeed = [0.0f32; MAX_BODIES];
         let mut rok = [false; MAX_BODIES];
@@ -325,12 +328,7 @@ impl MoverWorld {
             rspeed[i] = vel.v.length() + vel.w.abs() * bs.extent + motor_speed[i];
             let q0 = p.c + p.q.rotate(bs.p0);
             let q1 = if bs.is_circle { q0 } else { p.c + p.q.rotate(bs.p1) };
-            rc[i] = Core {
-                q0,
-                q1,
-                r: bs.radius,
-                circle: bs.is_circle,
-            };
+            rc[i] = Core::segment(q0, q1, bs.radius, bs.is_circle);
             rok[i] = q0.is_finite() && q1.is_finite();
         }
         let mut mc = [empty; MAX_MOVERS];
@@ -419,7 +417,11 @@ impl MoverWorld {
             let margin = cap(s.speculative_distance + 1.25 * mspeed[k] * dt + g_term);
             tbuf.len = 0;
             let c = &mc[k];
-            collide_body(t, c.q0, c.q1, c.r, c.circle, margin, &mut tbuf);
+            if c.boxed {
+                collide_box(t, c.c, c.ax, c.he, c.r, margin, &mut tbuf);
+            } else {
+                collide_body(t, c.q0, c.q1, c.r, c.circle, margin, &mut tbuf);
+            }
             if tbuf.len > 0 {
                 let mut cands = [PairCand::default(); crate::MAX_CONTACTS_PER_BODY];
                 for (o, c) in cands.iter_mut().zip(&tbuf.items[..tbuf.len]) {
@@ -446,6 +448,100 @@ impl MoverWorld {
         }
         self.np = e.np;
         self.touching = e.touching;
+        self.mark_wedges(m, st);
+    }
+
+    /// The wedging rule (see [`WEDGE_WEIGHTS`]): caps the normal force of
+    /// every contact through which a scheduled mover pushes a body that is
+    /// held, directly or through other bodies, by terrain on the opposite
+    /// side.
+    ///
+    /// Bodies form groups: the robot (all its parts, one group: they are
+    /// jointed), and each hinged or loose mover. A scheduled mover pushing
+    /// group `g` along `d` (the contact normal into `g`) is *wedging* `g` if
+    /// `g` has a terrain contact whose normal opposes `d` (dot below
+    /// −[`WEDGE_COS`]), or a contact with another group `h`, whose normal
+    /// opposes `d`, such that `h` is held the same way. A hinged mover is
+    /// also held by its pivot when the push runs mostly along its arm (the
+    /// sine of the angle between them below `WEDGE_COS`), and by a limit it
+    /// is at when the push would turn it further past that limit. All
+    /// contacts of the last collision pass count, speculative ones included,
+    /// so a squeeze is seen before it starts. Finally, a scheduled mover
+    /// more than `WEDGE_DEEP` inside a hinged one is capped the same way:
+    /// only a squeeze gets it there, the hinged part cannot move out of its
+    /// way, and pushing it out at full strength from deep inside (often at
+    /// a short lever arm) is what flings it. (Loose parts and robots are
+    /// free to leave, so they are pushed out at the usual speed.)
+    fn mark_wedges(&mut self, m: &RobotModel, st: &State) {
+        let np = self.np;
+        let sched = |id: usize| (MOVER_BASE..GROUND).contains(&id) && self.set.movers[id - MOVER_BASE].kind == Kind::Scheduled;
+        let mut any = false;
+        for c in &self.pairs[..np] {
+            if sched(c.a as usize) || sched(c.b as usize) {
+                any = true;
+                break;
+            }
+        }
+        if !any {
+            return;
+        }
+        // Group 0 = robot, 1 + k = mover k (simulated ones only matter).
+        let group = |id: usize| if id < MOVER_BASE { 0 } else { 1 + (id - MOVER_BASE) };
+        let mut mass = [f32::INFINITY; 1 + MAX_MOVERS];
+        mass[0] = m.total_mass();
+        for k in 0..self.n {
+            let im = self.set.movers[k].inv_mass;
+            if im > 0.0 {
+                mass[1 + k] = 1.0 / im;
+            }
+        }
+        let g = m.settings.gravity.length();
+        let mut hinges = [None; MAX_MOVERS];
+        let mut centres = [Vec2::ZERO; MAX_MOVERS];
+        for k in 0..self.n {
+            centres[k] = self.pose[k].c;
+            let ms = &self.set.movers[k];
+            let h = hinge_of(ms);
+            if h.ok {
+                let a = self.pins[k].angle;
+                hinges[k] = Some(HingeHold {
+                    pivot: h.pivot,
+                    at_lo: ms.has_limit && a <= ms.lo + WEDGE_LIMIT_TOL,
+                    at_hi: ms.has_limit && a >= ms.hi - WEDGE_LIMIT_TOL,
+                });
+            }
+        }
+        let ctx = WedgeCtx {
+            pairs: &self.pairs[..np],
+            robot_terrain: &st.contacts[..st.nc],
+            sched: &sched,
+            group: &group,
+            mass: &mass,
+            hinges: &hinges,
+            centres: &centres,
+        };
+        let mut caps = [f32::INFINITY; MAX_PAIR_CONTACTS];
+        for (k, c) in self.pairs[..np].iter().enumerate() {
+            let (a, b) = (c.a as usize, c.b as usize);
+            let (target, d) = if sched(b) && !sched(a) && a != GROUND {
+                (group(a), c.n)
+            } else if sched(a) && !sched(b) && b != GROUND {
+                (group(b), -c.n)
+            } else {
+                continue;
+            };
+            let at = ctx.anchor(c, target);
+            if c.sep < -WEDGE_DEEP && target > 0 && hinges[(target - 1) & MOVER_MASK].is_some() {
+                // A pinned part already deep inside: it got there by being
+                // squeezed, and cannot get out of the way.
+                caps[k] = WEDGE_WEIGHTS * g * mass[target];
+            } else if let Some(held) = ctx.held(target, d, at, 1 << target) {
+                caps[k] = WEDGE_WEIGHTS * g * held;
+            }
+        }
+        for (c, cap) in self.pairs[..np].iter_mut().zip(caps) {
+            c.max_force = cap;
+        }
     }
 
     // ------------------------------------------------------------- solver
@@ -482,6 +578,10 @@ impl MoverWorld {
                 c.ni *= ratio;
                 c.ti *= ratio;
                 c.ri *= ratio;
+            }
+            c.max_ni = c.max_force * h;
+            if c.ni > c.max_ni {
+                c.ni = c.max_ni;
             }
             self.pairs[k] = c;
         }
@@ -715,7 +815,7 @@ impl MoverWorld {
                     (0.0, 1.0, 0.0)
                 };
                 let imp = -c.normal_mass * mscale * (vn + bias) - iscale * c.ni;
-                let new = max0(c.ni + imp);
+                let new = max0(c.ni + imp).min(c.max_ni);
                 let imp = new - c.ni;
                 c.ni = new;
                 va.v += c.n * (imp * ia.m);
@@ -910,6 +1010,7 @@ impl Emitter {
                 rb0: if b == GROUND { Vec2::ZERO } else { c.pb - cb },
                 friction,
                 roll,
+                max_force: f32::INFINITY,
                 ni,
                 ti,
                 ri,
@@ -917,5 +1018,111 @@ impl Emitter {
             };
             self.np += 1;
         }
+    }
+}
+
+/// The wedging rule. A scheduled mover cannot be stopped, so a body caught
+/// between it and terrain cannot be both left outside the terrain and
+/// moved out of the mover's way. Terrain wins: while the mover pushes a body
+/// that terrain holds on the opposite side (directly or through other
+/// bodies), each of those contacts pushes with at most this many times the
+/// weight of the lightest group in the chain (the robot counts as one, with
+/// its whole mass). That is enough to carry and lift what it carries, and
+/// small enough that terrain contacts hold it with a small overlap; beyond
+/// it the mover gives way and passes through the body, which is pushed out
+/// of the mover, at the bounded contact push-out speed, once their cores
+/// have passed each other.
+pub const WEDGE_WEIGHTS: f32 = 2.0;
+/// Two normals oppose each other when their dot product is below −this.
+pub const WEDGE_COS: f32 = 0.25;
+/// Longest chain of bodies followed from the mover to the terrain.
+const WEDGE_DEPTH: u32 = 4;
+/// A hinged mover's contact with a scheduled one deeper than this (m) is
+/// capped too.
+const WEDGE_DEEP: f32 = 0.05;
+/// A hinge within this angle (rad) of a limit is at it.
+const WEDGE_LIMIT_TOL: f32 = 0.05;
+
+#[derive(Clone, Copy)]
+struct HingeHold {
+    pivot: Vec2,
+    at_lo: bool,
+    at_hi: bool,
+}
+
+struct WedgeCtx<'a, S: Fn(usize) -> bool, G: Fn(usize) -> usize> {
+    pairs: &'a [Pair],
+    robot_terrain: &'a [super::Contact],
+    sched: &'a S,
+    group: &'a G,
+    mass: &'a [f32; 1 + MAX_MOVERS],
+    hinges: &'a [Option<HingeHold>; MAX_MOVERS],
+    centres: &'a [Vec2; MAX_MOVERS],
+}
+
+impl<S: Fn(usize) -> bool, G: Fn(usize) -> usize> WedgeCtx<'_, S, G> {
+    /// Where contact `c` touches group `g`'s core (only needed for movers).
+    fn anchor(&self, c: &Pair, g: usize) -> Vec2 {
+        if g == 0 {
+            return Vec2::ZERO;
+        }
+        let k = (g - 1) & MOVER_MASK;
+        if (self.group)(c.a as usize) == g {
+            self.centres[k] + c.ra0
+        } else {
+            self.centres[k] + c.rb0
+        }
+    }
+
+    /// If group `g`, pushed along `d` at `at`, is held against it by
+    /// terrain (directly or through other groups not in `seen`) or by its
+    /// own pivot or limits: the smallest mass along the chain.
+    fn held(&self, g: usize, d: Vec2, at: Vec2, seen: u32) -> Option<f32> {
+        let opposes = |n: Vec2| n.dot(d) < -WEDGE_COS;
+        if g == 0 && self.robot_terrain.iter().any(|c| opposes(c.n)) {
+            return Some(self.mass[0]);
+        }
+        if g > 0
+            && let Some(hh) = self.hinges[(g - 1) & MOVER_MASK]
+        {
+            let arm = at - hh.pivot;
+            let len = arm.length();
+            // Sine of the angle between the arm and the push (its sign is
+            // the sense in which the push turns the hinge).
+            let turn = if len > 1e-6 { arm.cross(d) / len } else { 0.0 };
+            if turn.abs() < WEDGE_COS || (hh.at_lo && turn < 0.0) || (hh.at_hi && turn > 0.0) {
+                return Some(self.mass[g]);
+            }
+        }
+        let mut best: Option<f32> = None;
+        for c in self.pairs {
+            let (a, b) = (c.a as usize, c.b as usize);
+            // `n` points from the other body into `g`.
+            let (other, n) = if (self.group)(a) == g && a < GROUND {
+                (b, c.n)
+            } else if b < GROUND && (self.group)(b) == g {
+                (a, -c.n)
+            } else {
+                continue;
+            };
+            if !opposes(n) {
+                continue;
+            }
+            if other == GROUND {
+                return Some(self.mass[g]);
+            }
+            if (self.sched)(other) {
+                continue;
+            }
+            let h = (self.group)(other);
+            if h == g || seen & (1 << h) != 0 || seen.count_ones() > WEDGE_DEPTH {
+                continue;
+            }
+            if let Some(mh) = self.held(h, d, self.anchor(c, h), seen | (1 << h)) {
+                let m = self.mass[g].min(mh);
+                best = Some(best.map_or(m, |b: f32| b.min(m)));
+            }
+        }
+        best
     }
 }

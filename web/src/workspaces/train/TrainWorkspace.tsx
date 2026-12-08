@@ -15,7 +15,7 @@ import { isTyping } from "../../components/WorldCanvas";
 import { trainStore, useTrain } from "./trainStore";
 import { getTrainSync } from "./sync";
 import { nearestCheckpoint } from "./runModel";
-import { clock, pickGeneration, replayClient, resetArenaForRun, updateArena, useArena } from "./arenaStore";
+import { clock, pickGeneration, replayClient, resetArenaForRun, trainArena, updateArena, useArena } from "./arenaStore";
 import { ArenaCanvas, GenTimeline, PlaybackBar } from "./Arena";
 import { TrainCharts } from "./Charts";
 import { BrainView } from "./BrainView";
@@ -128,6 +128,12 @@ export function TrainWorkspace() {
   useEffect(() => {
     if (status === "running" && useArena.getState().generation === null) useArena.getState().set({ follow: true });
   }, [status]);
+
+  // Training stopped while live: show the final brain straight away.
+  const lastCheckpoint = run?.summary.last_checkpoint ?? null;
+  useEffect(() => {
+    trainArena.onRunChanged();
+  }, [status, lastCheckpoint]);
 
   // K toggles playback.
   useEffect(() => {

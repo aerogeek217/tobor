@@ -21,6 +21,7 @@ import type {
 import { ANGULAR_SPEED_REF, GOAL_DIST_SCALES, GRAVITY } from "../src/api/types";
 import { robotBounds, robotScale } from "../src/model/robot";
 import { mirroredMover, rotationAbout, scheduledTransform, sweepRadius, type Tf as MoverTf } from "../src/model/movers";
+import { moverShapeBounds } from "../src/model/moverShape";
 
 // ------------------------------------------------------------------ rng
 
@@ -158,12 +159,22 @@ export function generateCourse(p: GenParams): CourseSpec {
         break;
       }
       case "loose": {
-        // A few bars and balls lying on the flat.
+        // A few bars, balls and boxes lying on the flat.
         const n = 1 + Math.floor(r() * (1 + 2 * d));
         const run = w * 1.5;
         for (let i = 0; i < n; i++) {
           const px = x + (run * (i + 0.5)) / n;
-          if (r() < 0.5) {
+          const pick = r();
+          if (pick >= 0.7) {
+            // A crate: a little wider than tall, its corners slightly rounded.
+            const hy = Math.max(0.01, (0.08 + 0.15 * d) * s);
+            const hx = hy * 1.3;
+            addMover({
+              shape: { type: "box", center: { x: round(px), y: round(y + 0.02 + hy) }, half: { x: round(hx), y: round(hy) }, angle: 0, radius: round(Math.max(0.01, Math.min(0.02 * s, hy))) },
+              friction: 0.8,
+              motion: { type: "loose", density: round(40 + 120 * r()) },
+            });
+          } else if (pick < 0.35) {
             const rad = (0.08 + 0.2 * d) * s;
             addMover({ shape: { type: "circle", center: { x: round(px), y: round(y + 0.02 + rad) }, radius: round(rad) }, friction: 0.8, motion: { type: "loose", density: round(40 + 120 * r()) } });
           } else {
@@ -259,8 +270,7 @@ export class MockMovers {
         tf = rotationAbout(mo.pivot, this.angle[i]);
       } else if (mo.type === "loose") {
         const sh = m.shape;
-        const left = sh.type === "circle" ? sh.center.x - sh.radius : Math.min(sh.a.x, sh.b.x) - sh.radius;
-        const right = sh.type === "circle" ? sh.center.x + sh.radius : Math.max(sh.a.x, sh.b.x) + sh.radius;
+        const { minX: left, maxX: right } = moverShapeBounds(sh);
         // Only while the robot is behind it, not once it has climbed past.
         if (robotMinX < right + this.push[i]) this.push[i] = Math.max(this.push[i], robotMaxX - left);
         const p = this.push[i];

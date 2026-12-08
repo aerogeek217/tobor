@@ -11,7 +11,8 @@ use crate::rollout::Worker;
 use std::fmt::Write as _;
 use tobor_brain::Mlp;
 use tobor_model::{
-    AngleLimits, BrainSnapshot, CourseSpec, EpisodeResult, PartShape, RobotSpec, TERRAIN_HALF_THICKNESS, Vec2,
+    AngleLimits, BrainSnapshot, CourseSpec, EpisodeResult, MoverShape, PartShape, RobotSpec, TERRAIN_HALF_THICKNESS,
+    Vec2,
     speed_ref,
 };
 use tobor_sim::{CourseBlueprint, Episode, EpisodeOptions, RobotBlueprint, TICK_HZ};
@@ -587,7 +588,7 @@ fn movers_svg(out: &mut String, course: &CourseSpec, tf: &[f32], map: &dyn Fn(Ve
     let _ = write!(out, "<g opacity=\"{opacity:.2}\">");
     for (m, t) in course.movers.iter().zip(tf.as_chunks::<3>().0) {
         match m.shape {
-            PartShape::Capsule { a, b, radius } => {
+            MoverShape::Capsule { a, b, radius } => {
                 let (x1, y1) = map(apply(t, a));
                 let (x2, y2) = map(apply(t, b));
                 let _ = write!(
@@ -596,13 +597,31 @@ fn movers_svg(out: &mut String, course: &CourseSpec, tf: &[f32], map: &dyn Fn(Ve
                     (2.0 * radius * k).max(1.0)
                 );
             }
-            PartShape::Circle { center, radius } => {
+            MoverShape::Circle { center, radius } => {
                 let (cx, cy) = map(apply(t, center));
                 let (sx, sy) = map(apply(t, Vec2::new(center.x + radius, center.y)));
                 let _ = write!(
                     out,
                     "<circle cx=\"{cx:.1}\" cy=\"{cy:.1}\" r=\"{:.1}\" fill=\"{COL}\" fill-opacity=\"0.3\" stroke=\"{COL}\" stroke-width=\"1.5\"/><line x1=\"{cx:.1}\" y1=\"{cy:.1}\" x2=\"{sx:.1}\" y2=\"{sy:.1}\" stroke=\"{COL}\" stroke-width=\"1.5\"/>",
                     radius * k
+                );
+            }
+            MoverShape::Box { .. } => {
+                // The outline before rounding, as a closed path.
+                let pts: Vec<String> = m
+                    .shape
+                    .corners()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|&c| {
+                        let (x, y) = map(apply(t, c));
+                        format!("{x:.1},{y:.1}")
+                    })
+                    .collect();
+                let _ = write!(
+                    out,
+                    "<polygon points=\"{}\" fill=\"{COL}\" fill-opacity=\"0.3\" stroke=\"{COL}\" stroke-width=\"1.5\" stroke-linejoin=\"round\"/>",
+                    pts.join(" ")
                 );
             }
         }

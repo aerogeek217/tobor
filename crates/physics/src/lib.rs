@@ -20,6 +20,20 @@
 //! ([`ROLLING_RESISTANCE`]). Without movers none of this code runs: the
 //! robot-only path is exactly what it was.
 //!
+//! Movers may also be solid rounded boxes ([`MoverShape::Box`]): a core
+//! rectangle thickened by the corner radius, collided through its core with
+//! a separating-axis test and edge clipping (Box2D v3's polygon manifold),
+//! against terrain corner by corner and cap by cap, and seen by rays. Bars
+//! whose cores cross go through the same polygon test, so a deep crossing
+//! still pushes them apart the short way.
+//!
+//! **Wedging.** A scheduled mover cannot be stopped, so it cannot be
+//! allowed to push a body into terrain: a contact through which it pushes
+//! a body held by terrain on the opposite side (directly or through other
+//! bodies) applies at most [`WEDGE_WEIGHTS`] × the weight of the lightest
+//! body group in that chain; past that the mover passes through the body,
+//! which is pushed out of it at the bounded push-out speed.
+//!
 //! # Usage
 //! ```
 //! use std::sync::Arc;
@@ -116,15 +130,16 @@ pub mod collide;
 mod math;
 mod model;
 pub mod movers;
+mod poly;
 pub mod spec;
 pub mod terrain;
 mod world;
 
 pub use math::{Rot, Vec2, cross_sv, point_segment, wrap_angle};
 pub use model::{BodyDef, JointDef, ModelError, RobotModel, Settings, Shape};
-pub use movers::{MAX_MOVERS, MAX_PAIR_CONTACTS, MoverDef, MoverMotion, MoverSet, ROLLING_RESISTANCE};
+pub use movers::{MAX_MOVERS, MAX_PAIR_CONTACTS, MoverDef, MoverMotion, MoverSet, MoverShape, ROLLING_RESISTANCE};
 pub use terrain::{Terrain, TerrainError};
-pub use world::{BodyRef, ContactInfo, MAX_COMMAND, MAX_DT, Motor, PairContactInfo, World};
+pub use world::{BodyRef, ContactInfo, MAX_COMMAND, MAX_DT, Motor, PairContactInfo, WEDGE_COS, WEDGE_WEIGHTS, World};
 
 /// Most bodies per robot (`tobor_model::MAX_PARTS`).
 pub const MAX_BODIES: usize = 32;

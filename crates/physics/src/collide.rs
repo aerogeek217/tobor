@@ -189,3 +189,58 @@ fn vertex_point(v: &Vertex, vi: u32, p: Vec2, pf: u32, rr: f32, margin: f32, out
         key: vert_key(vi, pf),
     });
 }
+
+/// Collects contact candidates for a box whose core rectangle has centre
+/// `c`, unit x axis `ax` and half extents `he`, rounded by `r`: each core
+/// corner against each face whose region holds it (if the core straddles
+/// the face's centre line, all corners are pushed out on the side of the
+/// box's centre), and each vertex cap against the closest point of the core
+/// rectangle (or, if the cap's vertex is inside the core, out through the
+/// nearest side), when that direction lies in the cap's wedge.
+#[inline]
+pub(crate) fn collide_box(t: &Terrain, c: Vec2, ax: Vec2, he: Vec2, r: f32, margin: f32, out: &mut CandBuf) {
+    let ay = ax.perp();
+    let ex = ax * he.x;
+    let ey = ay * he.y;
+    let v = [c + ex + ey, c - ex + ey, c - ex - ey, c + ex - ey];
+    let reach = r + margin;
+    let ext = Vec2::new(reach, reach);
+    let lo = v[0].min(v[1]).min(v[2]).min(v[3]) - ext;
+    let hi = v[0].max(v[1]).max(v[2]).max(v[3]) + ext;
+    let rr = r + t.radius;
+    t.for_each_in_box(lo, hi, |feat| {
+        if feat & VERTEX_BIT == 0 {
+            let f = &t.faces[feat as usize];
+            let (mut pos, mut neg) = (false, false);
+            for p in v {
+                let h = (p - f.a).dot(f.n);
+                pos |= h >= 0.0;
+                neg |= h < 0.0;
+            }
+            let side = if pos && neg {
+                Some(if (c - f.a).dot(f.n) >= 0.0 { 1.0 } else { -1.0 })
+            } else {
+                None
+            };
+            for (k, p) in v.into_iter().enumerate() {
+                face_point(f, feat, p, k as u32, rr, margin, side, out);
+            }
+        } else {
+            let vi = feat & !VERTEX_BIT;
+            let vx = &t.verts[vi as usize];
+            let (q, n, d, _) = crate::poly::point_box(vx.p, c, ax, he);
+            let sep = d - rr;
+            // From the terrain towards the body.
+            let n = -n;
+            if sep > margin || !vx.owns(n, 1.0) {
+                return;
+            }
+            out.push(Cand {
+                anchor: q,
+                n,
+                sep,
+                key: vert_key(vi, 0),
+            });
+        }
+    });
+}

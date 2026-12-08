@@ -10,6 +10,7 @@ use crate::movers::MoverSet;
 use crate::terrain::Terrain;
 use crate::{MAX_BODIES, MAX_CONTACTS, MAX_JOINTS};
 use movers::{GROUND, MOVER_BASE, MoverWorld};
+pub use movers::{WEDGE_COS, WEDGE_WEIGHTS};
 use std::sync::Arc;
 
 /// A joint motor command. All values are sanitised when set (non-finite →

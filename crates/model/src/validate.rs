@@ -1,7 +1,7 @@
 //! Validation shared by the server (which rejects invalid specs) and, through
 //! the API's error responses, the editor.
 
-use crate::course::{CourseSpec, Motion};
+use crate::course::{CourseSpec, Motion, MoverShape};
 use crate::limits::*;
 use crate::robot::{MotorSpec, PartShape, RobotSpec, SensorSpec};
 use crate::train::{MAX_BODY_BUDGET, MAX_BODY_RANGE, TrainConfig};
@@ -310,17 +310,59 @@ pub fn validate_course(course: &CourseSpec) -> Vec<Issue> {
             r.error(t, format!("Duplicate moving part id {}.", m.id));
         }
         let (points, radius): (Vec<_>, f32) = match m.shape {
-            PartShape::Capsule { a, b, radius } => (vec![a, b], radius),
-            PartShape::Circle { center, radius } => (vec![center], radius),
+            MoverShape::Capsule { a, b, radius } => (vec![a, b], radius),
+            MoverShape::Circle { center, radius } => (vec![center], radius),
+            // The centre first (a slide is checked from it), then the corners.
+            MoverShape::Box {
+                center, radius, angle, ..
+            } => {
+                let mut pts = vec![center];
+                // A bad angle is reported on its own below.
+                if angle.is_finite() {
+                    pts.extend(m.shape.corners().unwrap_or_default());
+                }
+                (pts, radius)
+            }
         };
         if points.iter().any(|&q| !in_extent(q)) {
             r.error(t, format!("{what}: its position is out of range."));
         }
-        if !in_range(radius, MIN_RADIUS, MAX_RADIUS) {
+        if matches!(m.shape, MoverShape::Box { .. }) {
+            // The upper limit of a box's rounding is checked against its size below.
+            if !(radius.is_finite() && radius >= MIN_RADIUS) {
+                r.error(
+                    t,
+                    format!("{what}: the corner rounding must be at least {MIN_RADIUS} m."),
+                );
+            }
+        } else if !in_range(radius, MIN_RADIUS, MAX_RADIUS) {
             r.error(
                 t,
                 format!("{what}: radius must be between {MIN_RADIUS} and {MAX_RADIUS} m."),
             );
+        }
+        if let MoverShape::Box {
+            half, angle, radius, ..
+        } = m.shape
+        {
+            if !in_range(half.x, MIN_RADIUS, MAX_RADIUS) || !in_range(half.y, MIN_RADIUS, MAX_RADIUS) {
+                r.error(
+                    t,
+                    format!(
+                        "{what}: a box must be between {} and {} m wide and tall.",
+                        2.0 * MIN_RADIUS,
+                        2.0 * MAX_RADIUS
+                    ),
+                );
+            } else if radius > half.x.min(half.y) {
+                r.error(
+                    t,
+                    format!("{what}: the corner rounding cannot be more than half the box's smaller side."),
+                );
+            }
+            if !angle.is_finite() {
+                r.error(t, format!("{what}: its angle is not a valid number."));
+            }
         }
         if !in_range(m.friction, 0.0, MAX_FRICTION) {
             r.error(t, format!("{what}: friction must be between 0 and {MAX_FRICTION}."));
