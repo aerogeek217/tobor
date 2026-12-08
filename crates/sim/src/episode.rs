@@ -592,6 +592,42 @@ impl Episode {
     pub fn motor_strength_scales(&self) -> &[f32] {
         &self.torque_scale
     }
+
+    /// The running sums behind `EpisodeResult::{effort, posture, slip,
+    /// action_change}` so far. Read before and after a [`Self::step`], their
+    /// difference is what that one tick added, which a learner can use as
+    /// per-tick feedback. Reading them changes nothing.
+    pub fn running_sums(&self) -> RunningSums {
+        RunningSums {
+            effort: self.effort_sum,
+            posture: self.posture_sum,
+            skated: self.slip_sum,
+            action_change: self.action_change_sum,
+        }
+    }
+
+    /// Distance from the start to the goal, metres (at least 1 mm): what
+    /// [`Self::progress`] is a fraction of.
+    pub fn start_goal_distance(&self) -> f32 {
+        self.start_goal_dist
+    }
+}
+
+/// See [`Episode::running_sums`]. Each is a sum over the ticks taken so far.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct RunningSums {
+    /// Per tick: motor power as a fraction of the robot's maximum, 0..=1
+    /// (`EpisodeResult::effort` is this ÷ ticks).
+    pub effort: f64,
+    /// Per tick: `min(1, |θ| / π + crouch)` (`EpisodeResult::posture` is this
+    /// ÷ ticks).
+    pub posture: f64,
+    /// Metres that touching parts slid along the ground
+    /// (`EpisodeResult::slip` is this ÷ the distance progressed).
+    pub skated: f64,
+    /// Per tick from the second on: `min(1, mean |a(t) − a(t−1)| / 2)`
+    /// (`EpisodeResult::action_change` is this ÷ (ticks − 1)).
+    pub action_change: f64,
 }
 
 /// Per-tick blend factor of the motor command lag:

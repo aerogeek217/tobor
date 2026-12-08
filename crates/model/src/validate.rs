@@ -4,7 +4,7 @@
 use crate::course::{CourseSpec, Motion, MoverShape};
 use crate::limits::*;
 use crate::robot::{MotorSpec, PartShape, RobotSpec, SensorSpec};
-use crate::train::{MAX_BODY_BUDGET, MAX_BODY_RANGE, TrainConfig};
+use crate::train::{Learner, MAX_ATTEMPTS, MAX_BODY_BUDGET, MAX_BODY_RANGE, MIN_ATTEMPTS, TrainConfig};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use ts_rs::TS;
@@ -563,6 +563,46 @@ pub fn validate_train_config(c: &TrainConfig) -> Vec<Issue> {
         }
         if !(b.lengths || b.radii || b.densities || b.motors || b.joint_limits || b.sensors) {
             r.error(t, "Body tuning is on but nothing is allowed to change.");
+        }
+    }
+    if let Learner::Reinforcement { settings: s } = &c.learner {
+        if c.body.is_some() {
+            r.error(t, "Body tuning needs evolution: switch it off, or train by evolution.");
+        }
+        if s.attempts < MIN_ATTEMPTS || s.attempts > MAX_ATTEMPTS {
+            r.error(
+                t,
+                format!("Attempts per round must be from {MIN_ATTEMPTS} to {MAX_ATTEMPTS}."),
+            );
+        }
+        if !(s.learning_rate > 0.0 && in_range(s.learning_rate, 0.0, 1.0)) {
+            r.error(t, "Learning rate must be above 0 and at most 1.");
+        }
+        if !(s.action_noise > 0.0 && in_range(s.action_noise, 0.0, 2.0)) {
+            r.error(t, "The size of the random nudges must be above 0 and at most 2.");
+        }
+        if !in_range(s.horizon_secs, 0.1, 60.0) {
+            r.error(t, "How far ahead feedback counts must be between 0.1 and 60 seconds.");
+        }
+        if !in_range(s.gae_lambda, 0.0, 1.0) {
+            r.error(t, "The advantage weighting must be between 0 and 1.");
+        }
+        if !(s.clip > 0.0 && in_range(s.clip, 0.0, 1.0)) {
+            r.error(t, "The update limit must be above 0 and at most 1.");
+        }
+        if s.epochs == 0 || s.epochs > 64 {
+            r.error(t, "Passes per update must be from 1 to 64.");
+        }
+        if s.minibatch < 16 || s.minibatch > 1 << 20 {
+            r.error(t, "Ticks per gradient step must be from 16 to 1048576.");
+        }
+        if s.value_hidden.len() > MAX_HIDDEN_LAYERS || s.value_hidden.iter().any(|&h| h == 0 || h > MAX_HIDDEN_UNITS) {
+            r.error(
+                t,
+                format!(
+                    "The value estimator may have at most {MAX_HIDDEN_LAYERS} hidden layers of 1 to {MAX_HIDDEN_UNITS} units."
+                ),
+            );
         }
     }
 

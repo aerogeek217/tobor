@@ -113,6 +113,21 @@ cargo run --release -p tobor-train -- gait --checkpoint target/train-runs/biped-
 Add `--detail` to list every new-terrain test course with its obstacles and
 the one where a failed attempt ended.
 
+To train step by step (reinforcement: one brain makes attempts with small
+random nudges and learns from feedback at every moment) instead of by
+evolution, add `--learner reinforcement`; change its settings with
+`--set learner.settings.FIELD=...`:
+
+```powershell
+cargo run --release -p tobor-train -- --robot presets/robots/walker.json --courses-dir presets/courses --learner reinforcement --set learner.settings.attempts=64 --minutes 30
+```
+
+A round counts as a generation. Its line also shows, after `rl`, the ticks
+learned from, how well the value estimate fits (`ev`, 1 = perfectly), the
+feedback per attempt by term, and the update's KL divergence, clipped
+fraction and policy entropy; `sigma` there is the mean size of the nudges.
+`gait` works on such runs as on any other.
+
 To let the run tune the body's proportions as well as the brain, add
 `--tune-body` (the default tuning, as in the browser); change its settings
 with `--set body.FIELD=...`:

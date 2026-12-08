@@ -7,6 +7,7 @@ description = "Policy network and evolution-strategy optimiser for Tobor."
 [dependencies]
 tobor-model = { workspace = true }
 serde = { workspace = true }
+rayon = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

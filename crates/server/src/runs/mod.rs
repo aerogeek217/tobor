@@ -95,6 +95,9 @@ pub struct LiveChampion {
     pub body_values: Option<Vec<f32>>,
     pub body: Option<RobotSpec>,
     pub body_step: f32,
+    /// For a reinforcement run, the spread of its random nudges per output
+    /// (`Trainer::nudges`): a swarm replay is the champion with nudges.
+    pub nudges: Option<Vec<f32>>,
 }
 
 /// State of the active run shared between its thread and the server.
@@ -356,6 +359,7 @@ impl RunManager {
             let trainer = Trainer::new(&id, robot.clone(), config.clone(), library)
                 .map_err(train_error)?;
             let summary = RunSummary {
+                learner: config.learner.kind(),
                 id: id.clone(),
                 robot_id: robot.id.clone(),
                 robot_name: robot.name.clone(),

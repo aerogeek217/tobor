@@ -9,6 +9,7 @@ import type {
   CourseSpec,
   GenParams,
   Issue,
+  ReinforcementConfig,
   RobotSpec,
   RunDetail,
   RunSummary,
@@ -18,6 +19,7 @@ import { hasErrors, validateCourse, validateRobot } from "../model/validate";
 import { presetCourses, presetRobots } from "./presets";
 import { estimateBodyPlan, FALLBACK_BODY_DEFAULTS } from "../model/body";
 import { withMovers } from "../model/movers";
+import { copyReinforcement, FALLBACK_REINFORCEMENT_DEFAULTS } from "../model/learner";
 
 export type BackendKind = "server" | "local";
 
@@ -47,6 +49,8 @@ export interface Backend {
   trainDefaults(): Promise<TrainConfig>;
   /** Starting values for "Tune the body" (`GET /api/body-defaults`); the local backend answers with a fallback copy. */
   bodyDefaults(): Promise<BodyTuning>;
+  /** Starting values for training "step by step" (`GET /api/reinforcement-defaults`); the local backend answers with a fallback copy. */
+  reinforcementDefaults(): Promise<ReinforcementConfig>;
   /** What a tuning would change on a robot (`POST /api/body-plan`); the local backend answers with an estimate. */
   bodyPlan(req: BodyPlanRequest): Promise<BodyPlan>;
   listRuns(): Promise<RunSummary[]>;
@@ -104,6 +108,7 @@ export class HttpBackend implements Backend {
   generateCourse = (p: GenParams) => this.req<CourseSpec>("POST", "/generate-course", p);
   trainDefaults = () => this.req<TrainConfig>("GET", "/train-defaults");
   bodyDefaults = () => this.req<BodyTuning>("GET", "/body-defaults");
+  reinforcementDefaults = () => this.req<ReinforcementConfig>("GET", "/reinforcement-defaults");
   bodyPlan = (q: BodyPlanRequest) => this.req<BodyPlan>("POST", "/body-plan", q);
   listRuns = () => this.req<RunSummary[]>("GET", "/runs");
   getRun = (id: string) => this.req<RunDetail>("GET", `/runs/${encodeURIComponent(id)}`);
@@ -199,6 +204,7 @@ export class LocalBackend implements Backend {
   generateCourse = () => serverOnly("Generating courses");
   trainDefaults = () => serverOnly("Training");
   bodyDefaults = () => Promise.resolve(JSON.parse(JSON.stringify(FALLBACK_BODY_DEFAULTS)) as BodyTuning);
+  reinforcementDefaults = () => Promise.resolve(copyReinforcement(FALLBACK_REINFORCEMENT_DEFAULTS));
   bodyPlan = (q: BodyPlanRequest) => Promise.resolve(estimateBodyPlan(q.robot, q.tuning));
   listRuns = () => Promise.resolve([] as RunSummary[]);
   getRun = () => serverOnly("Training runs");

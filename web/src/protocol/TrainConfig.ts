@@ -2,6 +2,7 @@
 import type { BodyTuning } from "./BodyTuning";
 import type { BrainSpec } from "./BrainSpec";
 import type { FitnessWeights } from "./FitnessWeights";
+import type { Learner } from "./Learner";
 import type { Randomization } from "./Randomization";
 import type { TerrainConfig } from "./TerrainConfig";
 
@@ -64,6 +65,11 @@ min_avg_speed: number, fitness: FitnessWeights, randomization: Randomization,
  * the body stays exactly as designed.
  */
 body: BodyTuning | null, 
+/**
+ * How the brain is trained. The default, and every run created before
+ * this field existed, is evolution.
+ */
+learner: Learner, 
 /**
  * Run the held-out evaluation every this many generations.
  */

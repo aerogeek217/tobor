@@ -13,6 +13,7 @@ import { formatDuration, formatFactor, formatRate, latestGen, realTimeFactor } f
 import { activeRun, trainStore, useTrain, type TrainSync } from "./trainStore";
 import { brainRow, sessionsFor } from "./robotStatus";
 import { runOnCourse } from "./links";
+import { learnerTag, learnerWords } from "./learnerWords";
 
 /** Training state of a brain, in the words used everywhere. */
 export const STATUS_LABEL: Record<RunSummary["status"], string> = { running: "Training now", paused: "Paused", stopped: "Not training" };
@@ -60,6 +61,7 @@ function BrainItem({ r, selected, sync, showRobot }: { r: RunSummary; selected: 
       <div className="run-stats">
         <span>{b.generations}</span>
         {b.newTerrain && <span className="unseen">{b.newTerrain}</span>}
+        <LearnerTag kind={r.learner} />
         {b.tunedBody && (
           <Tip text="Training tuned this robot's proportions as well as its brain: the brain belongs to its tuned body.">
             <span className="tuned-tag">tuned body</span>
@@ -90,6 +92,19 @@ function BrainItem({ r, selected, sync, showRobot }: { r: RunSummary; selected: 
         </div>
       )}
     </div>
+  );
+}
+
+/** How a brain learned, as a small tag; nothing for evolution. */
+export function LearnerTag({ kind }: { kind: RunSummary["learner"] | undefined }) {
+  const t = learnerTag(kind);
+  if (!t) return null;
+  return (
+    <Tip text={t.tip}>
+      <span className="learner-tag" tabIndex={0}>
+        {t.text}
+      </span>
+    </Tip>
   );
 }
 
@@ -179,6 +194,8 @@ export function RunHeader({ run, sync }: { run: RunDetail; sync: TrainSync }) {
   const rt = realTimeFactor(run.gens);
   const elapsed = useLiveElapsed(run);
   const brain = `${run.layout.inputs.length} → ${run.config.brain.hidden.join(" → ") || "∅"} → ${run.layout.outputs.length}`;
+  const words = learnerWords(s.learner);
+  const perGen = run.config.learner?.type === "reinforcement" ? `${run.config.learner.settings.attempts} attempts per generation.` : `${run.config.population} variations per generation.`;
   const trainMore = async () => {
     setBusy(true);
     setErr(null);
@@ -191,6 +208,7 @@ export function RunHeader({ run, sync }: { run: RunDetail; sync: TrainSync }) {
       <div className="rh-title">
         <RobotPicker />
         <StatusChip status={s.status} />
+        <LearnerTag kind={s.learner} />
       </div>
       <div className="rh-controls">
         {s.status === "running" && (
@@ -232,15 +250,15 @@ export function RunHeader({ run, sync }: { run: RunDetail; sync: TrainSync }) {
       </div>
       {err && <p className="note" style={{ color: "var(--danger)", margin: 0, width: "100%" }}>{err}</p>}
       <div className="rh-stats">
-        <Stat label="generation" value={String(s.generation)} />
+        <Stat label="generation" value={String(s.generation)} tip={words.generation} />
         <Stat label="training time" value={formatDuration(elapsed)} />
         {run.config.courses_per_gen > 0 && <Stat label="difficulty" value={s.difficulty.toFixed(2)} tip="How hard the generated terrain it practises on is now, 0–1" />}
         {rt !== null ? (
-          <Stat label="practice per second" value={practicePerSecond(rt)} tip={`All variations together practise ${formatFactor(rt)} faster than real time (physics steps per second: ${g ? formatRate(g.steps_per_sec) : "—"})`} />
+          <Stat label="practice per second" value={practicePerSecond(rt)} tip={words.practiceTip(formatFactor(rt), g ? formatRate(g.steps_per_sec) : "—")} />
         ) : (
           <Stat label="physics steps / s" value={g ? formatRate(g.steps_per_sec) : "—"} />
         )}
-        <Stat label="brain size" value={brain} tip={`Inputs → hidden layers → outputs. ${run.config.population} variations per generation.`} />
+        <Stat label="brain size" value={brain} tip={`Inputs → hidden layers → outputs. ${perGen}`} />
       </div>
     </div>
   );

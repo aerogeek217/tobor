@@ -40,6 +40,7 @@ import { robotScale } from "../src/model/robot";
 import { acceptWebSocket, type MockSocket } from "./wsServer";
 import { estimateBodyPlan, FALLBACK_BODY_DEFAULTS, MAX_BODY_BUDGET, MAX_BODY_RANGE } from "../src/model/body";
 import { tunedRun, type TunedRun } from "./morph";
+import { copyReinforcement, FALLBACK_REINFORCEMENT_DEFAULTS, learnerKind, reinforcementOf, validateReinforcement } from "../src/model/learner";
 import { completionChance, courseDifficulty, episodeOutcome, generateCourse, hash, mirrorCourse, MockMovers, rng, skillAt, synthReplay } from "./sim";
 
 const PORT = Number(process.env.TOBOR_MOCK_PORT ?? 7727);
@@ -61,12 +62,12 @@ const courses = new Map<string, CourseSpec>(loadDir<CourseSpec>("courses").map((
 const DEFAULTS: TrainConfig = {
   seed: 1,
   brain: { hidden: [32, 32], clock_hz: 1.5 },
-  population: 512,
+  population: 256,
   sigma: 0.08,
   learning_rate: 0.02,
   weight_decay: 0.002,
   courses_per_gen: 6,
-  terrain: { features: STATIC_TERRAIN_FEATURES.slice(), course_length_scales: 30, start_difficulty: 0, max_difficulty: 1, auto_curriculum: true },
+  terrain: { features: STATIC_TERRAIN_FEATURES.slice(), course_length_scales: 15, start_difficulty: 0, max_difficulty: 1, auto_curriculum: true },
   use_library_courses: true,
   // null = the courses whose role is "train" (the client always sends a list).
   practice_courses: null,
@@ -75,9 +76,13 @@ const DEFAULTS: TrainConfig = {
   fitness: { finish_bonus: 1, speed_bonus: 0.5, effort_penalty: 0.05, fall_penalty: 0.1, posture_penalty: 4, slip_penalty: 2, smoothness_penalty: 1 },
   randomization: { motor_strength: 0.1, friction: 0.2, sensor_noise: 0.02 },
   body: null,
+  learner: { type: "evolution" },
   eval_every: 10,
   checkpoint_every: 10,
 };
+
+/** `ReinforcementConfig::default()` (GET /api/reinforcement-defaults). */
+const REINFORCEMENT_DEFAULTS = copyReinforcement(FALLBACK_REINFORCEMENT_DEFAULTS);
 
 /** `BodyTuning::default()` (GET /api/body-defaults). */
 const BODY_DEFAULTS: BodyTuning = JSON.parse(JSON.stringify(FALLBACK_BODY_DEFAULTS)) as BodyTuning;
@@ -158,6 +163,7 @@ function newRun(robot: RobotSpec, config: TrainConfig, createdAt = Date.now() / 
         champion_completion: null,
         robot_current: true,
         tunes_body: config.body !== null,
+        learner: learnerKind(config.learner),
       },
       config,
       robot: JSON.parse(JSON.stringify(robot)) as RobotSpec,
@@ -208,6 +214,31 @@ function step(run: Run): ServerMsg[] {
   const gaitDiv = 1 + cfg.fitness.posture_penalty * 0.5 * (1 - skill) + cfg.fitness.slip_penalty * 0.3 * (1 - skill) + cfg.fitness.smoothness_penalty * 0.25 * (1 - skill);
   const champFit = (progress + champComp * (cfg.fitness.finish_bonus + cfg.fitness.speed_bonus * 0.4 * skill)) / gaitDiv - cfg.fitness.effort_penalty * 0.4;
   const sps = 405_000 + noise() * 30_000;
+  // Step by step (train.rs, `Learner::Reinforcement`): the generation's
+  // statistics are over its `attempts` nudged attempts. The nudged brain does
+  // a little worse than the brain without nudges on average, the luckiest
+  // attempt better; the spread narrows as the nudges are learned smaller.
+  const rl = reinforcementOf(cfg.learner);
+  if (rl) {
+    const spread = 0.35 * (1 - skill) + 0.08;
+    const stats: GenStats = {
+      run_id: d.summary.id,
+      generation: g,
+      elapsed_secs: d.summary.elapsed_secs + SIM_SECS_PER_GEN * (0.9 + 0.2 * r()),
+      fitness_best: champFit + spread + Math.abs(noise()) * 0.08,
+      fitness_mean: champFit - spread * 0.6 + noise() * 0.03,
+      fitness_median: champFit - spread * 0.5 + noise() * 0.03,
+      champion_fitness: champFit,
+      champion_completion: champComp,
+      population_completion: Math.max(0, Math.min(1, comp * (0.75 + 0.2 * skill) + noise() * 0.04)),
+      difficulty: diff,
+      episodes: rl.attempts,
+      sim_steps: sps * SIM_SECS_PER_GEN,
+      steps_per_sec: sps,
+      sim_secs: rl.attempts * (4 + 8 * skill) * (0.9 + 0.2 * r()),
+    };
+    return finishStep(run, stats, champComp);
+  }
   const stats: GenStats = {
     run_id: d.summary.id,
     generation: g,
@@ -225,6 +256,15 @@ function step(run: Run): ServerMsg[] {
     // Every attempt's simulated seconds: population × courses × ~4–12 s each.
     sim_secs: cfg.population * perGen * (4 + 8 * skill) * (0.9 + 0.2 * r()),
   };
+  return finishStep(run, stats, champComp);
+}
+
+/** Record a generation's statistics: curriculum, checkpoints and evaluations. */
+function finishStep(run: Run, stats: GenStats, champComp: number): ServerMsg[] {
+  const d = run.detail;
+  const cfg = d.config;
+  const g = stats.generation;
+  const diff = stats.difficulty;
   d.gens.push(stats);
   d.summary = { ...d.summary, generation: g, elapsed_secs: stats.elapsed_secs, difficulty: diff, champion_completion: champComp };
   const out: ServerMsg[] = [{ type: "gen", stats }];
@@ -357,6 +397,20 @@ if (!START_EMPTY) {
   }
 }
 
+// A finished brain trained step by step, so both kinds are listed.
+if (!START_EMPTY) {
+  const walker = robots.get("walker");
+  if (walker) {
+    const run = newRun(walker, { ...DEFAULTS, learner: { type: "reinforcement", settings: copyReinforcement(REINFORCEMENT_DEFAULTS) } }, Date.now() / 1000 - 1 * 3600);
+    run.detail.summary.id = "demo-walker-steps";
+    run.seed = hash("demo-walker-steps");
+    initRun(run);
+    for (let i = 0; i < 200; i++) step(run);
+    run.detail.summary.status = "stopped";
+    runs.set(run.detail.summary.id, run);
+  }
+}
+
 // ------------------------------------------------------------------ replays
 
 function resolveCourse(ref: CourseRef, run: Run): CourseSpec | null {
@@ -393,8 +447,17 @@ function handleReplay(sock: MockSocket, m: Extract<ClientMsg, { type: "replay_re
   const difficulty = m.course.type === "generated" ? m.course.params.difficulty : m.course.type === "run_generated" ? m.course.difficulty : courseDifficulty(course, scale);
   const count = m.who.type === "champion" ? 1 : Math.max(1, Math.min(512, m.who.count));
   const r = rng(hash("swarm", gen, m.run_id));
+  // Step by step: the others are the same brain with nudges, which mostly cost
+  // it a little (and less as it learns smaller nudges); evolution's variations
+  // spread wider.
+  const nudged = d.summary.learner === "reinforcement";
   const members = Array.from({ length: count }, (_, i) => ({
-    skill: i === 0 ? skill : Math.max(0, Math.min(0.995, skill - Math.abs((r() - 0.3) * 0.35) * (0.3 + skill))),
+    skill:
+      i === 0
+        ? skill
+        : nudged
+          ? Math.max(0, Math.min(0.995, skill - Math.abs((r() - 0.4) * 0.25) * (1.1 - skill)))
+          : Math.max(0, Math.min(0.995, skill - Math.abs((r() - 0.3) * 0.35) * (0.3 + skill))),
     memberSeed: i,
   }));
   const unseen = m.course.type !== "library" || course.role === "test";
@@ -503,16 +566,22 @@ function validateStart(robotId: string, cfg: TrainConfig): Issue[] {
   const issues: Issue[] = [];
   const bad = (message: string) => issues.push({ severity: "error", target: { type: "config" }, message });
   if (!robots.has(robotId)) issues.push({ severity: "error", target: { type: "robot" }, message: `No robot "${robotId}" in the library.` });
-  if (cfg.population < 2 || cfg.population % 2 !== 0) bad("Population must be even and at least 2.");
-  if (cfg.population > 8192) bad("Population is limited to 8192.");
   if (!cfg.terrain.features.length) bad("Choose at least one terrain feature.");
-  if (cfg.sigma <= 0) bad("Sigma must be positive.");
   if (cfg.eval_every < 1 || cfg.checkpoint_every < 1) bad("Evaluation and checkpoint intervals must be at least 1.");
   if (cfg.terrain.start_difficulty > cfg.terrain.max_difficulty) bad("Start difficulty is above the maximum difficulty.");
   const unknown = (cfg.practice_courses ?? []).filter((id) => !courses.has(id));
   if (unknown.length) bad(`No saved course ${unknown.map((u) => `"${u}"`).join(", ")}.`);
   if (cfg.courses_per_gen < 0) bad("Courses per generation cannot be negative.");
   if (cfg.courses_per_gen === 0 && !(cfg.practice_courses && cfg.practice_courses.length)) bad("With generated terrain off it needs at least one saved course to practise on.");
+  const rl = reinforcementOf(cfg.learner);
+  if (rl) {
+    // The real server's checks (validate.rs), in the interface's words.
+    for (const p of validateReinforcement(rl, cfg.body !== null)) bad(p.message);
+  } else {
+    if (cfg.population < 2 || cfg.population % 2 !== 0) bad("Population must be even and at least 2.");
+    if (cfg.population > 8192) bad("Population is limited to 8192.");
+    if (cfg.sigma <= 0) bad("Sigma must be positive.");
+  }
   const b = cfg.body;
   if (b) {
     if (!(b.range > 0 && b.range <= MAX_BODY_RANGE)) bad(`How far a value may move must be above 0 and at most ${MAX_BODY_RANGE * 100} %.`);
@@ -663,6 +732,8 @@ const server = createServer((req, res) => {
         return void readBody(req).then((p) => json(res, 200, generateCourse(p as Parameters<typeof generateCourse>[0])));
       case "train-defaults":
         return json(res, 200, DEFAULTS);
+      case "reinforcement-defaults":
+        return json(res, 200, REINFORCEMENT_DEFAULTS);
       case "body-defaults":
         return json(res, 200, BODY_DEFAULTS);
       case "body-plan":

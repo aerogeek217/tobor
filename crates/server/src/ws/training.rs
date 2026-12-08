@@ -224,6 +224,7 @@ fn compute(
         generation: u32,
         body_values: Option<Vec<f32>>,
         body_step: f32,
+        nudges: Option<Vec<f32>>,
     }
     // `None` on an active run = its live champion; otherwise a checkpoint.
     let live = if generation.is_none() {
@@ -240,6 +241,7 @@ fn compute(
             generation: champ.generation,
             body_values: champ.body_values.clone(),
             body_step: champ.body_step,
+            nudges: champ.nudges.clone(),
         },
         _ => {
             let cp = state.runs.checkpoint(run_id, generation)?;
@@ -249,6 +251,7 @@ fn compute(
                 generation: cp.generation(),
                 body_values: cp.body_values(),
                 body_step: cp.body_step(),
+                nudges: cp.nudges(),
                 robot: cp.robot().clone(),
                 config: cp.config().clone(),
             }
@@ -269,6 +272,7 @@ fn compute(
         brain: &src.brain,
         config: &src.config,
         sigma: src.sigma,
+        nudges: src.nudges.as_deref(),
         course: &course,
         who,
         body: src.body_values.as_deref().map(|values| tobor_train::ReplayBody {

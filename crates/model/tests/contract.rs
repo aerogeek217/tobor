@@ -490,3 +490,49 @@ fn box_shaped_moving_parts() {
     assert!(validate_course(&far).iter().any(|i| i.message.contains("out of range")));
 }
 
+#[test]
+fn the_second_learner_is_optional_and_validated() {
+    // Configs written before the field existed are evolution.
+    let mut json = serde_json::to_value(TrainConfig::default()).unwrap();
+    assert_eq!(json["learner"]["type"], "evolution");
+    json.as_object_mut().unwrap().remove("learner");
+    let old: TrainConfig = serde_json::from_value(json).unwrap();
+    assert_eq!(old.learner, Learner::Evolution);
+    assert_eq!(old.learner.kind(), LearnerKind::Evolution);
+
+    let mut c = TrainConfig::default();
+    c.learner = Learner::Reinforcement {
+        settings: ReinforcementConfig::default(),
+    };
+    assert_eq!(validate_train_config(&c), vec![], "the defaults are valid");
+    assert_eq!(c.learner.kind(), LearnerKind::Reinforcement);
+    let json = serde_json::to_value(&c).unwrap();
+    assert_eq!(json["learner"]["type"], "reinforcement");
+    assert_eq!(json["learner"]["settings"]["attempts"], 128);
+    assert_eq!(serde_json::from_value::<TrainConfig>(json).unwrap(), c);
+    assert_eq!(serde_json::to_value(LearnerKind::Reinforcement).unwrap(), "reinforcement");
+
+    let errors = |f: &dyn Fn(&mut TrainConfig, &mut ReinforcementConfig)| {
+        let mut c = TrainConfig::default();
+        let mut s = ReinforcementConfig::default();
+        f(&mut c, &mut s);
+        c.learner = Learner::Reinforcement { settings: s };
+        validate_train_config(&c).len()
+    };
+    assert_eq!(errors(&|_, _| {}), 0);
+    assert!(errors(&|c, _| c.body = Some(BodyTuning::default())) > 0, "body tuning needs evolution");
+    assert!(errors(&|_, s| s.attempts = 2) > 0);
+    assert!(errors(&|_, s| s.learning_rate = 0.0) > 0);
+    assert!(errors(&|_, s| s.action_noise = -1.0) > 0);
+    assert!(errors(&|_, s| s.horizon_secs = 0.0) > 0);
+    assert!(errors(&|_, s| s.gae_lambda = 1.5) > 0);
+    assert!(errors(&|_, s| s.clip = 0.0) > 0);
+    assert!(errors(&|_, s| s.epochs = 0) > 0);
+    assert!(errors(&|_, s| s.minibatch = 1) > 0);
+    assert!(errors(&|_, s| s.value_hidden = vec![0]) > 0);
+    // Evolution with body tuning is still fine.
+    let mut e = TrainConfig::default();
+    e.body = Some(BodyTuning::default());
+    assert_eq!(validate_train_config(&e), vec![]);
+}
+

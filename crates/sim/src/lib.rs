@@ -133,7 +133,7 @@ mod episode;
 mod rng;
 
 pub use blueprint::{CourseBlueprint, RobotBlueprint};
-pub use episode::Episode;
+pub use episode::{Episode, RunningSums};
 #[cfg(feature = "backend-rapier")]
 pub use rapier2d;
 #[cfg(all(feature = "backend-physics", not(feature = "backend-rapier")))]

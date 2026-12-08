@@ -85,6 +85,7 @@
 
 pub mod curriculum;
 pub mod gait;
+pub mod reinforce;
 mod replay;
 mod rollout;
 pub mod seeds;

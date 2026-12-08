@@ -158,6 +158,52 @@ impl Mlp {
         }
     }
 
+    /// Like [`Mlp::forward_trace`], but the last layer is linear (`W · x + b`,
+    /// no tanh): the shape of a value estimator. Hidden layers are exactly
+    /// those of `forward_trace`.
+    pub fn forward_trace_linear(&self, params: &[f32], input: &[f32], activations: &mut [f32]) {
+        self.check(params, input);
+        assert_eq!(activations.len(), self.activation_count(), "activations length");
+        activations[..self.sizes[0]].copy_from_slice(input);
+        let mut start = 0;
+        let last = self.n_layers() - 1;
+        for l in 0..self.n_layers() {
+            let (n_in, n_out) = (self.sizes[l], self.sizes[l + 1]);
+            let (done, rest) = activations.split_at_mut(start + n_in);
+            let (w, b) = self.layer_params(params, l);
+            if l == last {
+                affine(w, b, &done[start..], &mut rest[..n_out]);
+            } else {
+                layer(w, b, &done[start..], &mut rest[..n_out]);
+            }
+            start += n_in;
+        }
+    }
+
+    /// Index of weight layer `l`'s first parameter in the flat vector.
+    pub fn layer_offset(&self, l: usize) -> usize {
+        self.offsets[l]
+    }
+
+    /// Like [`Mlp::init_params`], with the output layer's weights scaled by
+    /// `out_scale` instead of 0.5 (and a different stream for `seed`).
+    pub fn init_params_scaled(&self, seed: u64, out_scale: f32) -> Vec<f32> {
+        let mut rng = SplitMix64::new(crate::rng::derive_key(&[seed, 0x5CA1]));
+        let mut p = vec![0.0; self.param_count()];
+        for l in 0..self.n_layers() {
+            let (n_in, n_out) = (self.sizes[l], self.sizes[l + 1]);
+            let mut std = 1.0 / (n_in.max(1) as f32).sqrt();
+            if l + 1 == self.n_layers() {
+                std *= out_scale;
+            }
+            let start = self.offsets[l];
+            for w in &mut p[start..start + n_in * n_out] {
+                *w = rng.next_normal() * std;
+            }
+        }
+        p
+    }
+
     /// Small random parameters suitable as an ES starting mean, deterministic
     /// in `seed`.
     ///
@@ -292,6 +338,23 @@ fn layer(w: &[f32], b: &[f32], x: &[f32], y: &mut [f32]) {
     tanh_slice(y);
 }
 
+/// `y = W·x + b` (no activation), the same dot products as [`layer`].
+#[inline(always)]
+fn affine(w: &[f32], b: &[f32], x: &[f32], y: &mut [f32]) {
+    let n_in = x.len();
+    debug_assert_eq!(w.len(), n_in * y.len());
+    if n_in == 0 {
+        y.copy_from_slice(b);
+        return;
+    }
+    let (xc, xr) = x.as_chunks::<8>();
+    let nt = xr.len();
+    let xt: [f32; 8] = std::array::from_fn(|k| if k < nt { xr[k] } else { 0.0 });
+    for ((yo, row), &bo) in y.iter_mut().zip(w.chunks_exact(n_in)).zip(b) {
+        *yo = dot_rows([row], xc, &xt, nt)[0] + bo;
+    }
+}
+
 /// Applies [`tanh`] in place, eight lanes at a time.
 #[inline(always)]
 fn tanh_slice(y: &mut [f32]) {
@@ -310,7 +373,7 @@ fn tanh_slice(y: &mut [f32]) {
 }
 
 #[inline(always)]
-fn tanh8(x: [f32; 8]) -> [f32; 8] {
+pub(crate) fn tanh8(x: [f32; 8]) -> [f32; 8] {
     let mut r = [0.0f32; 8];
     for k in 0..8 {
         r[k] = tanh(x[k]);

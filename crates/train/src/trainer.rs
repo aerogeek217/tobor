@@ -1,6 +1,7 @@
 //! [`Trainer`] (one run in memory) and [`Checkpoint`].
 
 use crate::curriculum::Curriculum;
+use crate::reinforce::{self, AttemptCtx, RoundDiagnostics};
 use crate::rollout::{Rollout, Worker};
 use crate::seeds;
 use crate::{TrainError, episode_fitness};
@@ -9,11 +10,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
-use tobor_brain::{EsConfig, Mlp, OpenAiEs, Optimizer, OptimizerState, restore_optimizer};
+use tobor_brain::{EsConfig, Mlp, OpenAiEs, Optimizer, OptimizerState, Ppo, PpoState, restore_optimizer};
 use tobor_model::{
     BodyStats, BrainSnapshot, CourseRole, CourseScore, CourseSpec, EpisodeResult, EvalStats, GenParams,
-    GenStats, IoLayout, Issue, IssueTarget, Randomization, RobotSpec, SetScore, Severity,
-    TrainConfig, has_errors, io_layout, validate_course, validate_robot, validate_train_config,
+    GenStats, IoLayout, Issue, IssueTarget, Learner, Randomization, ReinforcementConfig, RobotSpec, SetScore,
+    Severity, TrainConfig, has_errors, io_layout, validate_course, validate_robot, validate_train_config,
 };
 use tobor_morph::Morph;
 use tobor_sim::{CourseBlueprint, EpisodeOptions, RobotBlueprint};
@@ -143,7 +144,13 @@ pub struct Checkpoint {
     /// Generations completed.
     generation: u32,
     curriculum: Curriculum,
-    optimizer: OptimizerState,
+    /// The evolution strategy's state; absent for a reinforcement run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    optimizer: Option<OptimizerState>,
+    /// The reinforcement learner's state (both networks and their
+    /// optimisers); absent for an evolution run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reinforcement: Option<PpoState>,
     elapsed_secs: f64,
     /// [`BODY_STEP`] when the run was created, for runs that tune their
     /// body; absent otherwise (and in checkpoints written before body
@@ -184,13 +191,25 @@ impl Checkpoint {
     }
 
     /// The optimiser's mean: brain parameters, then any body coordinates.
+    /// For a reinforcement run, the policy's parameters.
     fn mean(&self) -> Vec<f32> {
-        match &self.optimizer {
-            OptimizerState::OpenAiEs(s) => s.mean.clone(),
-            other => restore_optimizer(other.clone())
+        match (&self.optimizer, &self.reinforcement) {
+            (Some(OptimizerState::OpenAiEs(s)), _) => s.mean.clone(),
+            (Some(other), _) => restore_optimizer(other.clone())
                 .map(|o| o.mean().to_vec())
                 .unwrap_or_default(),
+            (None, Some(r)) => r.policy.clone(),
+            (None, None) => Vec::new(),
         }
+    }
+
+    /// The spread of the random nudges per output (`exp(log_std)`), for a
+    /// reinforcement run: what a swarm replay adds to the champion's
+    /// commands. `None` for evolution.
+    pub fn nudges(&self) -> Option<Vec<f32>> {
+        self.reinforcement
+            .as_ref()
+            .map(|r| r.log_std.iter().map(|l| l.exp()).collect())
     }
 
     fn n_brain(&self) -> usize {
@@ -233,13 +252,39 @@ impl Checkpoint {
         Some(Morph::new(&self.robot, tuning).body(&self.body_values()?))
     }
 
-    /// Current perturbation σ (for swarm replays).
+    /// Current perturbation σ (for swarm replays of an evolution run). For
+    /// a reinforcement run, the mean spread of its nudges (see
+    /// [`Self::nudges`]).
     pub fn sigma(&self) -> f32 {
-        match &self.optimizer {
-            OptimizerState::OpenAiEs(s) => s.sigma,
+        match (&self.optimizer, &self.reinforcement) {
+            (Some(OptimizerState::OpenAiEs(s)), _) => s.sigma,
+            (None, Some(r)) => mean_spread(&r.log_std),
             _ => self.config.sigma,
         }
     }
+}
+
+/// Mean of `exp(log_std)`.
+fn mean_spread(log_std: &[f32]) -> f32 {
+    if log_std.is_empty() {
+        return 0.0;
+    }
+    (log_std.iter().map(|l| l.exp() as f64).sum::<f64>() / log_std.len() as f64) as f32
+}
+
+/// The reinforcement learner's side of a [`Trainer`].
+struct Reinforce {
+    ppo: Ppo,
+    state: PpoState,
+    settings: ReinforcementConfig,
+    last: Option<RoundDiagnostics>,
+}
+
+/// How a [`Trainer`] learns (`TrainConfig::learner`).
+#[allow(clippy::large_enum_variant)] // one per trainer
+enum Engine {
+    Evolution(OpenAiEs),
+    Reinforcement(Box<Reinforce>),
 }
 
 struct LibEntry {
@@ -286,7 +331,7 @@ pub struct Trainer {
     /// `Some` when the run tunes its body (`config.body`).
     body: Option<BodyTuner>,
     mlp: Mlp,
-    es: OpenAiEs,
+    engine: Engine,
     curriculum: Curriculum,
     generation: u32,
     elapsed: f64,
@@ -391,11 +436,33 @@ impl Trainer {
         library: Vec<CourseSpec>,
     ) -> Result<Self, TrainError> {
         let parts = build_parts(&robot, &config)?;
-        let body = BodyTuner::new(&robot, &config, parts.mlp.param_count(), BODY_STEP);
-        let mut init = parts.mlp.init_params(seeds::init_seed(config.seed));
-        // Body coordinates start at 0: the design.
-        init.resize(optimiser_dim(&parts, &body), 0.0);
-        let es = OpenAiEs::new(init, EsConfig::from(&config), seeds::es_seed(config.seed));
+        let (body, engine) = match &config.learner {
+            Learner::Evolution => {
+                let body = BodyTuner::new(&robot, &config, parts.mlp.param_count(), BODY_STEP);
+                let mut init = parts.mlp.init_params(seeds::init_seed(config.seed));
+                // Body coordinates start at 0: the design.
+                init.resize(optimiser_dim(&parts, &body), 0.0);
+                let es = OpenAiEs::new(init, EsConfig::from(&config), seeds::es_seed(config.seed));
+                (body, Engine::Evolution(es))
+            }
+            Learner::Reinforcement { settings } => {
+                // Validation rejects body tuning with this learner.
+                let ppo = reinforce::ppo_for(&parts.mlp, settings);
+                // The same untrained brain evolution starts from.
+                let policy = parts.mlp.init_params(seeds::init_seed(config.seed));
+                let value = ppo
+                    .value
+                    .init_params_scaled(seeds::value_init_seed(config.seed), reinforce::VALUE_OUT_INIT);
+                let state = ppo.init_state(policy, value, settings.action_noise, seeds::shuffle_seed(config.seed));
+                let r = Reinforce {
+                    ppo,
+                    state,
+                    settings: settings.clone(),
+                    last: None,
+                };
+                (None, Engine::Reinforcement(Box::new(r)))
+            }
+        };
         let curriculum = Curriculum::new(&config.terrain);
         let t = Self::assemble(
             run_id.to_string(),
@@ -404,7 +471,7 @@ impl Trainer {
             library,
             parts,
             body,
-            es,
+            engine,
             curriculum,
             0,
             0.0,
@@ -451,6 +518,7 @@ impl Trainer {
             generation,
             curriculum,
             optimizer,
+            reinforcement,
             elapsed_secs,
             body_step,
             ..
@@ -460,35 +528,60 @@ impl Trainer {
         if !(step.is_finite() && step > 0.0) {
             return bad("body step is invalid".into());
         }
-        let body = BodyTuner::new(&robot, &config, parts.mlp.param_count(), step);
-        let es = match OpenAiEs::restore(optimizer) {
-            Ok(es) => es,
-            Err(e) => return bad(e.to_string()),
+        let (body, engine) = match (&config.learner, optimizer, reinforcement) {
+            (Learner::Evolution, Some(optimizer), None) => {
+                let body = BodyTuner::new(&robot, &config, parts.mlp.param_count(), step);
+                let es = match OpenAiEs::restore(optimizer) {
+                    Ok(es) => es,
+                    Err(e) => return bad(e.to_string()),
+                };
+                if es.dim() != optimiser_dim(&parts, &body) {
+                    return bad(match &body {
+                        None => format!(
+                            "optimiser has {} parameters, the brain needs {}",
+                            es.dim(),
+                            parts.mlp.param_count()
+                        ),
+                        Some(b) => format!(
+                            "optimiser has {} parameters, the brain and body need {} + {}",
+                            es.dim(),
+                            parts.mlp.param_count(),
+                            b.n_values()
+                        ),
+                    });
+                }
+                if es.population() != config.population as usize {
+                    return bad("optimiser population differs from the config".into());
+                }
+                if es.generation() != generation {
+                    return bad(format!(
+                        "optimiser is at generation {}, checkpoint says {generation}",
+                        es.generation()
+                    ));
+                }
+                (body, Engine::Evolution(es))
+            }
+            (Learner::Reinforcement { settings }, None, Some(state)) => {
+                let ppo = reinforce::ppo_for(&parts.mlp, settings);
+                if let Err(e) = state.validate(&ppo.policy, &ppo.value) {
+                    return bad(e);
+                }
+                if state.updates != generation {
+                    return bad(format!(
+                        "learner is at round {}, checkpoint says {generation}",
+                        state.updates
+                    ));
+                }
+                let r = Reinforce {
+                    ppo,
+                    state,
+                    settings: settings.clone(),
+                    last: None,
+                };
+                (None, Engine::Reinforcement(Box::new(r)))
+            }
+            _ => return bad("the learner's state does not match the run's learner".into()),
         };
-        if es.dim() != optimiser_dim(&parts, &body) {
-            return bad(match &body {
-                None => format!(
-                    "optimiser has {} parameters, the brain needs {}",
-                    es.dim(),
-                    parts.mlp.param_count()
-                ),
-                Some(b) => format!(
-                    "optimiser has {} parameters, the brain and body need {} + {}",
-                    es.dim(),
-                    parts.mlp.param_count(),
-                    b.n_values()
-                ),
-            });
-        }
-        if es.population() != config.population as usize {
-            return bad("optimiser population differs from the config".into());
-        }
-        if es.generation() != generation {
-            return bad(format!(
-                "optimiser is at generation {}, checkpoint says {generation}",
-                es.generation()
-            ));
-        }
         let c = &curriculum;
         if !(c.level.is_finite()
             && c.smoothed.is_finite()
@@ -508,7 +601,7 @@ impl Trainer {
             library,
             parts,
             body,
-            es,
+            engine,
             curriculum,
             generation,
             elapsed_secs,
@@ -525,7 +618,7 @@ impl Trainer {
         library: Vec<CourseSpec>,
         parts: Parts,
         body: Option<BodyTuner>,
-        es: OpenAiEs,
+        engine: Engine,
         curriculum: Curriculum,
         generation: u32,
         elapsed: f64,
@@ -538,7 +631,7 @@ impl Trainer {
             robot_bp: parts.robot_bp,
             body,
             mlp: parts.mlp,
-            es,
+            engine,
             curriculum,
             generation,
             elapsed,
@@ -630,9 +723,47 @@ impl Trainer {
         &self.curriculum
     }
 
-    /// Current perturbation σ.
+    /// Current perturbation σ. For a reinforcement run, the mean spread of
+    /// its random nudges (see [`Self::nudges`]).
     pub fn sigma(&self) -> f32 {
-        self.es.sigma()
+        match &self.engine {
+            Engine::Evolution(es) => es.sigma(),
+            Engine::Reinforcement(r) => mean_spread(&r.state.log_std),
+        }
+    }
+
+    /// For a reinforcement run, the current spread of the random nudges per
+    /// output (what a swarm replay adds to the champion's commands). `None`
+    /// for evolution.
+    pub fn nudges(&self) -> Option<Vec<f32>> {
+        match &self.engine {
+            Engine::Evolution(_) => None,
+            Engine::Reinforcement(r) => Some(r.state.log_std.iter().map(|l| l.exp()).collect()),
+        }
+    }
+
+    /// Which learner this run uses.
+    pub fn learner(&self) -> tobor_model::LearnerKind {
+        self.config.learner.kind()
+    }
+
+    /// Diagnostics of the last reinforcement round (feedback terms, value
+    /// fit, update statistics); `None` for evolution and before the first
+    /// round of this trainer.
+    pub fn reinforcement_diagnostics(&self) -> Option<RoundDiagnostics> {
+        match &self.engine {
+            Engine::Reinforcement(r) => r.last,
+            Engine::Evolution(_) => None,
+        }
+    }
+
+    /// The optimiser's mean (brain parameters, then any body coordinates),
+    /// or the reinforcement learner's policy parameters.
+    fn mean(&self) -> &[f32] {
+        match &self.engine {
+            Engine::Evolution(es) => es.mean(),
+            Engine::Reinforcement(r) => &r.state.policy,
+        }
     }
 
     /// Training time accumulated in `step` and `evaluate`, seconds.
@@ -640,26 +771,27 @@ impl Trainer {
         self.elapsed as f32
     }
 
-    /// The current champion: the optimiser's mean (its brain part).
+    /// The current champion: the optimiser's mean (its brain part), or the
+    /// reinforcement learner's brain without nudges.
     pub fn champion(&self) -> BrainSnapshot {
         let n = self.mlp.param_count();
-        tobor_brain::snapshot(&self.config.brain, &self.layout, &self.es.mean()[..n])
+        tobor_brain::snapshot(&self.config.brain, &self.layout, &self.mean()[..n])
     }
 
     /// The current champion's body values, when the run tunes its body.
     pub fn champion_body_values(&self) -> Option<Vec<f32>> {
-        self.body.as_ref().map(|b| b.values(self.es.mean()))
+        self.body.as_ref().map(|b| b.values(self.mean()))
     }
 
     /// The current champion's body, when the run tunes its body.
     pub fn champion_body(&self) -> Option<RobotSpec> {
-        self.body.as_ref().map(|b| b.body(self.es.mean()))
+        self.body.as_ref().map(|b| b.body(self.mean()))
     }
 
     /// [`BodyStats`] of the current champion's body, when the run tunes its
     /// body.
     pub fn champion_body_stats(&self) -> Option<BodyStats> {
-        self.body.as_ref().map(|b| b.morph.stats(&b.body(self.es.mean())))
+        self.body.as_ref().map(|b| b.morph.stats(&b.body(self.mean())))
     }
 
     /// How body coordinates map to body values (see [`BODY_STEP`]); what
@@ -681,12 +813,16 @@ impl Trainer {
     /// Blueprint of the current champion's body.
     fn champion_blueprint(&self) -> RobotBlueprint {
         match &self.body {
-            Some(b) => b.blueprint(self.es.mean(), &self.config.brain, &self.robot_bp),
+            Some(b) => b.blueprint(self.mean(), &self.config.brain, &self.robot_bp),
             None => self.robot_bp.clone(),
         }
     }
 
     pub fn checkpoint(&self) -> Checkpoint {
+        let (optimizer, reinforcement) = match &self.engine {
+            Engine::Evolution(es) => (Some(es.save()), None),
+            Engine::Reinforcement(r) => (None, Some(r.state.clone())),
+        };
         Checkpoint {
             format: CHECKPOINT_FORMAT,
             run_id: self.run_id.clone(),
@@ -694,7 +830,8 @@ impl Trainer {
             config: self.config.clone(),
             generation: self.generation,
             curriculum: self.curriculum.clone(),
-            optimizer: self.es.save(),
+            optimizer,
+            reinforcement,
             elapsed_secs: self.elapsed,
             body_step: self.body.as_ref().map(|b| b.step),
         }
@@ -879,6 +1016,175 @@ impl Trainer {
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
+        match self.engine {
+            Engine::Evolution(_) => self.step_evolution(cancel, t0),
+            Engine::Reinforcement(_) => self.step_reinforcement(cancel, t0),
+        }
+    }
+
+    /// The courses of the generation about to run, with their episode
+    /// options: generated (slots 0..K, easiest first) then library (slots
+    /// K..). Returns (courses, options, K, generated courses that could be
+    /// built).
+    #[allow(clippy::type_complexity)]
+    fn round_courses(&mut self) -> (Vec<(u32, CourseBlueprint)>, Vec<EpisodeOptions>, usize, usize) {
+        let gen_index = self.generation;
+        let run_seed = self.config.seed;
+        let gen_params = self.generation_course_params();
+        let k = gen_params.len();
+        let mut courses: Vec<(u32, CourseBlueprint)> = gen_params
+            .par_iter()
+            .enumerate()
+            .filter_map(|(slot, p)| {
+                CourseBlueprint::new(&tobor_terrain::generate(p))
+                    .ok()
+                    .map(|bp| (slot as u32, bp))
+            })
+            .collect();
+        let n_generated = courses.len();
+        for (j, bp) in self.generation_library_blueprints().into_iter().enumerate() {
+            if let Some(bp) = bp {
+                courses.push(((k + j) as u32, bp));
+            }
+        }
+        let scale = self.robot.scale();
+        let opts: Vec<EpisodeOptions> = courses
+            .iter()
+            .map(|(slot, bp)| EpisodeOptions {
+                seed: seeds::episode_seed(run_seed, gen_index, *slot),
+                randomization: self.config.randomization,
+                max_secs: self.config.episode_secs(scale, bp.spec()),
+                terminate: true,
+            })
+            .collect();
+        (courses, opts, k, n_generated)
+    }
+
+    /// One reinforcement round (see [`crate::reinforce`]).
+    fn step_reinforcement(&mut self, cancel: &AtomicBool, t0: Instant) -> Option<GenStats> {
+        let gen_index = self.generation;
+        let level = self.curriculum.level;
+        let (courses, opts, k, n_generated) = self.round_courses();
+        let c = courses.len();
+        let Engine::Reinforcement(r) = &self.engine else {
+            unreachable!("step_reinforcement on an evolution run")
+        };
+        let course_refs: Vec<&CourseBlueprint> = courses.iter().map(|(_, bp)| bp).collect();
+        let max_secs: Vec<f32> = opts.iter().map(|o| o.max_secs).collect();
+        let ctx = AttemptCtx {
+            ppo: &r.ppo,
+            state: &r.state,
+            robot: &self.robot_bp,
+            weights: self.config.fitness,
+            randomization: self.config.randomization,
+            run_seed: self.config.seed,
+            generation: gen_index,
+        };
+        let out = reinforce::run_round(&ctx, r.settings.attempts, &course_refs, &max_secs, &opts, &self.mlp, cancel)?;
+        let rollout_secs = t0.elapsed().as_secs_f32();
+        let prepared = reinforce::prepare(&out.attempts, &r.settings);
+        let mut state = r.state.clone();
+        let update = reinforce::update(&r.ppo, &mut state, &prepared, cancel)?;
+        let update_secs = t0.elapsed().as_secs_f32() - rollout_secs;
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+
+        // Statistics, as for a generation (see `Learner::Reinforcement`).
+        let w = self.config.fitness;
+        let worst = -w.total_penalty() - NON_FINITE_FITNESS_FLOOR;
+        let fit = |res: &EpisodeResult, max_secs: f32| {
+            let f = episode_fitness(res, &w, max_secs);
+            if f.is_finite() { f } else { worst }
+        };
+        let scores = reinforce::attempt_scores(&out.attempts, |i| max_secs[i % c.max(1)], &w, worst);
+        let a = scores.len();
+        let champ = &out.champion;
+        let champ_fit = if c > 0 {
+            (champ.iter().zip(&opts).map(|(o, op)| fit(&o.result, op.max_secs) as f64).sum::<f64>() / c as f64) as f32
+        } else {
+            0.0
+        };
+        let champ_reached = champ.iter().filter(|o| o.result.reached).count();
+        let n_frontier = n_generated.div_ceil(2);
+        let champ_reached_frontier = champ[n_generated - n_frontier..n_generated]
+            .iter()
+            .filter(|o| o.result.reached)
+            .count();
+        let att_reached = out.attempts.iter().filter(|x| x.result.reached).count();
+        let (fitness_best, fitness_mean, fitness_median) = if a > 0 {
+            let mut sorted = scores.clone();
+            sorted.sort_by(f32::total_cmp);
+            let median = if a.is_multiple_of(2) {
+                0.5 * (sorted[a / 2 - 1] + sorted[a / 2])
+            } else {
+                sorted[a / 2]
+            };
+            (
+                sorted[a - 1],
+                (scores.iter().map(|&f| f as f64).sum::<f64>() / a as f64) as f32,
+                median,
+            )
+        } else {
+            (0.0, 0.0, 0.0)
+        };
+        let sim_steps: u64 = out.attempts.iter().map(|x| x.physics_steps).sum::<u64>()
+            + champ.iter().map(|o| o.physics_steps).sum::<u64>();
+        let sim_secs: f64 = out.attempts.iter().map(|x| x.result.secs as f64).sum::<f64>()
+            + champ.iter().map(|o| o.result.secs as f64).sum::<f64>();
+        let diag = RoundDiagnostics {
+            ticks: prepared.log_probs.len() as u64,
+            nudge: mean_spread(&state.log_std),
+            explained_variance: prepared.explained_variance,
+            terms: reinforce::mean_terms(&out.attempts),
+            mean_abs_advantage: if prepared.advantages.is_empty() {
+                0.0
+            } else {
+                (prepared.advantages.iter().map(|x| x.abs() as f64).sum::<f64>() / prepared.advantages.len() as f64)
+                    as f32
+            },
+            update,
+            learning_rate: state.learning_rate.unwrap_or(r.settings.learning_rate),
+            rollout_secs,
+            update_secs,
+        };
+
+        // Commit.
+        if let Engine::Reinforcement(r) = &mut self.engine {
+            r.state = state;
+            r.last = Some(diag);
+        }
+        if k > 0 {
+            let completion_frontier = if n_frontier > 0 {
+                champ_reached_frontier as f32 / n_frontier as f32
+            } else {
+                0.0
+            };
+            self.curriculum.update(completion_frontier);
+        }
+        self.generation += 1;
+        let secs = t0.elapsed().as_secs_f64();
+        self.elapsed += secs;
+        Some(GenStats {
+            run_id: self.run_id.clone(),
+            generation: self.generation,
+            elapsed_secs: self.elapsed as f32,
+            fitness_best,
+            fitness_mean,
+            fitness_median,
+            champion_fitness: champ_fit,
+            champion_completion: if c > 0 { champ_reached as f32 / c as f32 } else { 0.0 },
+            population_completion: if a > 0 { att_reached as f32 / a as f32 } else { 0.0 },
+            difficulty: level,
+            episodes: (a + c) as u32,
+            sim_steps: sim_steps as f64,
+            steps_per_sec: if secs > 0.0 { (sim_steps as f64 / secs) as f32 } else { 0.0 },
+            sim_secs: sim_secs as f32,
+        })
+    }
+
+    /// One evolution generation.
+    fn step_evolution(&mut self, cancel: &AtomicBool, t0: Instant) -> Option<GenStats> {
         let gen_index = self.generation;
         let run_seed = self.config.seed;
         let level = self.curriculum.level;
@@ -913,10 +1219,12 @@ impl Trainer {
             .collect();
 
         // Rollouts: individuals 0..P are candidates, P is the champion.
-        let p = self.es.population();
+        let Engine::Evolution(es) = &self.engine else {
+            unreachable!("step_evolution on a reinforcement run")
+        };
+        let p = es.population();
         let n_ind = p + 1;
         let c = courses.len();
-        let es = &self.es;
         let mlp = &self.mlp;
         let courses_ref = &courses;
         let opts_ref = &opts;
@@ -1013,7 +1321,9 @@ impl Trainer {
 
         // Commit: nothing above has modified `self` observably (the library
         // blueprint cache aside, which does not affect results).
-        self.es.tell(pop_fit);
+        if let Engine::Evolution(es) = &mut self.engine {
+            es.tell(pop_fit);
+        }
         // With no generated courses configured there is no frontier to
         // judge: the level stays where it is (`terrain.start_difficulty`).
         if k > 0 {
@@ -1058,7 +1368,7 @@ impl Trainer {
         let t0 = Instant::now();
         let tests = self.test_courses();
         let practice = self.practice_eval_courses();
-        let mean = self.es.mean().to_vec();
+        let mean = self.mean().to_vec();
         let mlp = &self.mlp;
         let champion_bp = self.champion_blueprint();
         let robot = &champion_bp;
@@ -1164,7 +1474,7 @@ impl Trainer {
         let champion_bp = self.champion_blueprint();
         let robot = &champion_bp;
         let extra = self.body_value_count();
-        let mean = self.es.mean();
+        let mean = self.mean();
         let scale = self.robot.scale();
         let config = &self.config;
         self.validation

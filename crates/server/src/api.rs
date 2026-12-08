@@ -14,8 +14,8 @@ use axum::{Json, Router};
 use serde::de::DeserializeOwned;
 use std::sync::Arc;
 use tobor_model::{
-    ApiError, BodyPlan, BodyPlanRequest, BodyTuning, CourseSpec, GenParams, Issue, RobotSpec, Severity,
-    TrainConfig, validate_course, validate_robot,
+    ApiError, BodyPlan, BodyPlanRequest, BodyTuning, CourseSpec, GenParams, Issue, ReinforcementConfig, RobotSpec,
+    Severity, TrainConfig, validate_course, validate_robot,
 };
 
 /// Largest accepted request body (a maximal course is well under this).
@@ -82,6 +82,7 @@ pub fn router() -> Router<AppState> {
         .route("/generate-course", axum::routing::post(generate_course))
         .route("/train-defaults", get(train_defaults))
         .route("/body-defaults", get(body_defaults))
+        .route("/reinforcement-defaults", get(reinforcement_defaults))
         .route("/body-plan", axum::routing::post(body_plan))
         .route("/runs", get(list_runs))
         .route("/runs/{id}", get(get_run).delete(delete_run))
@@ -284,6 +285,11 @@ async fn train_defaults() -> Json<TrainConfig> {
 
 async fn body_defaults() -> Json<BodyTuning> {
     Json(BodyTuning::default())
+}
+
+/// The starting values for `Learner::Reinforcement`.
+async fn reinforcement_defaults() -> Json<ReinforcementConfig> {
+    Json(ReinforcementConfig::default())
 }
 
 /// What a tuning would change on a robot. The robot must be valid (422 with

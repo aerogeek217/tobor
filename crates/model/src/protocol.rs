@@ -13,6 +13,7 @@
 //! | `GET /train-defaults` | → `TrainConfig` |
 //! | `GET /body-defaults` | → `BodyTuning` (the starting values for `TrainConfig::body`) |
 //! | `POST /body-plan` | `BodyPlanRequest` → `BodyPlan` (what a tuning would change; nothing is saved) |
+//! | `GET /reinforcement-defaults` | → `ReinforcementConfig` (the starting values for `Learner::Reinforcement`) |
 //! | `GET /runs` | → `RunSummary[]` |
 //! | `GET /runs/{id}` | → `RunDetail` |
 //! | `DELETE /runs/{id}` | → 204 |
@@ -235,8 +236,10 @@ pub enum CourseRef {
 pub enum ReplayWho {
     /// The champion alone, with neuron activations.
     Champion,
-    /// `count` individuals sampled from the population around the champion
-    /// (the champion is always robot 0), positions only.
+    /// `count` robots, positions only; the champion is always robot 0. For
+    /// evolution the others are individuals sampled from the population
+    /// around the champion; for reinforcement they are the champion's brain
+    /// with its random nudges.
     Swarm { count: u32 },
 }
 

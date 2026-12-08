@@ -39,16 +39,19 @@ export function robotTraining(robotId: string, runs: RunSummary[]): RobotTrainin
 
 const pctText = (v: number) => `${Math.round(v * 100)}%`;
 
+/** " step by step" after the verb when a brain did not learn by evolution (the default is not called out). */
+const how = (r: RunSummary) => (r.learner === "reinforcement" ? " step by step" : "");
+
 /** Full sentence, e.g. "Trained · 120 generations · reaches the goal on 84% of new terrain". */
 export function trainingText(t: RobotTraining): string {
   switch (t.kind) {
     case "untrained":
       return "Untrained";
     case "training":
-      return `${t.run.status === "paused" ? "Training paused" : "Training now"} · generation ${t.run.generation}`;
+      return `${t.run.status === "paused" ? "Training paused" : "Training now"}${how(t.run)} · generation ${t.run.generation}`;
     case "trained": {
       const v = t.run.validation_completion;
-      return `Trained · ${t.run.generation} generations${v !== null && v !== undefined ? ` · reaches the goal on ${pctText(v)} of new terrain` : ""}`;
+      return `Trained${how(t.run)} · ${t.run.generation} generations${v !== null && v !== undefined ? ` · reaches the goal on ${pctText(v)} of new terrain` : ""}`;
     }
     case "stale":
       return "Trained on an earlier version of this body";
@@ -61,10 +64,10 @@ export function trainingShort(t: RobotTraining): string {
     case "untrained":
       return "untrained";
     case "training":
-      return `training · gen ${t.run.generation}`;
+      return `training${how(t.run)} · gen ${t.run.generation}`;
     case "trained": {
       const v = t.run.validation_completion;
-      return v !== null && v !== undefined ? `trained · ${pctText(v)} new terrain` : "trained";
+      return v !== null && v !== undefined ? `trained${how(t.run)} · ${pctText(v)} new terrain` : `trained${how(t.run)}`;
     }
     case "stale":
       return "trained on an earlier body";
@@ -81,7 +84,16 @@ export function pickBrainFor(robotId: string, runs: RunSummary[]): RunSummary | 
 }
 
 /** Row wording for a brain, shared by Train's list and Run's picker. */
-export function brainRow(r: RunSummary): { when: string; generations: string; newTerrain: string | null; state: string | null; earlierBody: boolean; tunedBody: boolean } {
+export function brainRow(r: RunSummary): {
+  when: string;
+  generations: string;
+  newTerrain: string | null;
+  state: string | null;
+  earlierBody: boolean;
+  tunedBody: boolean;
+  /** How it learned, when not by evolution ("step by step"); null for evolution. */
+  learned: string | null;
+} {
   const when = new Date(r.created_at * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
   const v = r.validation_completion;
   return {
@@ -92,10 +104,11 @@ export function brainRow(r: RunSummary): { when: string; generations: string; ne
     earlierBody: r.robot_current === false,
     /** Training also tuned the body's proportions. */
     tunedBody: r.tunes_body === true,
+    learned: r.learner === "reinforcement" ? "step by step" : null,
   };
 }
 
 export function brainRowText(r: RunSummary): string {
   const b = brainRow(r);
-  return [b.when, b.generations, b.newTerrain, b.state, b.tunedBody ? "tuned body" : null, b.earlierBody ? "earlier body" : null].filter(Boolean).join(" · ");
+  return [b.when, b.generations, b.learned, b.newTerrain, b.state, b.tunedBody ? "tuned body" : null, b.earlierBody ? "earlier body" : null].filter(Boolean).join(" · ");
 }

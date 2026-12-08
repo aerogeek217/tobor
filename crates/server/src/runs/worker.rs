@@ -111,6 +111,7 @@ impl Worker {
             body_values: self.trainer.champion_body_values(),
             body: self.trainer.champion_body(),
             body_step: self.trainer.checkpoint_body_step(),
+            nudges: self.trainer.nudges(),
         };
         *lock(&self.shared.champion) = Some(Arc::new(c));
     }

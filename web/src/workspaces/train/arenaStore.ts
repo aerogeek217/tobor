@@ -8,7 +8,7 @@
 // tab makes its own. Components get theirs from `ArenaContext`.
 import { createContext, useContext } from "react";
 import { create, type StoreApi, type UseBoundStore } from "zustand";
-import type { CourseRef, ReplayWho, RunDetail, RunStatus } from "../../api/types";
+import type { CourseRef, LearnerKind, ReplayWho, RunDetail, RunStatus } from "../../api/types";
 import { useApp, ws } from "../../state/appStore";
 import { useCourseEditor } from "../../state/courseStore";
 import { PlaybackClock, replayDuration } from "./playback";
@@ -77,6 +77,8 @@ export function defaultCourse(run: RunDetail | null): CourseChoice {
 export interface RunMeta {
   status: RunStatus | null;
   generation: number | null;
+  /** How the session's brain learns (the words for its many-robot view depend on it). */
+  learner?: LearnerKind | null;
 }
 
 export interface ArenaHandle {
@@ -269,7 +271,8 @@ export const trainArena = createArena({
   useRunMeta: () => {
     const status = useTrain((s) => s.run?.detail.summary.status ?? null);
     const generation = useTrain((s) => s.run?.detail.summary.generation ?? null);
-    return { status, generation };
+    const learner = useTrain((s) => s.run?.detail.summary.learner ?? null);
+    return { status, generation, learner };
   },
   idBase: 1,
 });

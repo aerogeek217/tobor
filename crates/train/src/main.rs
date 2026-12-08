@@ -6,7 +6,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
-use tobor_model::{BodyStats, BodyTuning, CourseSpec, EndReason, EvalStats, GenStats, RobotSpec, TrainConfig};
+use tobor_model::{
+    BodyStats, BodyTuning, CourseSpec, EndReason, EvalStats, GenStats, Learner, ReinforcementConfig, RobotSpec,
+    TrainConfig,
+};
 use tobor_train::{Checkpoint, Trainer};
 
 #[global_allocator]
@@ -34,6 +37,12 @@ OPTIONS:
                         --set body.FIELD=JSON, e.g. --set body.range=0.5,
                         --set body.budget.size=1.5 or --set body.locked_parts=[1,2]
                         (any --set body.FIELD alone also switches tuning on)
+  --learner NAME        how the brain learns: evolution (the default) or reinforcement
+                        (step by step, from feedback at every tick), starting from the
+                        default ReinforcementConfig (GET /api/reinforcement-defaults);
+                        change its fields with --set learner.settings.FIELD=JSON, e.g.
+                        --set learner.settings.attempts=64 (any --set learner.settings.FIELD
+                        alone also switches to reinforcement)
   --lr X                shorthand for --set learning_rate=X
   --courses-dir DIR     load every *.json course in DIR as the library
   --no-library          shorthand for --set use_library_courses=false
@@ -114,6 +123,19 @@ fn parse_args() -> Args {
                 0,
                 ("body".into(), serde_json::to_string(&BodyTuning::default()).expect("serialisable")),
             ),
+            // First, so that later --set learner.settings.FIELD overrides
+            // apply to it.
+            "--learner" => {
+                let learner = match val().as_str() {
+                    "evolution" => Learner::Evolution,
+                    "reinforcement" => Learner::Reinforcement {
+                        settings: ReinforcementConfig::default(),
+                    },
+                    other => die(format!("unknown learner {other} (evolution or reinforcement)")),
+                };
+                a.sets
+                    .insert(0, ("learner".into(), serde_json::to_string(&learner).expect("serialisable")));
+            }
             "--lr" => a.sets.push(("learning_rate".into(), val())),
             "--no-library" => a.sets.push(("use_library_courses".into(), "false".into())),
             "--practice" => {
@@ -183,16 +205,38 @@ fn build_config(base: TrainConfig, file: Option<&Path>, sets: &[(String, String)
             v["body"] = default_body();
         }
     };
+    // `learner` is a tagged enum: partial reinforcement settings (in the
+    // file, or `--set learner.settings.FIELD`) start from the default
+    // reinforcement settings unless the run already uses that learner.
+    let start_reinforcement = |v: &mut serde_json::Value| {
+        if v.get("learner").and_then(|l| l.get("type")).and_then(|t| t.as_str()) != Some("reinforcement") {
+            v["learner"] = serde_json::to_value(Learner::Reinforcement {
+                settings: ReinforcementConfig::default(),
+            })
+            .expect("serialisable");
+        }
+    };
     if let Some(p) = file {
         let over: serde_json::Value = read_json(p);
         if over.get("body").is_some_and(serde_json::Value::is_object) {
             start_body(&mut v);
+        }
+        match over.get("learner").and_then(|l| l.get("type")).and_then(|t| t.as_str()) {
+            Some("reinforcement") => start_reinforcement(&mut v),
+            Some(_) => v["learner"] = serde_json::Value::Null,
+            None => {}
         }
         merge(&mut v, over);
     }
     for (key, raw) in sets {
         if key.starts_with("body.") {
             start_body(&mut v);
+        }
+        if key.starts_with("learner.settings.") {
+            start_reinforcement(&mut v);
+        }
+        if key == "learner" {
+            v["learner"] = serde_json::Value::Null;
         }
         let val: serde_json::Value = serde_json::from_str(raw)
             .unwrap_or_else(|_| serde_json::Value::String(raw.clone()));
@@ -259,6 +303,33 @@ fn gen_line(s: &GenStats, sigma: f32) -> String {
         s.steps_per_sec / 1000.0,
         if s.steps_per_sec > 0.0 { s.sim_secs as f64 * s.steps_per_sec as f64 / s.sim_steps.max(1.0) } else { 0.0 },
         s.elapsed_secs,
+    )
+}
+
+/// The reinforcement learner's diagnostics after a round's line ("sigma"
+/// there is the mean spread of the nudges): ticks in the batch, how well
+/// the value network explained the targets (ev), mean |advantage|, the
+/// feedback per attempt by term (attempt-score units), and the update's
+/// approximate KL, clipped fraction, policy entropy and value loss.
+fn reinforcement_line(d: &tobor_train::reinforce::RoundDiagnostics) -> String {
+    let t = &d.terms;
+    format!(
+        " | rl {:>4.0}k ticks ev {:>5.2} |A| {:.2} | fb prog {:.3} gait -{:.3} eff -{:.4} fin {:.3} fall -{:.3} | kl {:.4} clip {:.2} ent {:>5.1} vloss {:.3} lr {:.1e} | run {:.2}s upd {:.2}s",
+        d.ticks as f64 / 1000.0,
+        d.explained_variance,
+        d.mean_abs_advantage,
+        t.progress,
+        t.gait_loss,
+        t.effort,
+        t.finish,
+        t.fall,
+        d.update.approx_kl,
+        d.update.clip_frac,
+        d.update.entropy,
+        d.update.value_loss,
+        d.learning_rate,
+        d.rollout_secs,
+        d.update_secs,
     )
 }
 
@@ -775,8 +846,18 @@ fn main() {
             );
         }
     }
+    let learner = match &cfg.learner {
+        Learner::Evolution => format!(
+            "pop {} sigma {} lr {} wd {}",
+            cfg.population, cfg.sigma, cfg.learning_rate, cfg.weight_decay
+        ),
+        Learner::Reinforcement { settings: s } => format!(
+            "reinforcement: attempts {} lr {} nudges {} horizon {} s lambda {} clip {} epochs {} minibatch {} value {:?}",
+            s.attempts, s.learning_rate, s.action_noise, s.horizon_secs, s.gae_lambda, s.clip, s.epochs, s.minibatch, s.value_hidden
+        ),
+    };
     println!(
-        "run {} | robot {} (scale {:.2} m, {} inputs, {} outputs) | brain {:?} clock {} Hz, {} params | pop {} sigma {} lr {} wd {} | {} generated courses/gen x {:.0} scales, {} s limit | practise {} | held out {} | {} threads | out {}",
+        "run {} | robot {} (scale {:.2} m, {} inputs, {} outputs) | brain {:?} clock {} Hz, {} params | {} | {} generated courses/gen x {:.0} scales, {} s limit | practise {} | held out {} | {} threads | out {}",
         trainer.run_id(),
         trainer.robot().id,
         trainer.robot().scale(),
@@ -785,10 +866,7 @@ fn main() {
         cfg.brain.hidden,
         cfg.brain.clock_hz,
         trainer.champion().params.len(),
-        cfg.population,
-        cfg.sigma,
-        cfg.learning_rate,
-        cfg.weight_decay,
+        learner,
         cfg.courses_per_gen,
         cfg.terrain.course_length_scales,
         cfg.max_episode_secs,
@@ -831,7 +909,11 @@ fn main() {
             break;
         }
         let Some(stats) = trainer.step(&cancel) else { break };
-        println!("{}", gen_line(&stats, trainer.sigma()));
+        let mut line = gen_line(&stats, trainer.sigma());
+        if let Some(d) = trainer.reinforcement_diagnostics() {
+            line += &reinforcement_line(&d);
+        }
+        println!("{line}");
         append_history(&history, "gen", &stats);
         let g = trainer.generation();
         if g % cfg.eval_every == 0 {

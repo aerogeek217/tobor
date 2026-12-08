@@ -686,3 +686,84 @@ runs of each on an idle machine took 77.7 s and 79.9 s (medians; means 78.6 s
 and 79.6 s), so static terrain is 1–3 % slower by this measurement, at the
 edge of what it can resolve.
 
+## A second learner: reinforcement
+
+Five attempts to move the Walker's plateau inside evolution failed (see
+"Walker plateau" under "Learning design"): evolution scores a whole attempt
+with one number, and near the frontier that number is decided by what the
+brain can already do. The second learner learns from feedback at every tick
+instead. The contract is `Learner` in `crates/model/src/train.rs`
+(`TrainConfig::learner`; the default, evolution, is today's behaviour bit for
+bit); its doc comment is authoritative.
+
+**What it is.** One brain, the same network and the same `BrainSnapshot` as
+before. A round counts as a generation everywhere. In a round the brain makes
+a set number of complete attempts on the round's courses, chosen as evolution
+chooses a generation's, with small random nudges added to its motor commands;
+then it is updated once so that commands which led to better feedback than
+expected become more likely (proximal policy optimisation with generalised
+advantage estimates). The champion is the brain without nudges, and it is
+evaluated exactly as an evolved champion is.
+
+**Rules.**
+
+- A round is made of whole attempts, so no simulator state crosses a round:
+  a checkpoint is the networks, the optimiser and the curriculum, and a
+  resumed run continues exactly as an uninterrupted one would.
+- A run is a pure function of its seed, whatever the thread count.
+- The feedback uses the ingredients of the attempt score (`FitnessWeights`),
+  so the two learners are steered by the same intentions; the headline
+  measure is the same evaluation on unseen courses.
+- Replays, the Run tab and the test drive need nothing new: the result is an
+  ordinary brain. "Variations" of a reinforcement brain are its attempts with
+  nudges.
+- Body tuning needs evolution.
+
+**Words in the interface.** The choice is "How it learns": *by evolution*
+(many variations of the brain try the course; the brain moves toward the
+ones that did better) or *step by step* (one brain tries with small random
+nudges and learns from what happened at every moment). A round is still
+shown as a generation. Nudges are "random nudges"; `attempts` is "attempts
+per generation".
+
+Exit check: the Walker, trained step by step with default settings, ends
+clearly above evolution's plateau of 13–15 of 32 new courses within an hour,
+still walking; the rover and the dog are not worse than with evolution in the
+same wall time; every evolution run is unchanged line for line.
+
+**Measured (Walker, default settings, all-difficulty validation, mean of the
+last three evaluations).** Built as specified (feedback formula in
+`crates/train/src/reinforce.rs`). The reinforcement learner reaches
+evolution's plateau far sooner (15 of 32 after 1–3 minutes against about 9)
+but plateaus itself only a little higher: 16.3, 16.3 and 16.0 of 32 after
+3022 rounds, about an hour (seeds 1–3; final 17, 17, 16; best single
+evaluation 21, 19, 18; level 0.50–0.65), against evolution's 13.7. The bar
+of 20 was not reached. Gait: tilt 12–14°, hips at 1.04–1.07, but flight
+42–46 % and slip 28–40 %: a bounding run rather than evolution's walk.
+Three findings. (1) Measuring the smoothness term on the nudged commands
+made it penalise the nudges themselves (spread 0.5 alone adds ≈ 0.28) and
+drove the spread to its floor; it is measured on the brain's own commands.
+(2) The champion's single deterministic attempt on a course is close to a
+coin toss: copies of it with nudges a twentieth of its learned spread
+finish 57 of 64 times on a course it fails, so one evaluation moves by
+±1–2 courses. (3) The plateau is exploration again, as for evolution: on
+the courses it fails at difficulty ≥ 0.48 (hurdles above ~0.15 robot
+heights, steps above ~0.22, gaps near one robot height) 0–1 of 64 nudged
+copies finish, at 1×, 2× or 4× the learned spread, so per-tick feedback
+has nothing to reinforce there. Not the cause (15-minute runs, all within
+14–16): a nudge floor of 0.2, a 64×64 brain, 64 or 256 attempts, horizon
+3 or 10 s, training on hurdles alone (level stuck at 0.45 as with
+evolution). What did matter: the step size adapting to a KL divergence of
+0.01 (15 of 32 in 2–3 minutes instead of 4–7). Rover: 28.0 of 32 in 3
+minutes (evolution 28.3 in the same 3 minutes). Dog: 24.3 of 32 in 6
+minutes, 20 within the first minute (evolution 22.7, 20 after 3 minutes).
+
+**Checked independently after the learner landed.** A Walker evolution run
+(seed 2, 20 generations) matches the binary from before this phase line for
+line; a reinforcement run gives the same history on 16 and on 4 threads; a
+12-minute reinforcement Walker run (seed 1, 1450 rounds) read 13/32 at round
+60 and 15–17/32 from round 300 on, ending at curriculum level 0.55, which
+agrees with the hour-long runs above. In the browser against the real server
+a step-by-step Walker brain trained, stopped, replayed (best brain and
+attempts) and ran a saved course.
+

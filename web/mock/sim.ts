@@ -305,7 +305,10 @@ export function courseDifficulty(c: CourseSpec, scale: number): number {
 export function skillAt(robot: RobotSpec, cfg: TrainConfig, generation: number): number {
   const driven = robot.joints.filter((j) => j.motor.type !== "passive").length;
   const wheeled = robot.joints.some((j) => j.motor.type === "spin");
-  const tau = (wheeled ? 40 : 70 + 25 * driven) * Math.sqrt(512 / Math.max(32, cfg.population));
+  // Step by step learns from every moment of its attempts: in the mock, 128
+  // attempts learn about as fast per generation as 512 variations.
+  const size = cfg.learner?.type === "reinforcement" ? cfg.learner.settings.attempts * 4 : cfg.population;
+  const tau = (wheeled ? 40 : 70 + 25 * driven) * Math.sqrt(512 / Math.max(32, size));
   return clamp(1 - Math.exp(-generation / tau), 0, 0.995);
 }
 

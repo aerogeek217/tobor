@@ -9,16 +9,24 @@
 //!   [`Optimizer::tell`]) so the trainer evaluates candidates however it likes.
 //!   [`OpenAiEs`] is the default implementation; [`ElitistGa`] is a simple
 //!   alternative behind the same trait.
+//! - [`grad`]: the backward pass of the same network, Adam and a Gaussian
+//!   policy over its outputs; [`ppo`]: proximal policy optimisation on top
+//!   of them (the reinforcement learner's update step). A brain trained
+//!   this way is an ordinary [`tobor_model::BrainSnapshot`].
 //! - [`rng`]: the small deterministic PRNG and Gaussian sampler both use.
 
 pub mod es;
 pub mod ga;
+pub mod grad;
 pub mod mlp;
+pub mod ppo;
 pub mod rng;
 
 pub use es::{EsConfig, EsStepStats, OpenAiEs, OpenAiEsState, WeightDecay};
 pub use ga::{ElitistGa, GaConfig, GaState};
+pub use grad::{Adam, BLOCK, BlockNet, GradScratch, OutputKind, gaussian};
 pub use mlp::{Mlp, MlpPolicy, Scratch, snapshot};
+pub use ppo::{Batch, Ppo, PpoConfig, PpoState, UpdateStats};
 
 use serde::{Deserialize, Serialize};
 use std::fmt;

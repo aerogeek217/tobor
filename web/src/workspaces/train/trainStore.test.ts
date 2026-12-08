@@ -40,6 +40,7 @@ const summary = (p: Partial<RunSummary> = {}): RunSummary => ({
   champion_completion: null,
   robot_current: true,
   tunes_body: false,
+  learner: "evolution",
   ...p,
 });
 const gen = (g: number, run_id = "r1"): GenStats => ({

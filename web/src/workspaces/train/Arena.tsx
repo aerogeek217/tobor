@@ -19,6 +19,7 @@ import { interpolateExtra, interpolateMovers, interpolatePose, scheduleMovers, S
 import { sensorReadingsFromActivations } from "./brainLayout";
 import { drawSwarm } from "./drawSwarm";
 import { SWARM_COUNTS, useArenaHandle } from "./arenaStore";
+import { learnerWords } from "./learnerWords";
 import { InfoTip, Tip } from "../../components/Tip";
 import { linearScale } from "./chartMath";
 import { gaitQuality, nearestCheckpoint } from "./runModel";
@@ -213,7 +214,8 @@ export const ArenaCanvas = memo(function ArenaCanvas({ robot, runId, status }: {
 // ---------------------------------------------------------------- overlays
 
 function OutcomeBadge() {
-  const { useArena, clock, seekClock } = useArenaHandle();
+  const { useArena, clock, seekClock, useRunMeta } = useArenaHandle();
+  const words = learnerWords(useRunMeta().learner);
   const replay = useArena((s) => s.replay);
   useTicker(8, !!replay);
   if (!replay || !clock.atEnd) return null;
@@ -228,7 +230,7 @@ function OutcomeBadge() {
       <span className="big">{res.reached ? `Reached the goal in ${res.secs.toFixed(1)} s` : END_LABEL[res.end]}</span>
       <span className="mono">
         {res.reached ? "best brain" : `got ${(res.progress * 100).toFixed(0)}% of the way in ${res.secs.toFixed(1)} s`}
-        {n > 1 && ` · ${reached} of ${n} variations reached the goal`}
+        {n > 1 && ` · ${words.reachedOf(reached, n)}`}
       </span>
       {gait && <GaitReadout gait={gait} />}
       <button
@@ -276,7 +278,8 @@ export function GaitReadout({ gait }: { gait: { upright: number; grip: number; s
 }
 
 function ArenaOverlays({ training, followCam }: { training: boolean; followCam: boolean }) {
-  const { useArena, updateArena, pickGeneration } = useArenaHandle();
+  const { useArena, updateArena, pickGeneration, useRunMeta } = useArenaHandle();
+  const words = learnerWords(useRunMeta().learner);
   const who = useArena((s) => s.who);
   const swarmCount = useArena((s) => s.swarmCount);
   const follow = useArena((s) => s.follow);
@@ -299,10 +302,10 @@ function ArenaOverlays({ training, followCam }: { training: boolean; followCam: 
                 <span className="seg-label">Best brain</span>
               </button>
             </Tip>
-            <Tip text="Variations: the variations of the brain that training tries, as ghosts, with the best one highlighted">
-              <button className={who === "swarm" ? "on" : ""} aria-label="Variations" onClick={() => updateArena({ who: "swarm" })}>
+            <Tip text={words.swarmTip}>
+              <button className={who === "swarm" ? "on" : ""} aria-label={words.swarmLabel} onClick={() => updateArena({ who: "swarm" })}>
                 <SwarmGlyph />
-                <span className="seg-label">Variations</span>
+                <span className="seg-label">{words.swarmLabel}</span>
               </button>
             </Tip>
             {who === "swarm" &&
@@ -323,7 +326,7 @@ function ArenaOverlays({ training, followCam }: { training: boolean; followCam: 
               <span className="floating arena-tag replay-tag" tabIndex={0}>
                 <b className="replay-word">Replay</b>
                 <span className="sep" />
-                <span className="fixed">{who === "swarm" ? "variations" : follow && training ? "newest brain" : "best brain"}</span>
+                <span className="fixed">{who === "swarm" ? words.swarmWord : follow && training ? "newest brain" : "best brain"}</span>
                 <span className="sep" />
                 <span className="mono fixed">generation {h.generation}</span>
                 <span className="sep" />
@@ -431,12 +434,14 @@ function LoadingTag() {
   const { useArena, useRunMeta } = useArenaHandle();
   const who = useArena((s) => s.who);
   const count = useArena((s) => s.swarmCount);
-  const training = useRunMeta().status === "running";
+  const meta = useRunMeta();
+  const training = meta.status === "running";
+  const words = learnerWords(meta.learner);
   const [t0] = useState(() => performance.now());
   useTicker(2);
   const secs = (performance.now() - t0) / 1000;
   return (
-    <Tip text={`Simulating ${who === "swarm" ? `${count} variations` : "the attempt"}${training ? " (sharing the CPU with training)" : ""}`}>
+    <Tip text={`Simulating ${who === "swarm" ? words.many(count) : "the attempt"}${training ? " (sharing the CPU with training)" : ""}`}>
       <span className="floating arena-tag loading-tag" tabIndex={0}>
         <span className="spinner" /> simulating…{secs >= 1.5 ? ` ${Math.floor(secs)} s` : ""}
       </span>

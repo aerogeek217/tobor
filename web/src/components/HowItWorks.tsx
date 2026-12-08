@@ -64,7 +64,10 @@ export function HowItWorks({ onClose }: { onClose(): void }) {
             A <b>brain</b> is a small neural network that reads the robot's sensors and drives its motors.
           </li>
           <li>
-            Training improves it in <b>generations</b>: in each, many slightly different variations try the practice courses, and the ones that got further are blended into the next brain.
+            Training improves it in <b>generations</b>. By default it learns <b>by evolution</b>: in each generation, many slightly different variations try the practice courses, and the ones that got further are blended into the next brain.
+          </li>
+          <li>
+            It can instead learn <b>step by step</b>: one brain makes a set of attempts with small random nudges to its motors, then learns from what happened at every moment of them. You choose how it learns when you start a new brain.
           </li>
           <li>
             It practises on <b>generated terrain</b> (new every generation, harder as it improves) and on the saved courses you tick. Unticked saved courses are <b>held out</b> to test it.

@@ -53,8 +53,13 @@ pub struct ReplayRequest<'a> {
     /// Fitness weights, time limit (`TrainConfig::episode_secs`) and seed
     /// come from here.
     pub config: &'a TrainConfig,
-    /// Perturbation size for swarms.
+    /// Perturbation size for swarms of an evolution run.
     pub sigma: f32,
+    /// For a reinforcement run (`Checkpoint::nudges`, `Trainer::nudges`):
+    /// the spread of the random nudges per output. A swarm is then the
+    /// champion's brain with nudges added to its commands instead of
+    /// perturbed parameters, and `sigma` is not used.
+    pub nudges: Option<&'a [f32]>,
     pub course: &'a CourseSpec,
     pub who: ReplayWho,
     /// `Some` for a run that tunes its body (`config.body` must then be
@@ -80,6 +85,10 @@ struct Recorded {
 ///   `mean + s · sigma · ε_⌊(r−1)/2⌋` with `s = +1` for odd `r` and `−1` for
 ///   even `r` (antithetic pairs; `ε` from [`seeds::swarm_key`], so the same
 ///   request always gives the same swarm); `extra` = 0; simulated in parallel.
+///   With [`ReplayRequest::nudges`] (a reinforcement run) robot `r ≥ 1` is
+///   instead the champion with random nudges, as in training: at tick `t`
+///   output `j` gets `nudges[j] · ε` added, `ε` element `t · n_outputs + j`
+///   of the normal stream keyed by `seeds::swarm_key(seed, generation, r)`.
 ///
 /// With [`ReplayRequest::body`] each robot also has its own body: the
 /// champion's from the given values, a swarm robot's from the same
@@ -204,14 +213,30 @@ pub fn replay(req: &ReplayRequest) -> Result<ReplayData, TrainError> {
                     "swarm size must be from 1 to {MAX_SWARM}"
                 )));
             }
-            if !(req.sigma.is_finite() && req.sigma >= 0.0) {
+            if let Some(n) = req.nudges {
+                if n.len() != mlp.n_outputs() || n.iter().any(|v| !(v.is_finite() && *v >= 0.0)) {
+                    return Err(TrainError::BadRequest(
+                        "nudges must be one finite spread ≥ 0 per output".into(),
+                    ));
+                }
+                if req.body.is_some() {
+                    return Err(TrainError::BadRequest("a reinforcement run has no tuned body".into()));
+                }
+            } else if !(req.sigma.is_finite() && req.sigma >= 0.0) {
                 return Err(TrainError::BadRequest("sigma must be finite and ≥ 0".into()));
             }
+            let n_out = mlp.n_outputs();
             let recs = (0..count)
                 .into_par_iter()
                 .map(|r| -> Result<Recorded, TrainError> {
                     let mut p = params.clone();
-                    if r > 0 {
+                    // Reinforcement: robot r ≥ 1 is the champion with nudges.
+                    let nudge = req
+                        .nudges
+                        .filter(|_| r > 0)
+                        .map(|n| (n, seeds::swarm_key(req.config.seed, req.generation, r)));
+                    let mut noise = vec![0.0f32; n_out];
+                    if r > 0 && nudge.is_none() {
                         let pair = (r - 1) / 2;
                         let sign = if (r - 1).is_multiple_of(2) { 1.0 } else { -1.0 };
                         let mut noise = vec![0.0; p.len()];
@@ -238,6 +263,12 @@ pub fn replay(req: &ReplayRequest) -> Result<ReplayData, TrainError> {
                             ep.write_frame(&mut data[base..]);
                         }
                         policy.act(o, a);
+                        if let Some((spread, key)) = nudge {
+                            tobor_brain::rng::fill_normal(key, ep.ticks() as usize * n_out, &mut noise);
+                            for ((x, s), e) in a.iter_mut().zip(spread).zip(&noise) {
+                                *x += s * e;
+                            }
+                        }
                     })
                     .expect("uncancellable rollout always finishes");
                     // The final state: the next sampled frame, or one extra

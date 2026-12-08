@@ -205,6 +205,10 @@ pub struct TrainConfig {
     /// the body stays exactly as designed.
     #[serde(default)]
     pub body: Option<BodyTuning>,
+    /// How the brain is trained. The default, and every run created before
+    /// this field existed, is evolution.
+    #[serde(default)]
+    pub learner: Learner,
     /// Run the held-out evaluation every this many generations.
     pub eval_every: u32,
     /// Save a checkpoint every this many generations.
@@ -459,6 +463,144 @@ pub struct BodyPlan {
     pub design: BodyStats,
 }
 
+// ---------------------------------------------------------------------------
+// Learner
+// ---------------------------------------------------------------------------
+
+/// How a run trains its brain. Both learners produce the same thing, a
+/// [`BrainSnapshot`] that drives the robot with no randomness, and are
+/// judged by the same evaluation.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[ts(export)]
+pub enum Learner {
+    /// Evolution (the default, and every run created before this field
+    /// existed). Each generation a population of slightly different brains
+    /// each runs every course of the generation; an attempt is scored as a
+    /// whole, and the brain moves toward the variations that scored better.
+    /// Uses `population`, `sigma`, `learning_rate` and `weight_decay`.
+    #[default]
+    Evolution,
+    /// Reinforcement: one brain learns from feedback at every tick of every
+    /// attempt, instead of one score per attempt.
+    ///
+    /// A round (it counts as a generation everywhere: statistics,
+    /// checkpoints, the curriculum, replays) is:
+    ///
+    /// 1. `settings.attempts` complete attempts in all, shared among the
+    ///    round's courses, which are chosen exactly as evolution chooses a
+    ///    generation's courses
+    ///    (`courses_per_gen` generated ones at the curriculum's difficulties
+    ///    plus the practised saved courses), with the usual randomisation.
+    ///    The brain's motor commands get small random nudges (independent
+    ///    Gaussian noise per command and tick, whose size is learned).
+    /// 2. One update of the brain from those attempts: commands that led to
+    ///    better feedback than expected become more likely (proximal policy
+    ///    optimisation with generalised advantage estimates; a second
+    ///    network, kept in the checkpoint and never shown, estimates what to
+    ///    expect).
+    ///
+    /// The feedback per tick is built from the same ingredients as an
+    /// attempt's score (`FitnessWeights`): progress toward the goal as it
+    /// happens, the finish and speed bonuses on arrival, the fall penalty on
+    /// a fall, and running costs for effort, posture, slipping and jerky
+    /// commands. `crates/train` documents the exact formula.
+    ///
+    /// The champion is the brain without nudges. As with evolution it runs
+    /// the round's courses once per round: that gives
+    /// `GenStats::champion_fitness` and `champion_completion` and drives
+    /// the curriculum. `fitness_best`, `fitness_mean` and `fitness_median`
+    /// are over the round's attempts, scored with the usual attempt score;
+    /// `population_completion` is the share of attempts that reached the
+    /// goal. In a swarm replay robot 0 is the champion and the others are
+    /// the same brain with nudges.
+    ///
+    /// Not used: `population`, `sigma`, `learning_rate`, `weight_decay`.
+    /// Body tuning (`TrainConfig::body`) needs evolution.
+    Reinforcement { settings: ReinforcementConfig },
+}
+
+impl Learner {
+    pub fn kind(&self) -> LearnerKind {
+        match self {
+            Learner::Evolution => LearnerKind::Evolution,
+            Learner::Reinforcement { .. } => LearnerKind::Reinforcement,
+        }
+    }
+}
+
+/// Which [`Learner`] a run uses, without its settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum LearnerKind {
+    #[default]
+    Evolution,
+    Reinforcement,
+}
+
+/// Settings of [`Learner::Reinforcement`]. `GET /api/reinforcement-defaults`
+/// returns `ReinforcementConfig::default()`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ReinforcementConfig {
+    /// Attempts per round: the total number of nudged attempts in a round,
+    /// shared as evenly as possible among the round's courses (attempt `i`
+    /// runs course `i mod C`), not a number per course.
+    /// `GenStats::episodes` counts these plus the champion's one episode
+    /// per course.
+    pub attempts: u32,
+    /// Step size of the brain's updates when training starts. From then on
+    /// it adapts after every gradient step so that one step changes the
+    /// chances of the commands by about the same amount (an approximate KL
+    /// divergence near 0.01): it shrinks when a step moved the brain too
+    /// far and grows when it barely moved it, within 1e-5..1e-2.
+    pub learning_rate: f32,
+    /// Size of the random nudges when training starts: the standard
+    /// deviation of the noise added to each motor command, in command units
+    /// (a command ranges over −1..1). It is learned from then on.
+    pub action_noise: f32,
+    /// How far ahead feedback counts, seconds: feedback `t` seconds after a
+    /// command is weighted by `exp(−t / horizon_secs)`.
+    pub horizon_secs: f32,
+    /// How much an advantage estimate trusts the feedback actually received
+    /// over the value estimate, 0..=1 (the λ of generalised advantage
+    /// estimation).
+    pub gae_lambda: f32,
+    /// How far one update may move the chance of a command, as a ratio
+    /// (the clip range of proximal policy optimisation).
+    pub clip: f32,
+    /// Passes over a round's attempts per update.
+    pub epochs: u32,
+    /// Ticks per gradient step.
+    pub minibatch: u32,
+    /// Hidden layer widths of the network that estimates what to expect.
+    pub value_hidden: Vec<u32>,
+}
+
+impl Default for ReinforcementConfig {
+    fn default() -> Self {
+        Self {
+            attempts: 128,
+            // Measured on the Walker (crates/train/src/reinforce.rs docs and
+            // PLAN.md): a fixed 3e-4 learned a third as fast; 10 s instead of
+            // 3 s weighs speed less against gait quality.
+            learning_rate: 1.0e-3,
+            action_noise: 0.5,
+            horizon_secs: 10.0,
+            gae_lambda: 0.95,
+            clip: 0.2,
+            epochs: 6,
+            minibatch: 4096,
+            value_hidden: vec![64, 64],
+        }
+    }
+}
+
+/// Limits of [`ReinforcementConfig`].
+pub const MAX_ATTEMPTS: u32 = 4096;
+pub const MIN_ATTEMPTS: u32 = 8;
+
 impl Default for TrainConfig {
     fn default() -> Self {
         Self {
@@ -506,6 +648,7 @@ impl Default for TrainConfig {
                 sensor_noise: 0.02,
             },
             body: None,
+            learner: Learner::Evolution,
             eval_every: 10,
             checkpoint_every: 10,
         }
@@ -765,6 +908,10 @@ pub struct RunSummary {
     /// run started from.
     #[serde(default)]
     pub tunes_body: bool,
+    /// How this run trains its brain (`TrainConfig::learner`, without its
+    /// settings).
+    #[serde(default)]
+    pub learner: LearnerKind,
 }
 
 /// Everything about a run, as returned by `GET /api/runs/{id}`.

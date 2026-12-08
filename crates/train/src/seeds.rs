@@ -53,7 +53,39 @@ pub fn init_seed(run_seed: u32) -> u64 {
     derive_key(&[INIT, run_seed as u64])
 }
 
-/// Noise key of swarm-replay pair `pair` at checkpoint `generation`.
+/// Noise key of swarm-replay pair `pair` at checkpoint `generation`. For a
+/// reinforcement run, robot `r` of a swarm replay draws its random nudges
+/// from `swarm_key(run_seed, generation, r)`.
 pub fn swarm_key(run_seed: u32, generation: u32, pair: u32) -> u64 {
     derive_key(&[SWARM, run_seed as u64, generation as u64, pair as u64])
+}
+
+// Reinforcement streams.
+const ATTEMPT: u64 = 0x6174_6D70; // "atmp"
+const NUDGE: u64 = 0x6E75_6467; // "nudg"
+const VALUE_INIT: u64 = 0x7661_6C75; // "valu"
+const SHUFFLE: u64 = 0x7368_7566; // "shuf"
+
+/// Randomization seed of attempt `attempt` of reinforcement round
+/// `generation` (0-based: the round being run).
+pub fn attempt_seed(run_seed: u32, generation: u32, attempt: u32) -> u64 {
+    derive_key(&[ATTEMPT, run_seed as u64, generation as u64, attempt as u64])
+}
+
+/// Key of the random nudges of attempt `attempt` of round `generation`:
+/// the nudge of output `j` at tick `t` is element `t · n_outputs + j` of
+/// the standard-normal stream ([`tobor_brain::rng::fill_normal`]) times
+/// that output's spread.
+pub fn nudge_key(run_seed: u32, generation: u32, attempt: u32) -> u64 {
+    derive_key(&[NUDGE, run_seed as u64, generation as u64, attempt as u64])
+}
+
+/// Seed of the reinforcement learner's value network's initial parameters.
+pub fn value_init_seed(run_seed: u32) -> u64 {
+    derive_key(&[VALUE_INIT, run_seed as u64])
+}
+
+/// Seed of the reinforcement learner's minibatch shuffles.
+pub fn shuffle_seed(run_seed: u32) -> u64 {
+    derive_key(&[SHUFFLE, run_seed as u64])
 }

@@ -954,3 +954,92 @@ async fn body_tuning_runs() {
     assert_eq!(g.generation, stopped.summary.generation + 1);
     stop_run(&mut c, &id).await;
 }
+
+fn tiny_reinforcement() -> TrainConfig {
+    let mut c = tiny();
+    c.learner = tobor_model::Learner::Reinforcement {
+        settings: tobor_model::ReinforcementConfig {
+            attempts: 8,
+            minibatch: 256,
+            epochs: 1,
+            value_hidden: vec![8],
+            ..tobor_model::ReinforcementConfig::default()
+        },
+    };
+    c
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reinforcement_runs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let web = tmp.path().join("web");
+    let s = TestServer::start_with(data.clone(), web.clone()).await;
+
+    // The defaults the interface starts from.
+    let d: tobor_model::ReinforcementConfig = reqwest::get(s.url("/api/reinforcement-defaults"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(d, tobor_model::ReinforcementConfig::default());
+
+    let mut c = Client::connect(&s).await;
+    let evo = start_run(&mut c).await;
+    assert_eq!(evo.learner, tobor_model::LearnerKind::Evolution);
+    wait_gen(&mut c, 1).await;
+    stop_run(&mut c, &evo.id).await;
+
+    c.send(&ClientMsg::TrainStart { robot_id: "rover".into(), config: tiny_reinforcement() }).await;
+    let run = wait_update(&mut c, |r| r.status == RunStatus::Running).await;
+    assert_eq!(run.learner, tobor_model::LearnerKind::Reinforcement);
+    let id = run.id.clone();
+    let g = wait_gen(&mut c, 4).await;
+    // 8 attempts plus the champion on the one generated course.
+    assert_eq!(g.episodes, 9);
+    let det = detail(&s, &id).await;
+    assert_eq!(det.summary.learner, tobor_model::LearnerKind::Reinforcement);
+    assert_eq!(det.config.learner, tiny_reinforcement().learner);
+
+    // Replays: the live champion with activations; a swarm at a checkpoint
+    // is that checkpoint's champion (robot 0) and the same brain with nudges.
+    let (h, _, _) = replay(&mut c, req(1, &id, None, lib("flat-run"), ReplayWho::Champion)).await;
+    assert!(h.brain.is_some());
+    let (h, _, _) = replay(&mut c, req(2, &id, Some(3), lib("flat-run"), ReplayWho::Swarm { count: 5 })).await;
+    assert_eq!(h.robots.len(), 5);
+    let (hc, _, _) = replay(&mut c, req(3, &id, Some(3), lib("flat-run"), ReplayWho::Champion)).await;
+    assert_eq!(h.robots[0].result, hc.robots[0].result);
+    assert!(h.robots[1..].iter().any(|r| r.result != h.robots[0].result));
+    let cp3 = s.state.runs.checkpoint(&id, Some(3)).unwrap();
+    assert_eq!(hc.brain.unwrap(), cp3.brain());
+    assert!(cp3.nudges().is_some());
+
+    let stopped = stop_run(&mut c, &id).await;
+    s.shutdown().await;
+
+    // After a restart: still a reinforcement run; a stored run from before
+    // `learner` existed reads evolution.
+    let meta_path = data.join("runs").join(&evo.id).join("run.json");
+    let mut meta: serde_json::Value = serde_json::from_slice(&std::fs::read(&meta_path).unwrap()).unwrap();
+    meta["summary"].as_object_mut().unwrap().remove("learner");
+    meta["config"].as_object_mut().unwrap().remove("learner");
+    std::fs::write(&meta_path, serde_json::to_vec(&meta).unwrap()).unwrap();
+    let s = TestServer::start_with(data, web).await;
+    let l = list(&s).await;
+    assert_eq!(l.iter().find(|r| r.id == id).unwrap().learner, tobor_model::LearnerKind::Reinforcement);
+    assert_eq!(l.iter().find(|r| r.id == evo.id).unwrap().learner, tobor_model::LearnerKind::Evolution);
+    assert_eq!(detail(&s, &id).await.summary.learner, tobor_model::LearnerKind::Reinforcement);
+    assert_eq!(detail(&s, &evo.id).await.summary.learner, tobor_model::LearnerKind::Evolution);
+
+    // Both resume.
+    let mut c = Client::connect(&s).await;
+    c.send(&ClientMsg::TrainResume { run_id: id.clone() }).await;
+    let g = wait_gen(&mut c, 0).await;
+    assert_eq!(g.generation, stopped.generation + 1);
+    let resumed = stop_run(&mut c, &id).await;
+    assert_eq!(resumed.learner, tobor_model::LearnerKind::Reinforcement);
+    c.send(&ClientMsg::TrainResume { run_id: evo.id.clone() }).await;
+    wait_gen(&mut c, 0).await;
+    stop_run(&mut c, &evo.id).await;
+}

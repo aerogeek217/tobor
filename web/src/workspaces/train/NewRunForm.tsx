@@ -2,7 +2,7 @@
 // brains list stays visible behind it, so it is clear nothing is replaced.
 // Labels and controls only; explanations are tooltips.
 import { useEffect, useMemo, useState } from "react";
-import type { BodyTuning, TerrainFeature, TrainConfig } from "../../api/types";
+import type { BodyTuning, LearnerKind, ReinforcementConfig, TerrainFeature, TrainConfig } from "../../api/types";
 import { ALL_TERRAIN_FEATURES, MOVING_TERRAIN_FEATURES } from "../../api/types";
 import { NumberField, Switch } from "../../components/fields";
 import { Icon } from "../../components/icons";
@@ -15,11 +15,13 @@ import { saveRobot } from "../../state/library";
 import { ioLayout } from "../../model/layout";
 import { validateRobot, hasErrors } from "../../model/validate";
 import {
-  ADVANCED_FIELDS,
+  advancedFieldsFor,
   COURSES_PER_GEN_FIELD,
   FALLBACK_TRAIN_DEFAULTS,
   FEATURE_HELP,
   GROUP_LABELS,
+  REINFORCEMENT_FIELDS,
+  VALUE_HIDDEN_HELP,
   brainSummary,
   fromForm,
   parseHidden,
@@ -27,14 +29,15 @@ import {
   validateForm,
   type ConfigForm,
   type NumericFieldDef,
+  type ReinforcementFieldDef,
 } from "./configForm";
+import { copyReinforcement, FALLBACK_REINFORCEMENT_DEFAULTS } from "../../model/learner";
+import { LEARNER_CHOICES, learnerWords } from "./learnerWords";
 import { activeRun, trainStore, useTrain, type TrainSync } from "./trainStore";
 import { FALLBACK_BODY_DEFAULTS } from "../../model/body";
 import { BodyTuningPart, useBodyPlan } from "./BodyTuningPart";
 
 const POPULATIONS = [64, 128, 256, 512, 1024];
-
-const GENERATIONS_TIP = "Training works in generations: in each one, many variations of the brain try the courses and the best ideas are kept.";
 
 export function NewBrainDialog({ sync }: { sync: TrainSync }) {
   const robots = useApp((s) => s.robots);
@@ -59,6 +62,8 @@ export function NewBrainDialog({ sync }: { sync: TrainSync }) {
   const backend = useApp((s) => s.backend);
   const [bodyDefaults, setBodyDefaults] = useState<BodyTuning | null>(null);
   const [bodyTouched, setBodyTouched] = useState(false);
+  const [rlDefaults, setRlDefaults] = useState<ReinforcementConfig | null>(null);
+  const [rlTouched, setRlTouched] = useState(false);
 
   const close = () => trainStore.getState().set({ panel: "run", startError: null });
 
@@ -77,13 +82,34 @@ export function NewBrainDialog({ sync }: { sync: TrainSync }) {
       live = false;
     };
   }, [backend]);
+  // Starting values for "step by step" (the local backend, or a server
+  // without the route, falls back to the copy in model/learner.ts).
+  useEffect(() => {
+    if (!backend) return;
+    let live = true;
+    backend
+      .reinforcementDefaults()
+      .then((d) => live && setRlDefaults(d))
+      .catch(() => live && setRlDefaults(copyReinforcement(FALLBACK_REINFORCEMENT_DEFAULTS)));
+    return () => {
+      live = false;
+    };
+  }, [backend]);
+  useEffect(() => {
+    if (rlDefaults && !rlTouched) {
+      const t = toForm(base, [], undefined, rlDefaults);
+      setForm((f) => ({ ...f, reinforcement: t.reinforcement, valueHidden: t.valueHidden }));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rlDefaults, rlTouched]);
   useEffect(() => {
     if (bodyDefaults && !bodyTouched) setForm((f) => ({ ...f, body: toForm(base, [], bodyDefaults).body }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bodyDefaults, bodyTouched]);
   // Adopt server defaults when they arrive, unless the user already edited.
   useEffect(() => {
-    if (defaults && !touched) setForm((f) => ({ ...toForm(defaults, courses), tuneBody: f.tuneBody, body: f.body }));
+    if (defaults && !touched)
+      setForm((f) => ({ ...toForm(defaults, courses), tuneBody: f.tuneBody, body: f.body, learner: f.learner, reinforcement: f.reinforcement, valueHidden: f.valueHidden }));
   }, [defaults, touched, courses]);
   useEffect(() => {
     const k = (e: KeyboardEvent) => e.key === "Escape" && !busy && close();
@@ -99,6 +125,35 @@ export function NewBrainDialog({ sync }: { sync: TrainSync }) {
     setTouched(true);
     setForm((f) => ({ ...f, numbers: { ...f.numbers, [k]: v } }));
   };
+  const editRl = (k: ReinforcementFieldDef["key"], v: number) => {
+    setTouched(true);
+    setRlTouched(true);
+    setForm((f) => ({ ...f, reinforcement: { ...f.reinforcement, [k]: v } }));
+  };
+  // Choosing step by step leaves the body tuning settings as they are, but
+  // they are not used (and the switch is locked off) until evolution is chosen again.
+  const chooseLearner = (learner: LearnerKind) => edit({ learner });
+  const evolution = form.learner === "evolution";
+  const words = learnerWords(form.learner);
+  const rlField = (d: ReinforcementFieldDef) => (
+    <div key={d.key} className="adv-field">
+      <NumberField
+        label={
+          <>
+            {d.label}
+            <InfoTip text={d.help} />
+          </>
+        }
+        value={form.reinforcement[d.key]}
+        onChange={(v) => editRl(d.key, d.integer ? Math.round(v) : v)}
+        min={d.min}
+        max={d.max}
+        step={d.step}
+        precision={d.precision}
+        unit={d.unit}
+      />
+    </div>
+  );
 
   const hidden = parseHidden(form.hidden);
   const robotIssues = useMemo(() => (robot ? validateRobot(robot, { hints: false }) : []), [robot]);
@@ -111,9 +166,10 @@ export function NewBrainDialog({ sync }: { sync: TrainSync }) {
     setBodyTouched(true);
     edit({ body });
   };
-  const { plan: bodyPlan, estimated: planEstimated } = useBodyPlan(robot, form.body, form.tuneBody);
+  const tuningBody = form.tuneBody && evolution;
+  const { plan: bodyPlan, estimated: planEstimated } = useBodyPlan(robot, form.body, tuningBody);
   const problems = validateForm(form);
-  if (form.tuneBody && bodyPlan && bodyPlan.values === 0) problems.push({ field: "body.values", message: "Body tuning is on but nothing can change." });
+  if (tuningBody && bodyPlan && bodyPlan.values === 0) problems.push({ field: "body.values", message: "Body tuning is on but nothing can change." });
   const canStart = ready && !!robot && problems.length === 0 && !hasErrors(robotIssues) && !pending && !busy;
 
   const toggleFeature = (f: TerrainFeature, on: boolean) => {
@@ -148,7 +204,7 @@ export function NewBrainDialog({ sync }: { sync: TrainSync }) {
         <div className="modal-head">
           <h2>
             Train a new brain for {robot?.name ?? "this robot"}
-            <InfoTip text={GENERATIONS_TIP + " Brains are saved while they train; this does not replace any other brain."} />
+            <InfoTip text={words.generation + " Brains are saved while they train; this does not replace any other brain."} />
           </h2>
           <button className="icon-btn" onClick={close} disabled={busy} aria-label="Close">
             ×
@@ -181,6 +237,39 @@ export function NewBrainDialog({ sync }: { sync: TrainSync }) {
             </Tip>
           )}
 
+          <h3 className="modal-sub">How it learns</h3>
+          <div className="learn-choice" role="radiogroup" aria-label="How it learns">
+            {LEARNER_CHOICES.map((c) => (
+              <label key={c.kind} className={`learn-opt${form.learner === c.kind ? " on" : ""}`}>
+                <input type="radio" name="learner" value={c.kind} aria-label={c.label} checked={form.learner === c.kind} onChange={() => chooseLearner(c.kind)} />
+                <span className="learn-name">
+                  {c.label}
+                  <InfoTip text={c.tip} />
+                </span>
+                <span className="learn-line">{c.line}</span>
+              </label>
+            ))}
+          </div>
+          {evolution ? (
+            <div className="field" style={{ marginTop: 10 }}>
+              <span className="label">
+                variations per generation
+                <InfoTip text="How many variations of the brain try the courses each generation. More learns steadier; each generation takes longer." />
+              </span>
+              <div className="seg full">
+                {POPULATIONS.map((p) => (
+                  <button key={p} type="button" className={form.population === p ? "on" : ""} onClick={() => edit({ population: p })}>
+                    {p}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="adv-grid learn-main" style={{ marginTop: 10 }}>
+              {REINFORCEMENT_FIELDS.filter((d) => d.main).map(rlField)}
+            </div>
+          )}
+
           <h3 className="modal-sub">What it practises on</h3>
           <div className="row">
             <Switch checked={form.generatedTerrain} onChange={(v) => edit({ generatedTerrain: v })} label="Generated terrain" />
@@ -199,7 +288,7 @@ export function NewBrainDialog({ sync }: { sync: TrainSync }) {
                   label={
                     <>
                       {COURSES_PER_GEN_FIELD.label}
-                      <InfoTip text={COURSES_PER_GEN_FIELD.help} />
+                      <InfoTip text={words.coursesPerGenTip} />
                     </>
                   }
                   value={form.numbers.courses_per_gen}
@@ -253,25 +342,18 @@ export function NewBrainDialog({ sync }: { sync: TrainSync }) {
             </div>
           </div>
 
-          <div className="field" style={{ marginTop: 14 }}>
-            <span className="label">
-              variations per generation
-              <InfoTip text="How many variations of the brain try the courses each generation. More learns steadier; each generation takes longer." />
-            </span>
-            <div className="seg full">
-              {POPULATIONS.map((p) => (
-                <button key={p} type="button" className={form.population === p ? "on" : ""} onClick={() => edit({ population: p })}>
-                  {p}
-                </button>
-              ))}
-            </div>
-          </div>
-
           <h3 className="modal-sub row" style={{ justifyContent: "flex-start", gap: 6 }}>
-            <Switch checked={form.tuneBody} onChange={(v) => edit({ tuneBody: v })} label="Tune the body" />
-            <InfoTip text="Let training change the robot's proportions as well as its brain: bone lengths, thickness, weight, motors, joint limits and sensors, within the limits set here. Parts, joints and sensors are never added or removed. The robot in the library is not changed; a tuned body can be saved as a new robot afterwards." />
+            <Switch checked={tuningBody} disabled={!evolution} onChange={(v) => edit({ tuneBody: v })} label="Tune the body" />
+            <InfoTip
+              text={
+                evolution
+                  ? "Let training change the robot's proportions as well as its brain: bone lengths, thickness, weight, motors, joint limits and sensors, within the limits set here. Parts, joints and sensors are never added or removed. The robot in the library is not changed; a tuned body can be saved as a new robot afterwards."
+                  : "Tuning the body works only when it learns by evolution, where every variation can have a slightly different body. Choose “By evolution” above to tune the body."
+              }
+            />
+            {!evolution && <span className="needs-tag">needs evolution</span>}
           </h3>
-          {form.tuneBody && robot && <BodyTuningPart robot={robot} tuning={form.body} onChange={editBody} plan={bodyPlan} estimated={planEstimated} />}
+          {tuningBody && robot && <BodyTuningPart robot={robot} tuning={form.body} onChange={editBody} plan={bodyPlan} estimated={planEstimated} />}
 
           <div className={`collapsible adv-wrap${advanced ? " open" : ""}`}>
             <button className="btn ghost small" onClick={() => setAdvanced(!advanced)}>
@@ -286,11 +368,25 @@ export function NewBrainDialog({ sync }: { sync: TrainSync }) {
                   </span>
                   <input className={`text-input mono${hidden === null ? " invalid" : ""}`} value={form.hidden} onChange={(e) => edit({ hidden: e.target.value })} placeholder="e.g. 32, 32" />
                 </div>
+                {!evolution && (
+                  <div className="field">
+                    <span className="label">
+                      expectation network
+                      <InfoTip text={VALUE_HIDDEN_HELP} />
+                    </span>
+                    <input
+                      className={`text-input mono${problems.some((p) => p.field === "rl.value_hidden") ? " invalid" : ""}`}
+                      value={form.valueHidden}
+                      onChange={(e) => (setRlTouched(true), edit({ valueHidden: e.target.value }))}
+                      placeholder="e.g. 64, 64"
+                    />
+                  </div>
+                )}
                 {(Object.keys(GROUP_LABELS) as Array<NumericFieldDef["group"]>).map((g) => (
                   <div key={g} className="adv-group">
                     <div className="label adv-head">{GROUP_LABELS[g].split(" (")[0]}</div>
                     <div className="adv-grid">
-                      {ADVANCED_FIELDS.filter((d) => d.group === g).map((d) => (
+                      {advancedFieldsFor(form.learner).filter((d) => d.group === g).map((d) => (
                         <div key={d.key} className="adv-field">
                           <NumberField
                             label={
@@ -309,10 +405,13 @@ export function NewBrainDialog({ sync }: { sync: TrainSync }) {
                           />
                         </div>
                       ))}
+                      {g === "optimiser" && !evolution && REINFORCEMENT_FIELDS.filter((d) => !d.main).map(rlField)}
                     </div>
                   </div>
                 ))}
-                <button className="btn small ghost" onClick={() => (setForm(toForm(base, courses, bodyDefaults ?? FALLBACK_BODY_DEFAULTS)), setTouched(false), setBodyTouched(false))}>
+                <button className="btn small ghost" onClick={() => (
+                    setForm({ ...toForm(base, courses, bodyDefaults ?? FALLBACK_BODY_DEFAULTS, rlDefaults ?? FALLBACK_REINFORCEMENT_DEFAULTS), learner: form.learner }), setTouched(false), setBodyTouched(false), setRlTouched(false)
+                  )}>
                   {Icon.reset} Reset to defaults
                 </button>
               </>

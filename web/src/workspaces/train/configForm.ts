@@ -1,9 +1,23 @@
 // The "New run" settings form: a flat, editable view of TrainConfig with
 // plain-language help per field, plus the brain-shape summary. Pure so the
 // form <-> TrainConfig mapping can be tested.
-import type { BodyTuning, BrainSpec, IoLayout, TerrainFeature, TrainConfig } from "../../api/types";
+import type { BodyTuning, BrainSpec, IoLayout, Learner, LearnerKind, ReinforcementConfig, TerrainFeature, TrainConfig } from "../../api/types";
 import { ALL_TERRAIN_FEATURES, STATIC_TERRAIN_FEATURES } from "../../api/types";
 import { FALLBACK_BODY_DEFAULTS, MAX_BODY_BUDGET, MAX_BODY_RANGE } from "../../model/body";
+import {
+  copyReinforcement,
+  FALLBACK_REINFORCEMENT_DEFAULTS,
+  learnerKind,
+  MAX_ATTEMPTS,
+  MAX_EPOCHS,
+  MAX_HIDDEN_LAYERS,
+  MAX_HIDDEN_UNITS,
+  MAX_MINIBATCH,
+  MIN_ATTEMPTS,
+  MIN_MINIBATCH,
+  reinforcementOf,
+  validateReinforcement,
+} from "../../model/learner";
 
 /**
  * A copy of `TrainConfig::default()` (crates/model/src/train.rs), used only
@@ -13,7 +27,7 @@ import { FALLBACK_BODY_DEFAULTS, MAX_BODY_BUDGET, MAX_BODY_RANGE } from "../../m
 export const FALLBACK_TRAIN_DEFAULTS: TrainConfig = {
   seed: 1,
   brain: { hidden: [32, 32], clock_hz: 1.5 },
-  population: 512,
+  population: 256,
   sigma: 0.08,
   learning_rate: 0.02,
   weight_decay: 0.002,
@@ -21,7 +35,7 @@ export const FALLBACK_TRAIN_DEFAULTS: TrainConfig = {
   terrain: {
     // Static terrain only: the kinds with moving parts are opt-in.
     features: STATIC_TERRAIN_FEATURES.slice(),
-    course_length_scales: 30,
+    course_length_scales: 15,
     start_difficulty: 0,
     max_difficulty: 1,
     auto_curriculum: true,
@@ -33,6 +47,7 @@ export const FALLBACK_TRAIN_DEFAULTS: TrainConfig = {
   fitness: { finish_bonus: 1, speed_bonus: 0.5, effort_penalty: 0.05, fall_penalty: 0.1, posture_penalty: 4, slip_penalty: 2, smoothness_penalty: 1 },
   randomization: { motor_strength: 0.1, friction: 0.2, sensor_noise: 0.02 },
   body: null,
+  learner: { type: "evolution" },
   eval_every: 10,
   checkpoint_every: 10,
 };
@@ -62,6 +77,8 @@ export interface NumericFieldDef {
   unit?: string;
   integer?: boolean;
   group: "optimiser" | "episodes" | "fitness" | "gait" | "randomisation" | "bookkeeping";
+  /** Only shown for these learners (default: both). */
+  learners?: LearnerKind[];
 }
 
 export type NumericKey =
@@ -89,9 +106,9 @@ export type NumericKey =
   | "seed";
 
 export const ADVANCED_FIELDS: NumericFieldDef[] = [
-  { key: "sigma", group: "optimiser", label: "Exploration (sigma)", help: "How far each trial brain strays from the current best guess. Larger explores more but learns noisier.", min: 0.001, max: 1, step: 0.005, precision: 3 },
-  { key: "learning_rate", group: "optimiser", label: "Learning rate", help: "How big a step the brain takes toward better trials each generation.", min: 0.0001, max: 0.5, step: 0.005, precision: 4 },
-  { key: "weight_decay", group: "optimiser", label: "Weight decay", help: "Gently pulls weights toward zero so the brain stays simple and generalises.", min: 0, max: 0.1, step: 0.001, precision: 4 },
+  { key: "sigma", group: "optimiser", learners: ["evolution"], label: "Exploration (sigma)", help: "How far each trial brain strays from the current best guess. Larger explores more but learns noisier.", min: 0.001, max: 1, step: 0.005, precision: 3 },
+  { key: "learning_rate", group: "optimiser", learners: ["evolution"], label: "Learning rate", help: "How big a step the brain takes toward better trials each generation.", min: 0.0001, max: 0.5, step: 0.005, precision: 4 },
+  { key: "weight_decay", group: "optimiser", learners: ["evolution"], label: "Weight decay", help: "Gently pulls weights toward zero so the brain stays simple and generalises.", min: 0, max: 0.1, step: 0.001, precision: 4 },
   { key: "clock_hz", group: "optimiser", label: "Clock", help: "Frequency of the rhythmic clock inputs, a metronome for gaits. 0 removes them.", min: 0, max: 10, step: 0.1, precision: 2, unit: "Hz" },
   { key: "course_length_scales", group: "episodes", label: "Course length", help: "Start-to-goal distance of generated courses, in robot heights.", min: 2, max: 500, step: 1, precision: 1, unit: "× size" },
   { key: "max_difficulty", group: "episodes", label: "Max difficulty", help: "The curriculum never goes above this level.", min: 0, max: 1, step: 0.05, precision: 2 },
@@ -111,6 +128,46 @@ export const ADVANCED_FIELDS: NumericFieldDef[] = [
   { key: "checkpoint_every", group: "bookkeeping", label: "Checkpoint every", help: "Save the brain every this many generations. Replays and the timeline use checkpoints.", min: 1, max: 1000, step: 1, precision: 0, integer: true, unit: "gens" },
   { key: "seed", group: "bookkeeping", label: "Seed", help: "Random seed. The same seed and settings reproduce the same run.", min: 0, max: 4294967295, step: 1, precision: 0, integer: true },
 ];
+
+/** The Advanced fields shown for a learner. */
+export function advancedFieldsFor(kind: LearnerKind): NumericFieldDef[] {
+  return ADVANCED_FIELDS.filter((d) => !d.learners || d.learners.includes(kind));
+}
+
+/** A numeric setting of the step-by-step learner. */
+export type ReinforcementKey = Exclude<keyof ReinforcementConfig, "value_hidden">;
+
+export interface ReinforcementFieldDef {
+  key: ReinforcementKey;
+  label: string;
+  help: string;
+  min: number;
+  max: number;
+  step: number;
+  precision: number;
+  unit?: string;
+  integer?: boolean;
+  /** Shown with the choice of learner; the rest are under Advanced. */
+  main?: boolean;
+}
+
+/**
+ * Settings of "step by step", in display order. The limits are those of
+ * `validate_train_config` (a value that must be above 0 gets a small
+ * positive minimum here).
+ */
+export const REINFORCEMENT_FIELDS: ReinforcementFieldDef[] = [
+  { key: "attempts", main: true, label: "Attempts per generation", help: "How many attempts the brain makes each generation before it learns from them. More learns steadier; each generation takes longer.", min: MIN_ATTEMPTS, max: MAX_ATTEMPTS, step: 8, precision: 0, integer: true },
+  { key: "action_noise", main: true, label: "Random nudges", help: "How big the random nudges added to its motor commands are when training starts (a command goes from −1 to 1). Bigger nudges try out more; it learns how big they should be as it goes.", min: 0.01, max: 2, step: 0.05, precision: 2 },
+  { key: "learning_rate", main: true, label: "Starting step size", help: "How big a step the brain takes each time it learns, when training starts. From then on the step adjusts by itself: it shrinks when a step changed the brain too much and grows when it barely changed it.", min: 0.000001, max: 1, step: 0.00005, precision: 6 },
+  { key: "horizon_secs", label: "Looks ahead", help: "How far ahead what happens still counts toward a motor command, roughly. Longer helps moves that take a while to pay off; shorter learns quicker.", min: 0.1, max: 60, step: 0.5, precision: 1, unit: "s" },
+  { key: "gae_lambda", label: "Trust in what happened", help: "When it judges a command: 1 trusts only what actually happened afterwards, 0 trusts only its own expectation. Higher is fairer but noisier.", min: 0, max: 1, step: 0.01, precision: 3 },
+  { key: "clip", label: "Largest change per update", help: "How much one update may change how likely a command is, as a fraction. Smaller is steadier but slower.", min: 0.01, max: 1, step: 0.01, precision: 2 },
+  { key: "epochs", label: "Passes per update", help: "How many times it goes over a generation's attempts when it learns from them.", min: 1, max: MAX_EPOCHS, step: 1, precision: 0, integer: true },
+  { key: "minibatch", label: "Moments per learning step", help: "How many moments of the attempts each small learning step looks at. Larger is steadier; smaller takes more steps.", min: MIN_MINIBATCH, max: MAX_MINIBATCH, step: 256, precision: 0, integer: true },
+];
+
+export const VALUE_HIDDEN_HELP = `Neurons per hidden layer of a second network that guesses how well things will go from each moment. It is used only while training and is never part of the brain. Up to ${MAX_HIDDEN_LAYERS} layers of 1 to ${MAX_HIDDEN_UNITS}.`;
 
 /** Shown with the generated-terrain switch, not under Advanced. */
 export const COURSES_PER_GEN_FIELD: NumericFieldDef = {
@@ -151,6 +208,12 @@ export interface ConfigForm {
   tuneBody: boolean;
   /** The tuning sent when `tuneBody` is on (kept while it is off, so switching back restores it). */
   body: BodyTuning;
+  /** How it learns. Body tuning is only sent with evolution. */
+  learner: LearnerKind;
+  /** Step-by-step settings (kept while evolution is chosen); `value_hidden` is edited as `valueHidden`. */
+  reinforcement: ReinforcementConfig;
+  /** Hidden layers of the expectation network, as text like "64, 64". */
+  valueHidden: string;
 }
 
 const copyTuning = (t: BodyTuning): BodyTuning => ({
@@ -209,9 +272,19 @@ export function practiceIds(c: TrainConfig, library: Array<{ id: string; role: s
  * The form for a config. `library` supplies the default ticks (role "train")
  * when the config does not name its practice courses.
  */
-export function toForm(c: TrainConfig, library: Array<{ id: string; role: string }> = [], bodyDefaults: BodyTuning = FALLBACK_BODY_DEFAULTS): ConfigForm {
+export function toForm(
+  c: TrainConfig,
+  library: Array<{ id: string; role: string }> = [],
+  bodyDefaults: BodyTuning = FALLBACK_BODY_DEFAULTS,
+  reinforcementDefaults: ReinforcementConfig = FALLBACK_REINFORCEMENT_DEFAULTS,
+): ConfigForm {
+  const kind = learnerKind(c.learner);
+  const rl = copyReinforcement(reinforcementOf(c.learner) ?? reinforcementDefaults);
   return {
-    tuneBody: c.body !== null,
+    learner: kind,
+    reinforcement: rl,
+    valueHidden: rl.value_hidden.join(", "),
+    tuneBody: c.body !== null && kind === "evolution",
     body: copyTuning(c.body ?? bodyDefaults),
     generatedTerrain: c.courses_per_gen > 0,
     practiceCourses: practiceIds(c, library),
@@ -268,15 +341,29 @@ export interface FormProblem {
   message: string;
 }
 
+/** The step-by-step settings a form sends; null when its expectation network text does not parse. */
+export function reinforcementFromForm(f: ConfigForm): ReinforcementConfig | null {
+  const valueHidden = parseHidden(f.valueHidden);
+  if (valueHidden === null) return null;
+  const s = f.reinforcement;
+  return { ...s, attempts: Math.round(s.attempts), epochs: Math.round(s.epochs), minibatch: Math.round(s.minibatch), value_hidden: valueHidden };
+}
+
 export function validateForm(f: ConfigForm): FormProblem[] {
   const p: FormProblem[] = [];
-  if (!Number.isInteger(f.population) || f.population < 2 || f.population % 2 !== 0) {
+  const evolution = f.learner === "evolution";
+  if (evolution && (!Number.isInteger(f.population) || f.population < 2 || f.population % 2 !== 0)) {
     p.push({ field: "population", message: "Population must be an even number of at least 2 (trial brains come in mirrored pairs)." });
   }
   if (parseHidden(f.hidden) === null) p.push({ field: "hidden", message: "Hidden layers: up to 8 whole numbers between 1 and 1024, e.g. 32, 32." });
   if (f.start_difficulty > f.numbers.max_difficulty) p.push({ field: "start_difficulty", message: "Start difficulty is above the maximum difficulty." });
   if (!f.generatedTerrain && f.practiceCourses.length === 0) p.push({ field: "practice", message: "Tick at least one saved course to practise on, or switch generated terrain on." });
-  if (f.tuneBody) {
+  if (!evolution) {
+    const rl = reinforcementFromForm(f);
+    if (rl === null) p.push({ field: "rl.value_hidden", message: `Expectation network: up to ${MAX_HIDDEN_LAYERS} whole numbers between 1 and ${MAX_HIDDEN_UNITS}, e.g. 64, 64.` });
+    for (const x of validateReinforcement(rl ?? { ...f.reinforcement, value_hidden: [] })) p.push({ field: `rl.${x.field}`, message: x.message });
+  }
+  if (f.tuneBody && evolution) {
     const b = f.body;
     if (!(b.range > 0 && b.range <= MAX_BODY_RANGE)) p.push({ field: "body.range", message: `How far a value may move: above 0 and at most ${Math.round(MAX_BODY_RANGE * 100)} %.` });
     const ok = (v: number) => v >= 1 && v <= MAX_BODY_BUDGET;
@@ -295,6 +382,12 @@ export function fromForm(f: ConfigForm, base: TrainConfig): TrainConfig {
   const n = f.numbers;
   const int = (v: number) => Math.round(v);
   const features = ALL_TERRAIN_FEATURES.filter((x) => f.features.includes(x));
+  let learner: Learner = { type: "evolution" };
+  if (f.learner === "reinforcement") {
+    const settings = reinforcementFromForm(f);
+    if (settings === null) throw new Error("invalid expectation network layers");
+    learner = { type: "reinforcement", settings };
+  }
   return {
     ...base,
     seed: int(n.seed),
@@ -327,7 +420,9 @@ export function fromForm(f: ConfigForm, base: TrainConfig): TrainConfig {
       smoothness_penalty: n.smoothness_penalty,
     },
     randomization: { motor_strength: n.motor_strength, friction: n.friction, sensor_noise: n.sensor_noise },
-    body: f.tuneBody ? copyTuning(f.body) : null,
+    // Body tuning needs evolution.
+    body: f.tuneBody && f.learner === "evolution" ? copyTuning(f.body) : null,
+    learner,
     eval_every: int(n.eval_every),
     checkpoint_every: int(n.checkpoint_every),
   };

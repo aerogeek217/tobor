@@ -8,6 +8,7 @@ import { InfoTip } from "../../components/Tip";
 import { decimate, generationDomain, generationTicks, linearScale, nearestIndex, niceTicks, paddedExtent } from "./chartMath";
 import { headlineValidation, latestGen, pct } from "./runModel";
 import { trainStore, useTrain } from "./trainStore";
+import { learnerWords } from "./learnerWords";
 
 /** Validated categorical slots (dark surface): seen / never-seen validation / never-seen test. */
 export const SERIES = {
@@ -336,14 +337,15 @@ export function TrainCharts({ run, version, onPick }: { run: RunDetail; version:
     [version],
   );
 
+  const words = learnerWords(run.summary.learner);
   const fitSeries = useMemo<Series[]>(
     () => [
-      { key: "best", label: "Best variation", color: SERIES.test, width: 1.5, n: gens.length, x: gx, y: (i) => gens[i].fitness_best, format: fmtNum },
-      { key: "mean", label: "Average", color: SERIES.context, width: 1.5, n: gens.length, x: gx, y: (i) => gens[i].fitness_mean, format: fmtNum },
+      { key: "best", label: words.scoreBest, color: SERIES.test, width: 1.5, n: gens.length, x: gx, y: (i) => gens[i].fitness_best, format: fmtNum },
+      { key: "mean", label: words.scoreMean, color: SERIES.context, width: 1.5, n: gens.length, x: gx, y: (i) => gens[i].fitness_mean, format: fmtNum },
       { key: "champ", label: "Best brain", color: SERIES.seen, n: gens.length, x: gx, y: (i) => gens[i].champion_fitness, format: fmtNum },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [version],
+    [version, words],
   );
   const fitDomain = useMemo(() => {
     const vals: number[] = [];
@@ -375,7 +377,7 @@ export function TrainCharts({ run, version, onPick }: { run: RunDetail; version:
         onPick={onPick}
         empty={waiting}
       />
-      <LineChart title="Score" subtitle="Advanced. Score per attempt: (progress + finish bonus) ÷ gait penalties − effort and falls." series={fitSeries} xDomain={xDomain} yDomain={fitDomain} yTicks={fitTicks} yFormat={fmtNum} version={version} onPick={onPick} empty={waiting} />
+      <LineChart title="Score" subtitle={`Advanced. Score per attempt: (progress + finish bonus) ÷ gait penalties − effort and falls. ${words.scoreTip}`} series={fitSeries} xDomain={xDomain} yDomain={fitDomain} yTicks={fitTicks} yFormat={fmtNum} version={version} onPick={onPick} empty={waiting} />
       <LineChart
         title="Difficulty"
         subtitle={run.config.courses_per_gen > 0 ? "How hard its generated practice terrain is, 0–1" : "No generated terrain in this session, so this stays put"}
