@@ -44,6 +44,16 @@ export class PlaybackClock {
     return this.t >= this.duration;
   }
 
+  /**
+   * The replay has played to its end: at the end and its last frame held for
+   * END_HOLD_SECS (or paused there, or nothing to play).
+   */
+  get ended(): boolean {
+    if (this.duration <= 0) return true;
+    if (!this.atEnd) return false;
+    return this.endFired || !this.playing || this.held >= END_HOLD_SECS;
+  }
+
   /** Fraction 0..1 of the way through. */
   get progress(): number {
     return this.duration > 0 ? this.t / this.duration : 0;

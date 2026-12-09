@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunDetail, RunSummary } from "../../api/types";
 import { ws } from "../../state/appStore";
-import { createArena, type ArenaHandle } from "./arenaStore";
+import { createArena, FOLLOW_MIN_INTERVAL_MS, type ArenaHandle } from "./arenaStore";
 import { replayKey, type Replay } from "./replay";
 
-// The Train arena when training stops while it shows the newest brain ("live").
+// The rule for automatic changes: a replay on screen is never replaced before
+// it has played to its end. Live moving on to a newer brain, and the final
+// brain once training stops, wait for the end (or act at once when it has
+// already ended). The clock only moves here when a test seeks it.
 
 const COURSE = { type: "library" as const, id: "c1" };
 const WHO = { type: "champion" as const };
@@ -31,12 +34,12 @@ beforeEach(() => {
   });
   run = { summary: { id: "r1", status: "running", generation: 5, last_checkpoint: 4 } };
   arena = createArena({ getRun: () => run as unknown as RunDetail, useRunMeta: () => ({ status: null, generation: null }), idBase: 90_000 });
-  // On screen: generation 5, live, part way through.
+  // On screen: generation 5 (an attempt that did not reach the goal), live, part way through.
   arena.replayClient().cache.put(fakeReplay("r1", 5));
   arena.useArena.getState().set({ course: { kind: "library", id: "c1" } });
   arena.updateArena({ generation: 5 });
   arena.useArena.getState().set({ generation: null, follow: true });
-  arena.seekClock(3);
+  arena.seekClock(6);
   sent = 0;
 });
 
@@ -46,31 +49,132 @@ afterEach(() => {
 });
 
 const shown = () => arena.useArena.getState().replay?.header.generation;
+/** Play to the end and hold the last frame, as the arena's draw loop does. */
+const toEnd = () => {
+  arena.seekClock(arena.clock.duration);
+  for (let i = 0; i < 10; i++) arena.clock.tick(0.25, false);
+  expect(arena.clock.ended).toBe(true);
+};
 
-describe("training stops while the arena is live", () => {
-  it("the playback hooks alone never move on once training has stopped", () => {
-    // What the arena did before `onRunChanged`: its only ways forward act
-    // while training runs, so it stayed on the old brain even after the
-    // replay had played out.
-    run.summary = { ...run.summary, status: "stopped", generation: 8, last_checkpoint: 8 };
-    arena.replayClient().cache.put(fakeReplay("r1", 8));
-    arena.maybeSkipFailedReplay();
+describe("PlaybackClock.ended", () => {
+  it("is true once the last frame has been held, or when paused at the end", () => {
+    expect(arena.clock.ended).toBe(false);
     arena.seekClock(arena.clock.duration);
+    expect(arena.clock.atEnd).toBe(true);
+    expect(arena.clock.ended).toBe(false); // still holding the last frame
+    arena.clock.playing = false;
+    expect(arena.clock.ended).toBe(true);
+    arena.clock.playing = true;
+    for (let i = 0; i < 10; i++) arena.clock.tick(0.25, false);
+    expect(arena.clock.ended).toBe(true);
+    arena.seekClock(1);
+    expect(arena.clock.ended).toBe(false);
+  });
+});
+
+describe("Live while training", () => {
+  it("does not cut a failed replay short when a newer brain exists", () => {
+    run.summary = { ...run.summary, generation: 8 };
+    expect(arena.autoChangePending()).toBe(true);
+    arena.onRunChanged();
+    arena.onPlaybackEnd(); // as on a loop: not at the end, so nothing happens
+    vi.advanceTimersByTime(20_000);
+    expect(sent).toBe(0);
+    expect(shown()).toBe(5);
+    expect(arena.clock.t).toBe(6);
+  });
+
+  it("does not cut the held last frame short either", () => {
+    run.summary = { ...run.summary, generation: 8 };
+    vi.advanceTimersByTime(FOLLOW_MIN_INTERVAL_MS);
+    arena.seekClock(arena.clock.duration);
+    arena.onRunChanged();
+    expect(sent).toBe(0);
+    for (let i = 0; i < 10; i++) if (arena.clock.tick(0.25, false)) arena.onPlaybackEnd();
+    expect(sent).toBe(1);
+  });
+
+  it("moves on to the newest brain when the replay ends", () => {
+    run.summary = { ...run.summary, generation: 8 };
+    vi.advanceTimersByTime(FOLLOW_MIN_INTERVAL_MS);
+    toEnd();
+    arena.onPlaybackEnd();
+    expect(sent).toBe(1);
+    expect(arena.useArena.getState().loading).toBe(true);
+  });
+
+  it("at the end, still waits out the minimum time between refreshes", () => {
+    run.summary = { ...run.summary, generation: 8 };
+    toEnd();
+    arena.onPlaybackEnd();
+    expect(sent).toBe(0);
+    vi.advanceTimersByTime(FOLLOW_MIN_INTERVAL_MS);
+    expect(sent).toBe(1);
+  });
+
+  it("holds at the end until a newer brain exists, then shows it", () => {
+    vi.advanceTimersByTime(FOLLOW_MIN_INTERVAL_MS);
+    toEnd();
     arena.onPlaybackEnd();
     vi.advanceTimersByTime(5000);
+    expect(sent).toBe(0);
+    run.summary = { ...run.summary, generation: 8 };
+    arena.onRunChanged();
+    expect(sent).toBe(1);
+  });
+
+  it("with Live off never moves on by itself", () => {
+    run.summary = { ...run.summary, generation: 8 };
+    arena.useArena.getState().set({ follow: false });
+    expect(arena.autoChangePending()).toBe(false);
+    vi.advanceTimersByTime(FOLLOW_MIN_INTERVAL_MS);
+    toEnd();
+    arena.onPlaybackEnd();
+    arena.onRunChanged();
+    vi.advanceTimersByTime(5000);
+    expect(sent).toBe(0);
     expect(shown()).toBe(5);
   });
 
-  it("shows the final brain at once, from the start, without waiting for the replay to end", () => {
+  it("a brain rolled back (server restart) is replaced at the end, not before", () => {
+    run.summary = { ...run.summary, generation: 3 };
+    arena.useArena.getState().set({ generation: 5, follow: false });
+    arena.onRunChanged();
+    expect(sent).toBe(0);
+    vi.advanceTimersByTime(FOLLOW_MIN_INTERVAL_MS);
+    toEnd();
+    arena.onPlaybackEnd();
+    expect(sent).toBe(1);
+    expect(arena.useArena.getState().generation).toBe(null);
+  });
+});
+
+describe("training stops while the arena is live", () => {
+  it("lets the replay on screen finish, then shows the final brain from the start", () => {
     run.summary = { ...run.summary, status: "stopped", generation: 8, last_checkpoint: 8 };
     arena.replayClient().cache.put(fakeReplay("r1", 8));
-    expect(arena.clock.t).toBe(3);
+    arena.onRunChanged();
+    expect(shown()).toBe(5);
+    expect(arena.clock.t).toBe(6);
+    expect(arena.autoChangePending()).toBe(true);
+    toEnd();
+    arena.onPlaybackEnd();
+    expect(shown()).toBe(8);
+    expect(arena.clock.t).toBe(0);
+    expect(arena.autoChangePending()).toBe(false);
+  });
+
+  it("shows the final brain at once when the replay had already ended", () => {
+    toEnd();
+    run.summary = { ...run.summary, status: "stopped", generation: 8, last_checkpoint: 8 };
+    arena.replayClient().cache.put(fakeReplay("r1", 8));
     arena.onRunChanged();
     expect(shown()).toBe(8);
     expect(arena.clock.t).toBe(0);
   });
 
   it("asks the server for it when it is not cached yet", () => {
+    toEnd();
     run.summary = { ...run.summary, status: "stopped", generation: 8, last_checkpoint: 8 };
     arena.onRunChanged();
     expect(sent).toBe(1);
@@ -78,8 +182,10 @@ describe("training stops while the arena is live", () => {
   });
 
   it("waits for the final brain to be saved, then shows it", () => {
+    toEnd();
     run.summary = { ...run.summary, status: "stopped", generation: 8, last_checkpoint: null };
     arena.onRunChanged();
+    arena.onPlaybackEnd();
     expect(sent).toBe(0);
     expect(shown()).toBe(5);
     run.summary = { ...run.summary, last_checkpoint: 8 };
@@ -89,23 +195,25 @@ describe("training stops while the arena is live", () => {
   });
 
   it("leaves it alone when the final brain is the one shown, or a chosen generation is shown", () => {
+    toEnd();
     run.summary = { ...run.summary, status: "stopped", generation: 5, last_checkpoint: 5 };
     arena.onRunChanged();
+    arena.onPlaybackEnd();
     expect(sent).toBe(0);
-    expect(arena.clock.t).toBe(3);
 
     run.summary = { ...run.summary, generation: 8, last_checkpoint: 8 };
     arena.useArena.getState().set({ generation: 5, follow: false });
     arena.onRunChanged();
+    arena.onPlaybackEnd();
     expect(sent).toBe(0);
     expect(shown()).toBe(5);
   });
 
-  it("does nothing while training runs or is paused", () => {
+  it("while paused, a newer brain also waits for the end", () => {
     run.summary = { ...run.summary, status: "paused", generation: 8, last_checkpoint: 8 };
+    arena.replayClient().cache.put(fakeReplay("r1", 8));
     arena.onRunChanged();
-    run.summary = { ...run.summary, status: "running" };
-    arena.onRunChanged();
+    vi.advanceTimersByTime(5000);
     expect(sent).toBe(0);
     expect(shown()).toBe(5);
   });

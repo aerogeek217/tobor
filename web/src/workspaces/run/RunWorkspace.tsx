@@ -229,6 +229,15 @@ export function RunWorkspace() {
     showCourse(currentCourseChoice());
   }, [current.key]);
 
+  // Live: a newer brain, or the final one once training stops, plays when
+  // the replay on screen ends (or at once if it already has).
+  const liveStatus = session?.status ?? null;
+  const liveGen = session?.generation ?? null;
+  const liveCheckpoint = session?.last_checkpoint ?? null;
+  useEffect(() => {
+    runArena.onRunChanged();
+  }, [liveStatus, liveGen, liveCheckpoint]);
+
   const status = robotTraining(robot.id, runs);
   const shown = detail && session && detail.summary.id === session.id ? detail : null;
 

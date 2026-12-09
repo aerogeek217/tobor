@@ -117,23 +117,19 @@ export function TrainWorkspace() {
     updateArena({ course: currentCourseChoice() });
   }, [current.key]);
 
-  // The brain was rolled back (server restarted after a crash): show the newest one.
-  const runGen = run?.summary.generation ?? null;
-  useEffect(() => {
-    const shown = useArena.getState().replay?.header.generation;
-    if (runGen !== null && shown !== undefined && shown > runGen) pickGeneration(null);
-  }, [runGen]);
-
-  // Training again: go live.
+  // Training again: go live (the next brain plays when the replay on screen ends).
   useEffect(() => {
     if (status === "running" && useArena.getState().generation === null) useArena.getState().set({ follow: true });
   }, [status]);
 
-  // Training stopped while live: show the final brain straight away.
+  // A newer brain while live, training stopped while live (the final brain),
+  // or the brain rolled back (server restarted after a crash): the arena
+  // moves on when the replay on screen ends, or at once if it already has.
+  const runGen = run?.summary.generation ?? null;
   const lastCheckpoint = run?.summary.last_checkpoint ?? null;
   useEffect(() => {
     trainArena.onRunChanged();
-  }, [status, lastCheckpoint]);
+  }, [status, lastCheckpoint, runGen]);
 
   // K toggles playback.
   useEffect(() => {

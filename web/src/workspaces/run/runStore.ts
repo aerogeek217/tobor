@@ -61,8 +61,9 @@ export const runArena = createArena({
     const id = useRunTab((s) => s.detail?.summary.id ?? null);
     const status = useTrain((s) => s.runs.find((r) => r.id === id)?.status ?? null);
     const generation = useTrain((s) => s.runs.find((r) => r.id === id)?.generation ?? null);
+    const lastCheckpoint = useTrain((s) => s.runs.find((r) => r.id === id)?.last_checkpoint ?? null);
     const learner = useRunTab((s) => s.detail?.summary.learner ?? null);
-    return { status, generation, learner };
+    return { status, generation, lastCheckpoint, learner };
   },
   idBase: 1_000_000_000,
 });

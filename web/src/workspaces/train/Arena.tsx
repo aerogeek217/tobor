@@ -20,6 +20,7 @@ import { sensorReadingsFromActivations } from "./brainLayout";
 import { drawSwarm } from "./drawSwarm";
 import { SWARM_COUNTS, useArenaHandle } from "./arenaStore";
 import { learnerWords } from "./learnerWords";
+import { brainWord, newerBrainNote, newestGeneration, showNewestWords } from "./arenaWords";
 import { InfoTip, Tip } from "../../components/Tip";
 import { linearScale } from "./chartMath";
 import { gaitQuality, nearestCheckpoint } from "./runModel";
@@ -58,7 +59,7 @@ function useTicker(hz: number, on = true) {
 
 /** Memoised with narrow props so per-generation updates do not re-render it. */
 export const ArenaCanvas = memo(function ArenaCanvas({ robot, runId, status }: { robot: RobotSpec; runId: string; status: RunStatus }) {
-  const { useArena, clock, liveFrame, onPlaybackEnd, maybeSkipFailedReplay } = useArenaHandle();
+  const { useArena, clock, liveFrame, onPlaybackEnd, autoChangePending } = useArenaHandle();
   const replay = useArena((s) => s.replay);
   const followCam = useArena((s) => s.followCam);
   const highlight = useArena((s) => s.highlight);
@@ -102,12 +103,12 @@ export const ArenaCanvas = memo(function ArenaCanvas({ robot, runId, status }: {
     const now = performance.now();
     const dt = Math.min(0.25, (now - lastT.current) / 1000);
     lastT.current = now;
-    // Following a training run: never loop the old brain; hold the last frame
-    // until the newest one arrives (onPlaybackEnd fetches it).
-    const following = useArena.getState().follow && status === "running";
-    const ev = clock.tick(dt, clock.loop && !following);
+    // Live while training, or a newer or final brain waiting to be shown:
+    // never loop the old brain; hold its last frame until the next one
+    // arrives (onPlaybackEnd fetches it). A replay always plays to its end.
+    const holdEnd = (useArena.getState().follow && status !== "stopped") || autoChangePending();
+    const ev = clock.tick(dt, clock.loop && !holdEnd);
     if (ev) onPlaybackEnd();
-    else if (following) maybeSkipFailedReplay();
 
     let v = v0;
     if (!replay || !valid) {
@@ -279,7 +280,9 @@ export function GaitReadout({ gait }: { gait: { upright: number; grip: number; s
 
 function ArenaOverlays({ training, followCam }: { training: boolean; followCam: boolean }) {
   const { useArena, updateArena, pickGeneration, useRunMeta } = useArenaHandle();
-  const words = learnerWords(useRunMeta().learner);
+  const meta = useRunMeta();
+  const words = learnerWords(meta.learner);
+  const newest = newestGeneration(meta.status, meta.generation, meta.lastCheckpoint);
   const who = useArena((s) => s.who);
   const swarmCount = useArena((s) => s.swarmCount);
   const follow = useArena((s) => s.follow);
@@ -326,7 +329,7 @@ function ArenaOverlays({ training, followCam }: { training: boolean; followCam: 
               <span className="floating arena-tag replay-tag" tabIndex={0}>
                 <b className="replay-word">Replay</b>
                 <span className="sep" />
-                <span className="fixed">{who === "swarm" ? words.swarmWord : follow && training ? "newest brain" : "best brain"}</span>
+                <span className="fixed">{who === "swarm" ? words.swarmWord : brainWord(h.generation, newest, meta.status)}</span>
                 <span className="sep" />
                 <span className="mono fixed">generation {h.generation}</span>
                 <span className="sep" />
@@ -338,9 +341,16 @@ function ArenaOverlays({ training, followCam }: { training: boolean; followCam: 
         </div>
         <div className="ot-right">
           {loading && <LoadingTag />}
+          {!loading && h && <NewerNote shown={h.generation} newest={newest} follow={follow} status={meta.status} />}
           {!loading && !follow && training && <ShowNewest />}
           {training && (
-            <Tip text={follow ? "Live: always show the newest brain. Click to stay on the generation shown." : "Live: always show the newest brain, switching as training improves it"}>
+            <Tip
+              text={
+                follow
+                  ? "Live: show the newest brain. Each replay plays to its end, then the newest brain plays next. Click to stay on the generation shown."
+                  : "Live: show the newest brain. Each replay plays to its end, then the newest brain plays next."
+              }
+            >
               <button
                 className={`floating live-switch${follow ? " on" : ""}`}
                 role="switch"
@@ -450,18 +460,37 @@ function LoadingTag() {
 }
 
 /**
- * With Live off: a newer brain than the one shown exists. With Live on this is
- * never shown — the arena moves on by itself.
+ * With Live on: a newer brain than the one on screen exists, and it plays
+ * next, when this replay ends (see the rule in arenaStore). Clicking it is
+ * the way out of a long replay: it plays that brain now.
+ */
+function NewerNote(p: { shown: number; newest: number | null; follow: boolean; status: RunStatus | null }) {
+  const { pickGeneration } = useArenaHandle();
+  const note = newerBrainNote(p);
+  if (!note) return null;
+  return (
+    <Tip text={note.tip}>
+      <button className="floating arena-tag newer newer-note" onClick={() => pickGeneration(null)}>
+        {note.text}
+      </button>
+    </Tip>
+  );
+}
+
+/**
+ * With Live off: a newer brain than the one shown exists. With Live on the
+ * arena moves on by itself when the replay ends (NewerNote says so).
  */
 function ShowNewest() {
   const { useArena, useRunMeta, pickGeneration } = useArenaHandle();
   const replay = useArena((s) => s.replay);
   const { generation: runGen } = useRunMeta();
   if (!replay || runGen === null || runGen <= replay.header.generation) return null;
+  const w = showNewestWords(replay.header.generation, runGen);
   return (
-    <Tip text={`Show the newest brain (generation ${runGen}) without turning Live on`}>
+    <Tip text={w.tip}>
       <button className="floating arena-tag newer" onClick={() => pickGeneration(null)}>
-        Show newest
+        {w.text}
       </button>
     </Tip>
   );

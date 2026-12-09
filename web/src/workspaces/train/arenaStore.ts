@@ -28,7 +28,10 @@ export interface ArenaState {
   swarmCount: number;
   /** Checkpoint generation to show; null = the newest brain. */
   generation: number | null;
-  /** "Live": keep showing the newest brain while the session trains. */
+  /**
+   * "Live": keep showing the newest brain while the session trains. It moves
+   * on to a newer brain when the replay on screen ends, never in the middle.
+   */
   follow: boolean;
   followCam: boolean;
   replay: Replay | null;
@@ -46,8 +49,6 @@ export const randomSeed = () => Math.floor(Math.random() * 1_000_000);
 
 /** Minimum wall time between "live" refreshes. */
 export const FOLLOW_MIN_INTERVAL_MS = 2500;
-/** Seconds of a failed replay shown before "live" moves on to a newer brain. */
-export const FOLLOW_FAILED_MIN_SECS = 5;
 
 export function courseRefFor(choice: CourseChoice): CourseRef | null {
   if (choice.kind === "library") return { type: "library", id: choice.id };
@@ -77,6 +78,8 @@ export function defaultCourse(run: RunDetail | null): CourseChoice {
 export interface RunMeta {
   status: RunStatus | null;
   generation: number | null;
+  /** The session's last saved brain (its final one once training has stopped). */
+  lastCheckpoint?: number | null;
   /** How the session's brain learns (the words for its many-robot view depend on it). */
   learner?: LearnerKind | null;
 }
@@ -92,11 +95,18 @@ export interface ArenaHandle {
   replayClient(): ReplayClient;
   requestReplay(): void;
   requestReplaySoon(ms?: number): void;
-  maybeSkipFailedReplay(): void;
+  /**
+   * True when an automatic change is waiting for the replay on screen to
+   * end: Live and a newer brain exists, training stopped and the final brain
+   * is not the one shown, or the brain shown was rolled back.
+   */
+  autoChangePending(): boolean;
+  /** The replay on screen reached its end (or looped): make a waiting automatic change. */
   onPlaybackEnd(): void;
   /**
-   * The session's status or last saved brain changed: once it has stopped,
-   * an arena showing the newest brain switches to the final one at once.
+   * The session's status, generation or last saved brain changed. Makes a
+   * waiting automatic change at once only if the replay on screen has
+   * already ended (or nothing is showing); otherwise it waits for the end.
    */
   onRunChanged(): void;
   updateArena(p: Partial<ArenaState>, debounced?: boolean): void;
@@ -186,45 +196,71 @@ export function createArena(opts: { getRun: () => RunDetail | null; useRunMeta: 
     a.set({ clockVersion: a.clockVersion + 1 });
   };
 
-  // While "live": a failed replay (stalled, fell, ran out of time) is not worth
-  // watching to its dull end once a newer brain exists. Successes play through.
-  const maybeSkipFailedReplay = () => {
+  // The rule for automatic changes: a replay on screen is never replaced
+  // before it has played to its end. Live moving on to a newer brain, the
+  // final brain once training stops, and a rolled-back brain all wait for the
+  // end (or happen at once when it has already ended or nothing is showing).
+  // What the user does (course, generation, view, "Show newest", Run, Live
+  // on, retry) goes through requestReplay directly and acts at once.
+  const autoChangePending = (): boolean => {
     const a = useArena.getState();
     const run = opts.getRun();
-    if (!a.follow || !a.replay || !run || run.summary.status !== "running") return;
-    if (a.replay.header.robots[0]?.result.reached) return;
-    if (clock.t < FOLLOW_FAILED_MIN_SECS || clock.atEnd) return;
-    if (run.summary.generation <= a.replay.header.generation) return;
-    if (replayClient().isLoading || Date.now() - lastFetch < FOLLOW_MIN_INTERVAL_MS) return;
+    if (!run || !a.course) return false;
+    const shown = a.replay?.header.generation ?? null;
+    // The brain shown no longer exists (server restarted after a crash).
+    if (shown !== null && shown > run.summary.generation) return true;
+    if (!a.follow || a.generation !== null) return false;
+    if (run.summary.status === "stopped") {
+      const last = run.summary.last_checkpoint;
+      return last !== null && shown !== last;
+    }
+    return shown !== null && run.summary.generation > shown;
+  };
+
+  let retry: ReturnType<typeof setTimeout> | null = null;
+  const retryLater = (ms: number) => {
+    if (retry) clearTimeout(retry);
+    retry = setTimeout(() => {
+      retry = null;
+      onPlaybackEnd();
+    }, ms);
+  };
+
+  /** Make the waiting automatic change, if any, provided the replay on screen has ended. */
+  const advanceIfDue = (): boolean => {
+    if (!autoChangePending()) return false;
+    const a = useArena.getState();
+    if (a.replay && !clock.ended) return true; // still playing: wait for its end
+    // A replay already on its way is shown when it arrives.
+    if (replayClient().isLoading) return true;
+    const run = opts.getRun();
+    if (run && run.summary.status !== "stopped") {
+      const wait = FOLLOW_MIN_INTERVAL_MS - (Date.now() - lastFetch);
+      if (wait > 0) {
+        retryLater(wait);
+        return true;
+      }
+    }
+    if (a.generation !== null) a.set({ generation: null }); // rolled back: show the newest
     requestReplay();
+    return true;
   };
 
   const onPlaybackEnd = () => {
     const a = useArena.getState();
     const run = opts.getRun();
-    if (!a.follow || !run || run.summary.status !== "running") return;
-    if (replayClient().isLoading) return;
-    const shown = a.replay?.header.generation ?? -1;
-    if (Date.now() - lastFetch < FOLLOW_MIN_INTERVAL_MS || run.summary.generation <= shown) {
-      // Nothing newer yet: play this one again, or with loop off look again shortly.
+    // Called on loops too; only the end of a replay counts.
+    if (!run || !a.replay || !clock.ended) return;
+    if (advanceIfDue()) return;
+    if (a.follow && a.generation === null && run.summary.status !== "stopped") {
+      // Live, nothing newer yet: play this one again, or with loop off look again shortly.
       if (clock.loop) seekClock(0);
-      else setTimeout(onPlaybackEnd, 1000);
-      return;
+      else retryLater(1000);
     }
-    requestReplay();
   };
 
-  // Training stopped while "live": show the final brain now, without waiting
-  // for the replay on screen to play out (onPlaybackEnd only acts while
-  // training runs, so nothing else would move the arena on).
   const onRunChanged = () => {
-    const a = useArena.getState();
-    const run = opts.getRun();
-    if (!run || run.summary.status !== "stopped" || !a.follow || a.generation !== null || !a.course) return;
-    const last = run.summary.last_checkpoint;
-    if (last === null) return;
-    if (a.replay && a.replay.header.generation === last && !replayClient().isLoading) return;
-    requestReplay();
+    advanceIfDue();
   };
 
   const updateArena = (p: Partial<ArenaState>, debounced = false) => {
@@ -255,7 +291,7 @@ export function createArena(opts: { getRun: () => RunDetail | null; useRunMeta: 
     replayClient,
     requestReplay,
     requestReplaySoon,
-    maybeSkipFailedReplay,
+    autoChangePending,
     onPlaybackEnd,
     onRunChanged,
     updateArena,
@@ -271,8 +307,9 @@ export const trainArena = createArena({
   useRunMeta: () => {
     const status = useTrain((s) => s.run?.detail.summary.status ?? null);
     const generation = useTrain((s) => s.run?.detail.summary.generation ?? null);
+    const lastCheckpoint = useTrain((s) => s.run?.detail.summary.last_checkpoint ?? null);
     const learner = useTrain((s) => s.run?.detail.summary.learner ?? null);
-    return { status, generation, learner };
+    return { status, generation, lastCheckpoint, learner };
   },
   idBase: 1,
 });
@@ -287,7 +324,6 @@ export const clock = trainArena.clock;
 export const replayClient = trainArena.replayClient;
 export const requestReplay = trainArena.requestReplay;
 export const requestReplaySoon = trainArena.requestReplaySoon;
-export const maybeSkipFailedReplay = trainArena.maybeSkipFailedReplay;
 export const onPlaybackEnd = trainArena.onPlaybackEnd;
 export const updateArena = trainArena.updateArena;
 export const pickGeneration = trainArena.pickGeneration;
