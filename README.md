@@ -51,6 +51,8 @@ The four tabs are the steps, left to right:
    proportions (bone lengths, thickness, weight, motors, joint limits,
    sensors) within limits you set. The parts themselves never change, and
    the tuned body can be saved as a new robot.
+   Each test course is tried several times (5 by default, set in the form),
+   and the score is the share of tries that reach the goal.
 4. **Run** — send a trained robot down any saved course or random terrain and
    see how it does.
 
@@ -127,6 +129,23 @@ learned from, how well the value estimate fits (`ev`, 1 = perfectly), the
 feedback per attempt by term, and the update's KL divergence, clipped
 fraction and policy entropy; `sigma` there is the mean size of the nudges.
 `gait` works on such runs as on any other.
+
+Each evaluation tries every test course `eval_tries` times (5 for a new
+run; `--set eval_tries=1` scores the plain try alone, as runs from before
+the setting did). The first try is always the plain one, which is what a
+replay shows; the others vary motor strength, friction and sensor noise a
+little, the same way at every evaluation. With more than one try the `EVAL`
+line reads `tries 5 | trained 13.4/16 = 83.8% always 11 ever 15 | all
+15.2/32 = 47.5% always 12 ever 18 ...`: the share of tries finished
+(summed over the courses), then how many courses were finished at every try
+and at least once. To score a saved run again, without writing anything
+into it:
+
+```powershell
+cargo run --release -p tobor-train -- score --checkpoint target/train-runs/walker-s1 --tries 9
+```
+
+`--every` scores every saved generation instead of the newest brain.
 
 To let the run tune the body's proportions as well as the brain, add
 `--tune-body` (the default tuning, as in the browser); change its settings

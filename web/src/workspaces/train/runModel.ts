@@ -3,6 +3,7 @@
 // re-fetched RunDetail are merged into it. The store (trainStore.ts) is a thin
 // wrapper around these.
 import type { EpisodeResult, EvalStats, GenStats, RunDetail, RunSummary, SetScore } from "../../api/types";
+import { setTries } from "./tries";
 
 /** Insert or replace by id; newest-created first. */
 export function upsertSummary(list: RunSummary[], run: RunSummary): RunSummary[] {
@@ -155,9 +156,18 @@ export interface DifficultyBin {
   /** Inclusive-exclusive difficulty range of the bin. */
   lo: number;
   hi: number;
+  /** Courses finished (with one try per course; with several see `completion`). */
   done: number;
   total: number;
+  /** Share of the tries that finished (with one try: of the courses). */
   completion: number;
+  /** Tries per course (1 for old histories). */
+  tries: number;
+}
+
+/** A bin's figure: "3/8" courses with one try, the share of tries ("63%") with several. */
+export function binLabel(b: DifficultyBin): string {
+  return b.tries > 1 ? pct(b.completion) : `${b.done}/${b.total}`;
 }
 
 /**
@@ -168,7 +178,7 @@ export function difficultyBins(ev: EvalStats, maxDifficulty: number): Difficulty
   const bins = ev.validation_bins ?? [];
   if (!bins.length || bins.every((b) => b.n === 0)) return null;
   const w = (maxDifficulty || 1) / bins.length;
-  return bins.map((b, i) => ({ lo: i * w, hi: (i + 1) * w, done: Math.round(b.completion * b.n), total: b.n, completion: b.completion }));
+  return bins.map((b, i) => ({ lo: i * w, hi: (i + 1) * w, done: Math.round(b.completion * b.n), total: b.n, completion: b.completion, tries: setTries(b) }));
 }
 
 /** The latest evaluation at or before `generation` (or the latest of all when null). */

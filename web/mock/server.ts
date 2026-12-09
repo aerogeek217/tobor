@@ -15,6 +15,8 @@ import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import type {
+  CourseScore,
+  SetScore,
   BodyPlanRequest,
   BodyTuning,
   ClientMsg,
@@ -78,6 +80,7 @@ const DEFAULTS: TrainConfig = {
   body: null,
   learner: { type: "evolution" },
   eval_every: 10,
+  eval_tries: 5,
   checkpoint_every: 10,
 };
 
@@ -97,6 +100,8 @@ interface Run {
   recent: number[];
   /** Body tuning (null for a fixed body): bodies per generation and variation. */
   tuned: TunedRun | null;
+  /** A session from before tries existed: one try, written with `tries` 0. */
+  legacy?: boolean;
 }
 
 const runs = new Map<string, Run>();
@@ -303,18 +308,31 @@ function evaluate(run: Run, g: number): EvalStats {
   const maxD = d.config.terrain.max_difficulty;
   // A fixed validation set of 32 courses spread over [0, max_difficulty], like the server.
   const n = 32;
-  const results: Array<{ difficulty: number; reached: boolean; progress: number }> = [];
+  // Tries per course (`TrainConfig::eval_tries`): the first is the plain one
+  // (what a replay shows), the others varied. A legacy session made one try
+  // and wrote `tries` 0 with no split, like a history from before tries.
+  const T = run.legacy ? 1 : Math.max(1, Math.min(16, Math.round(d.config.eval_tries ?? 1)));
+  const recorded = run.legacy ? 0 : T;
+  const tryCourse = (c: CourseSpec, sk: number, difficulty: number, unseen: boolean) => {
+    const outs = Array.from({ length: T }, (_, k) => episodeOutcome(d.robot, d.config, sk, c, difficulty, k === 0 ? 0 : 7000 + k, unseen));
+    return { plain: outs[0].result, finished: outs.filter((o) => o.result.reached).length, progress: outs.reduce((a, o) => a + o.result.progress, 0) / T };
+  };
+  const results: Array<{ difficulty: number; finished: number; progress: number }> = [];
   for (let i = 0; i < n; i++) {
     const difficulty = (maxD * i) / (n - 1);
     const c = generateCourse({ seed: 900_000 + i, difficulty, scale, length: d.config.terrain.course_length_scales * scale, features: d.config.terrain.features });
     // Practising saved courses only teaches little about terrain in general.
-    const o = episodeOutcome(d.robot, d.config, d.config.courses_per_gen > 0 ? skill : skill * 0.45, c, difficulty, 0, true);
-    results.push({ difficulty, reached: o.result.reached, progress: o.result.progress });
+    const t = tryCourse(c, d.config.courses_per_gen > 0 ? skill : skill * 0.45, difficulty, true);
+    results.push({ difficulty, finished: t.finished, progress: t.progress });
   }
-  const score = (xs: typeof results) => ({
+  const frac = (xs: Array<{ finished: number }>, f: (x: { finished: number }) => boolean) => (xs.length ? xs.filter(f).length / xs.length : 0);
+  const score = (xs: Array<{ finished: number; progress: number }>): SetScore => ({
     n: xs.length,
-    completion: xs.length ? xs.filter((x) => x.reached).length / xs.length : 0,
+    completion: xs.length ? xs.reduce((a, x) => a + x.finished / T, 0) / xs.length : 0,
     progress: xs.length ? xs.reduce((a, x) => a + x.progress, 0) / xs.length : 0,
+    tries: recorded,
+    always: run.legacy ? 0 : frac(xs, (x) => x.finished === T),
+    ever: run.legacy ? 0 : frac(xs, (x) => x.finished > 0),
   });
   // Trained range: at or below the curriculum level, never fewer than the 4 easiest.
   let trained = results.filter((x) => x.difficulty <= run.difficulty + 1e-9);
@@ -323,15 +341,13 @@ function evaluate(run: Run, g: number): EvalStats {
   if (d.config.courses_per_gen === 0) trained = results;
   // Four equal bins over [0, max]; a boundary course belongs to the harder bin, max to the last.
   const bins = [0, 1, 2, 3].map((b) => score(results.filter((x) => Math.min(3, Math.floor((x.difficulty / (maxD || 1)) * 4 + 1e-9)) === b)));
-  const tests = heldOutCourses(d.config).map((c) => {
-    const o = episodeOutcome(d.robot, d.config, skill, c, courseDifficulty(c, scale), 0, true);
-    return { course_id: c.id, name: c.name, difficulty: null, result: o.result };
-  });
+  const courseScore = (c: CourseSpec, t: ReturnType<typeof tryCourse>): CourseScore => ({ course_id: c.id, name: c.name, difficulty: null, result: t.plain, tries: recorded, finished: run.legacy ? 0 : t.finished });
+  const testTries = heldOutCourses(d.config).map((c) => ({ c, t: tryCourse(c, skill, courseDifficulty(c, scale), true) }));
+  const tests = testTries.map(({ c, t }) => courseScore(c, t));
   // Practised saved courses: it gets good at these faster (they are not "unseen").
   const practice = practiceIds(d.config).map((id) => {
     const c = courses.get(id)!;
-    const o = episodeOutcome(d.robot, d.config, Math.min(0.995, skill * 1.25 + 0.05), c, courseDifficulty(c, scale) * 0.7, 0, false);
-    return { course_id: c.id, name: c.name, difficulty: null, result: o.result };
+    return courseScore(c, tryCourse(c, Math.min(0.995, skill * 1.25 + 0.05), courseDifficulty(c, scale) * 0.7, false));
   });
   return {
     run_id: d.summary.id,
@@ -339,7 +355,7 @@ function evaluate(run: Run, g: number): EvalStats {
     validation: score(results),
     validation_trained: score(trained),
     validation_bins: bins,
-    test: tests.length ? { n: tests.length, completion: tests.filter((t) => t.result.reached).length / tests.length, progress: tests.reduce((a, t) => a + t.result.progress, 0) / tests.length } : null,
+    test: testTries.length ? score(testTries.map(({ t }) => t)) : null,
     test_courses: tests,
     practice_courses: practice,
     body: run.tuned ? run.tuned.stats(g) : null,
@@ -376,9 +392,11 @@ function withBody(run: Run): RunDetail {
 if (!START_EMPTY) {
   const rover = robots.get("rover");
   if (rover) {
-    const run = newRun(rover, { ...DEFAULTS, population: 256 }, Date.now() / 1000 - 3 * 3600);
+    // From before tries existed: one try per course, histories with `tries` 0.
+    const run = newRun(rover, { ...DEFAULTS, population: 256, eval_tries: 1 }, Date.now() / 1000 - 3 * 3600);
     run.detail.summary.id = "demo-rover";
     run.seed = hash("demo-rover");
+    run.legacy = true;
     initRun(run);
     for (let i = 0; i < 360; i++) step(run);
     run.detail.summary.status = "stopped";
@@ -386,12 +404,16 @@ if (!START_EMPTY) {
   }
   const biped = robots.get("biped");
   if (biped) {
-    const run = newRun(biped, { ...DEFAULTS, population: 256, body: { ...BODY_DEFAULTS, budget: { ...BODY_DEFAULTS.budget } } }, Date.now() / 1000 - 2 * 3600);
+    // Scored with one try for its first 120 generations, then trained more
+    // with 5: the older part of its chart has no band.
+    const run = newRun(biped, { ...DEFAULTS, population: 256, eval_tries: 1, body: { ...BODY_DEFAULTS, budget: { ...BODY_DEFAULTS.budget } } }, Date.now() / 1000 - 2 * 3600);
     run.detail.summary.id = "demo-biped-tuned";
     run.seed = hash("demo-biped-tuned");
     run.tuned = tunedRun(biped, run.detail.config.body, run.seed);
     initRun(run);
-    for (let i = 0; i < 240; i++) step(run);
+    for (let i = 0; i < 120; i++) step(run);
+    run.detail.config = { ...run.detail.config, eval_tries: 5 };
+    for (let i = 0; i < 120; i++) step(run);
     run.detail.summary.status = "stopped";
     runs.set(run.detail.summary.id, run);
   }
@@ -568,6 +590,7 @@ function validateStart(robotId: string, cfg: TrainConfig): Issue[] {
   if (!robots.has(robotId)) issues.push({ severity: "error", target: { type: "robot" }, message: `No robot "${robotId}" in the library.` });
   if (!cfg.terrain.features.length) bad("Choose at least one terrain feature.");
   if (cfg.eval_every < 1 || cfg.checkpoint_every < 1) bad("Evaluation and checkpoint intervals must be at least 1.");
+  if (!Number.isInteger(cfg.eval_tries) || cfg.eval_tries < 1 || cfg.eval_tries > 16) bad("Tries per test course must be a whole number from 1 to 16.");
   if (cfg.terrain.start_difficulty > cfg.terrain.max_difficulty) bad("Start difficulty is above the maximum difficulty.");
   const unknown = (cfg.practice_courses ?? []).filter((id) => !courses.has(id));
   if (unknown.length) bad(`No saved course ${unknown.map((u) => `"${u}"`).join(", ")}.`);

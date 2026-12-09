@@ -124,7 +124,12 @@ function TryAll() {
   const reached = batch ? batch.rows.filter((r) => r.result?.reached).length : 0;
   return (
     <Section
-      title="Try every saved course"
+      title={
+        <>
+          Try every saved course
+          <InfoTip text="One try on each saved course, exactly as it is: the same try a replay shows. Training's scores can try each test course several times, with slightly different motor strength, grip and sensor noise, so they can differ from this." />
+        </>
+      }
       right={
         batch ? (
           <span className="fps">

@@ -2,7 +2,8 @@
 // generalisation (the headline: seen vs never-seen completion), fitness, and
 // curriculum difficulty. Canvas-drawn, decimated for long runs.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { RunDetail } from "../../api/types";
+import type { EvalStats, RunDetail } from "../../api/types";
+import { bandRuns, type BandPoint } from "./tries";
 import { theme } from "../../render/theme";
 import { InfoTip } from "../../components/Tip";
 import { decimate, generationDomain, generationTicks, linearScale, nearestIndex, niceTicks, paddedExtent } from "./chartMath";
@@ -36,6 +37,18 @@ export interface Series {
   hidden?: boolean;
   /** Step line (value holds until the next point). */
   step?: boolean;
+  /**
+   * A shaded band behind the line (several tries: from "finished every
+   * time" to "finished at least once"), in runs of consecutive points.
+   */
+  band?: BandPoint[][];
+}
+
+/** The band's values at point `i` of a series, or null where it has none. */
+export function bandAt(band: BandPoint[][] | undefined, i: number): BandPoint | null {
+  if (!band) return null;
+  for (const run of band) for (const p of run) if (p.i === i) return p;
+  return null;
 }
 
 interface ChartProps {
@@ -120,6 +133,26 @@ function LineChart(p: ChartProps) {
     ctx.rect(PAD.l, 0, size.w - PAD.l - PAD.r, size.h);
     ctx.clip();
     const plotW = size.w - PAD.l - PAD.r;
+    // Bands first, behind every line.
+    for (const s of p.series) {
+      if (!s.band) continue;
+      ctx.fillStyle = s.color;
+      ctx.globalAlpha = 0.18;
+      for (const run of s.band) {
+        if (run.length === 1) {
+          const q = run[0];
+          const x = xs(q.x);
+          ctx.fillRect(x - 2.5, ys(q.hi), 5, Math.max(1, ys(q.lo) - ys(q.hi)));
+          continue;
+        }
+        ctx.beginPath();
+        run.forEach((q, k) => (k === 0 ? ctx.moveTo(xs(q.x), ys(q.hi)) : ctx.lineTo(xs(q.x), ys(q.hi))));
+        for (let k = run.length - 1; k >= 0; k--) ctx.lineTo(xs(run[k].x), ys(run[k].lo));
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
     for (const s of p.series) {
       if (s.n === 0) continue;
       const idx = decimate(s.n, s.x, s.y, p.xDomain[0], p.xDomain[1], plotW);
@@ -263,16 +296,35 @@ function LineChart(p: ChartProps) {
         {tooltip && (
           <div className="chart-tip" style={{ left: hx > size.w * 0.6 ? undefined : hx + 12, right: hx > size.w * 0.6 ? size.w - hx + 12 : undefined }}>
             <div className="tip-gen">gen {hoverGen}</div>
-            {tooltip.map(({ s, i, gx }) => (
-              <div key={s.key} className="tip-row">
-                <i style={{ background: s.color }} />
-                <span>{s.label}</span>
-                <b>
-                  {s.format(s.y(i))}
-                  {gx !== hoverGen && <small> @{gx}</small>}
-                </b>
-              </div>
-            ))}
+            {tooltip.map(({ s, i, gx }) => {
+              const b = bandAt(s.band, i);
+              return (
+                <div key={s.key}>
+                  <div className="tip-row">
+                    <i style={{ background: s.color }} />
+                    <span>{b ? `${s.label} · share of tries` : s.label}</span>
+                    <b>
+                      {s.format(s.y(i))}
+                      {gx !== hoverGen && <small> @{gx}</small>}
+                    </b>
+                  </div>
+                  {b && (
+                    <>
+                      <div className="tip-row">
+                        <i style={{ background: s.color, opacity: 0.35 }} />
+                        <span>courses finished every time</span>
+                        <b>{s.format(b.lo)}</b>
+                      </div>
+                      <div className="tip-row">
+                        <i style={{ background: s.color, opacity: 0.35 }} />
+                        <span>courses finished at least once</span>
+                        <b>{s.format(b.hi)}</b>
+                      </div>
+                    </>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
@@ -298,6 +350,11 @@ export function trailingMean(values: number[]): number[] {
 }
 
 const fmtPct = (v: number) => pct(v);
+
+/** The band behind the new-terrain line: only evaluations made with several tries. */
+export function headlineBand(evals: EvalStats[]): BandPoint[][] {
+  return bandRuns(evals, (e) => e.generation, (e) => headlineValidation(e).score);
+}
 const pctTicks = [0, 0.25, 0.5, 0.75, 1];
 const unitTicks = [0, 0.5, 1];
 const UNIT: [number, number] = [0, 1];
@@ -327,7 +384,17 @@ export function TrainCharts({ run, version, onPick }: { run: RunDetail; version:
     () => [
       { key: "seen-raw", label: "seen (raw)", color: SERIES.seen, faint: true, hidden: true, n: gens.length, x: gx, y: (i) => gens[i].champion_completion, format: fmtPct },
       { key: "seen", label: "Practice", color: SERIES.seen, n: gens.length, x: gx, y: (i) => smoothSeen[i], format: fmtPct },
-      { key: "val", label: anyTrained ? "New terrain · up to practised difficulty" : "New terrain", color: SERIES.validation, markers: true, n: evals.length, x: (i) => evals[i].generation, y: (i) => headlineValidation(evals[i]).score.completion, format: fmtPct },
+      {
+        key: "val",
+        label: anyTrained ? "New terrain · up to practised difficulty" : "New terrain",
+        color: SERIES.validation,
+        markers: true,
+        n: evals.length,
+        x: (i) => evals[i].generation,
+        y: (i) => headlineValidation(evals[i]).score.completion,
+        format: fmtPct,
+        band: headlineBand(evals),
+      },
       ...(anyTrained
         ? [{ key: "valall", label: "New terrain · every difficulty", color: SERIES.validation, dash: [2, 3], width: 1.25, n: evals.length, x: (i: number) => evals[i].generation, y: (i: number) => evals[i].validation.completion, format: fmtPct }]
         : []),
@@ -367,7 +434,7 @@ export function TrainCharts({ run, version, onPick }: { run: RunDetail; version:
     <div className="charts">
       <LineChart
         title="How often it reaches the goal"
-        subtitle="How often the best brain reaches the goal: on what it practises, and on new terrain it has never practised on. Click the chart to watch the best brain from that point of training."
+        subtitle="How often the best brain reaches the goal: on what it practises, and on new terrain it has never practised on. When each new course is tried several times, the line is the share of tries that reached the goal, and the shaded band runs from the courses finished every time to those finished at least once. Click the chart to watch the best brain from that point of training."
         series={genSeries}
         xDomain={xDomain}
         yDomain={UNIT}

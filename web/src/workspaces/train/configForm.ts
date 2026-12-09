@@ -4,6 +4,7 @@
 import type { BodyTuning, BrainSpec, IoLayout, Learner, LearnerKind, ReinforcementConfig, TerrainFeature, TrainConfig } from "../../api/types";
 import { ALL_TERRAIN_FEATURES, STATIC_TERRAIN_FEATURES } from "../../api/types";
 import { FALLBACK_BODY_DEFAULTS, MAX_BODY_BUDGET, MAX_BODY_RANGE } from "../../model/body";
+import { DEFAULT_EVAL_TRIES, MAX_EVAL_TRIES } from "./tries";
 import {
   copyReinforcement,
   FALLBACK_REINFORCEMENT_DEFAULTS,
@@ -49,6 +50,7 @@ export const FALLBACK_TRAIN_DEFAULTS: TrainConfig = {
   body: null,
   learner: { type: "evolution" },
   eval_every: 10,
+  eval_tries: DEFAULT_EVAL_TRIES,
   checkpoint_every: 10,
 };
 
@@ -102,6 +104,7 @@ export type NumericKey =
   | "friction"
   | "sensor_noise"
   | "eval_every"
+  | "eval_tries"
   | "checkpoint_every"
   | "seed";
 
@@ -177,6 +180,19 @@ export const COURSES_PER_GEN_FIELD: NumericFieldDef = {
   help: "How many freshly generated courses every variation of the brain tries each generation. More is fairer but slower.",
   min: 1,
   max: 64,
+  step: 1,
+  precision: 0,
+  integer: true,
+};
+
+/** Shown with the saved courses (what tests it), not under Advanced. */
+export const EVAL_TRIES_FIELD: NumericFieldDef = {
+  key: "eval_tries",
+  group: "bookkeeping",
+  label: "Tries per test course",
+  help: "Each time the brain is tested, every test course is tried this many times: once exactly as it is, and the other times with slightly different motor strength, grip and sensor noise. The score is the share of tries that reach the goal, so more tries give a steadier score that luck moves less. Testing is quick next to training.",
+  min: 1,
+  max: MAX_EVAL_TRIES,
   step: 1,
   precision: 0,
   integer: true,
@@ -316,6 +332,8 @@ export function toForm(
       friction: c.randomization.friction,
       sensor_noise: c.randomization.sensor_noise,
       eval_every: c.eval_every,
+      // Sessions from before tries existed made one.
+      eval_tries: c.eval_tries ?? 1,
       checkpoint_every: c.checkpoint_every,
       seed: c.seed,
     },
@@ -424,6 +442,7 @@ export function fromForm(f: ConfigForm, base: TrainConfig): TrainConfig {
     body: f.tuneBody && f.learner === "evolution" ? copyTuning(f.body) : null,
     learner,
     eval_every: int(n.eval_every),
+    eval_tries: Math.max(1, Math.min(MAX_EVAL_TRIES, int(n.eval_tries))),
     checkpoint_every: int(n.checkpoint_every),
   };
 }

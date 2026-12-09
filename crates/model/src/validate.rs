@@ -4,7 +4,7 @@
 use crate::course::{CourseSpec, Motion, MoverShape};
 use crate::limits::*;
 use crate::robot::{MotorSpec, PartShape, RobotSpec, SensorSpec};
-use crate::train::{Learner, MAX_ATTEMPTS, MAX_BODY_BUDGET, MAX_BODY_RANGE, MIN_ATTEMPTS, TrainConfig};
+use crate::train::{Learner, MAX_ATTEMPTS, MAX_BODY_BUDGET, MAX_BODY_RANGE, MAX_EVAL_TRIES, MIN_ATTEMPTS, TrainConfig};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use ts_rs::TS;
@@ -543,6 +543,9 @@ pub fn validate_train_config(c: &TrainConfig) -> Vec<Issue> {
     }
     if c.eval_every == 0 || c.checkpoint_every == 0 {
         r.error(t, "Evaluation and checkpoint intervals must be at least 1.");
+    }
+    if c.eval_tries == 0 || c.eval_tries > MAX_EVAL_TRIES {
+        r.error(t, format!("Tries per test course must be between 1 and {MAX_EVAL_TRIES}."));
     }
     if let Some(b) = &c.body {
         if !(b.range > 0.0 && in_range(b.range, 0.0, MAX_BODY_RANGE)) {

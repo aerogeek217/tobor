@@ -17,6 +17,7 @@ import { validateRobot, hasErrors } from "../../model/validate";
 import {
   advancedFieldsFor,
   COURSES_PER_GEN_FIELD,
+  EVAL_TRIES_FIELD,
   FALLBACK_TRAIN_DEFAULTS,
   FEATURE_HELP,
   GROUP_LABELS,
@@ -340,6 +341,22 @@ export function NewBrainDialog({ sync }: { sync: TrainSync }) {
               ))}
               {courses.length === 0 && <p className="note">No saved courses.</p>}
             </div>
+          </div>
+          <div className="adv-field" style={{ marginTop: 10 }}>
+            <NumberField
+              label={
+                <>
+                  {EVAL_TRIES_FIELD.label}
+                  <InfoTip text={EVAL_TRIES_FIELD.help} />
+                </>
+              }
+              value={form.numbers.eval_tries}
+              onChange={(v) => editNum("eval_tries", Math.round(v))}
+              min={EVAL_TRIES_FIELD.min}
+              max={EVAL_TRIES_FIELD.max}
+              step={1}
+              precision={0}
+            />
           </div>
 
           <h3 className="modal-sub row" style={{ justifyContent: "flex-start", gap: 6 }}>

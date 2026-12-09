@@ -838,3 +838,77 @@ agrees with the hour-long runs above. In the browser against the real server
 a step-by-step Walker brain trained, stopped, replayed (best brain and
 attempts) and ran a saved course.
 
+## Sturdier scoring
+
+**Why.** An evaluation ran each test course once, with no randomisation. On
+a course the champion crosses only sometimes, that one attempt is close to a
+coin toss (see "The ceiling, measured" above): a brain trained on a single
+course flipped between finishing and failing it from one evaluation to the
+next, and a run's headline moves by two or three courses of 32 between
+evaluations with no change in ability. A score should say how reliably a
+brain finishes, and should not drop after more training for no reason.
+
+**What.** `TrainConfig::eval_tries` (5 for a new run; a run from before the
+field keeps 1): every evaluation tries each course it scores that many
+times.
+
+- The first try is the plain one: no randomisation. It is what a replay
+  shows, and with `eval_tries = 1` an evaluation is exactly what it was.
+- Every further try runs under `EVAL_VARIATION` (motors +/-10 %, friction
+  +/-20 %, sensor noise 0.02: the default training randomisation), the same
+  for every run whatever its own randomisation, so scores from different
+  runs mean the same thing.
+- Each try has a seed fixed by the run's seed, the course and the try's
+  number. Every evaluation of a run repeats the same conditions, so a change
+  in the score comes from the brain and not from the draw.
+- Evaluation never feeds back into training: a run's generations are the
+  same whatever `eval_tries` is.
+
+**Scores.** `SetScore::completion` becomes the share of tries finished (per
+course, averaged over the courses): with 32 courses and 5 tries it moves in
+steps of 1/160 instead of 1/32. `SetScore::always` and `ever` are the
+fractions of courses finished at every try and at one try or more, so a set
+splits into courses done reliably, sometimes and never. A `CourseScore`
+keeps the plain try's result and adds how many of its tries finished.
+
+**Interface.** The headline stays one number (the share of tries finished
+on new terrain) with the split beside it; the chart draws a band from
+"every time" to "at least once" around the line; a saved course reads
+"3 of 5 tries"; the new-session form has the number of tries. Replays are
+unchanged: they show the plain try.
+
+**Not in this phase.** Training does not aim at reliability (the measurement
+comes first); starts are not moved along the ground (a saved course may have
+no room around its start); a varied try cannot be replayed.
+**Measured (before building the rest; saved brains scored again with 1,
+3, 5 and 9 tries; tries are nested, so 5 tries are the first five of 9).**
+The further tries do differ from the plain one. Final champions, courses
+of 32 finished every time / sometimes / never:
+
+| Brain | 1 try | 3 tries | 5 tries | 9 tries |
+|---|---|---|---|---|
+| Walker, reinforcement, hour-long, seed 1 | 17 / 0 / 15 | 15 / 4 / 13 | 14 / 6 / 12 | 14 / 6 / 12 |
+| same, seed 2 | 17 / 0 / 15 | 15 / 4 / 13 | 13 / 6 / 13 | 12 / 7 / 13 |
+| same, seed 3 | 16 / 0 / 16 | 14 / 3 / 15 | 13 / 4 / 15 | 13 / 4 / 15 |
+| Walker, evolution, 120 generations | 15 / 0 / 17 | 13 / 2 / 17 | 12 / 3 / 17 | 10 / 5 / 17 |
+| Dog, reinforcement, 6 minutes | 26 / 0 / 6 | 20 / 7 / 5 | 20 / 8 / 4 | 17 / 11 / 4 |
+| Dog, evolution, 6 minutes | 24 / 0 / 8 | 21 / 4 / 7 | 20 / 5 / 7 | 20 / 5 / 7 |
+| Rover, reinforcement, 3 minutes | 28 / 0 / 4 | 28 / 0 / 4 | 28 / 0 / 4 | 28 / 0 / 4 |
+| Rover, evolution, 3 minutes | 28 / 0 / 4 | 28 / 2 / 2 | 28 / 2 / 2 | 28 / 2 / 2 |
+
+Steadiness, over the last 20 saved checkpoints of each hour-long Walker
+run (all 32 courses, share of tries times 32; standard deviation / mean
+absolute change between successive checkpoints): 1 try 1.35 / 1.42, 1.34 /
+1.58, 1.03 / 1.00 (seeds 1–3); 3 tries 0.83 / 0.84, 0.66 / 0.84, 0.51 /
+0.61; 5 tries 0.67 / 0.80, 0.52 / 0.65, 0.43 / 0.56; 9 tries 0.42 / 0.43,
+0.44 / 0.56, 0.26 / 0.32. The headline (trained range, %) goes from a
+standard deviation of 4.9–7.5 points with 1 try to 3.3–5.1 with 5. The dog
+(reinforcement, last 20 checkpoints): 1.55 / 1.63 with 1 try, 0.69 / 0.77
+with 5. So 5 tries halve the swing between evaluations, and 9 cut it to
+about a third. Cost: an evaluation with 5 tries took about 1 % of the
+training time of the 10 generations between two evaluations, for both
+learners (evolution Walker 0.2 s against 33.6 s; reinforcement Walker
+0.1 s against 5.4 s), and 9 tries 1–3 %, because the validation and saved
+courses are a few dozen episodes against tens of thousands per
+generation. The numbers would allow 9 tries at negligible cost; the default
+stays 5.

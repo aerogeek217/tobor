@@ -76,6 +76,9 @@ export function HowItWorks({ onClose }: { onClose(): void }) {
             Every few generations the <b>best brain so far</b> is tested on new terrain it has never practised on. Doing well there means it has learned to move, not memorised its practice.
           </li>
           <li>
+            Each test course is <b>tried several times</b> (5 by default): once exactly as it is, and the other times with slightly different motor strength, grip and sensor noise. The score is the share of tries that reached the goal, so luck on one attempt moves it less. A replay shows the first try.
+          </li>
+          <li>
             Training runs in the background on the server. The arena only ever shows a <b>replay</b>: one recorded attempt by a saved brain.
           </li>
         </ul>

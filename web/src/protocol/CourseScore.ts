@@ -8,4 +8,19 @@ export type CourseScore = {
 /**
  * Library course id, or `None` for a generated validation course.
  */
-course_id: string | null, name: string, difficulty: number | null, result: EpisodeResult, };
+course_id: string | null, name: string, difficulty: number | null, 
+/**
+ * The first try: no randomisation, which is what a replay of this
+ * course shows.
+ */
+result: EpisodeResult, 
+/**
+ * Tries made on this course ([`TrainConfig::eval_tries`]). 0 in
+ * histories written before this field existed: one try, `result`.
+ */
+tries: number, 
+/**
+ * How many of the tries reached the goal. Read it through
+ * [`CourseScore::tally`], which also covers old histories.
+ */
+finished: number, };

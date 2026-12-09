@@ -10,7 +10,8 @@ import { Icon } from "../../components/icons";
 import { Section } from "../../components/fields";
 import { useApp } from "../../state/appStore";
 import { useCourseEditor } from "../../state/courseStore";
-import { difficultyBins, evalAt, headlineValidation, pct } from "./runModel";
+import { binLabel, difficultyBins, evalAt, headlineValidation, pct } from "./runModel";
+import { courseListScore, courseSplit, courseTally, setTries, setWords, splitWords, tallyWords } from "./tries";
 import { practiceIds } from "./configForm";
 import { useTrain } from "./trainStore";
 import { randomSeed, updateArena, useArena } from "./arenaStore";
@@ -30,11 +31,49 @@ async function watch(courseId: string, ev: EvalStats | null, checkpoints: number
 }
 
 function CourseRow({ id, name, score, onWatch, watching }: { id: string; name: string; score: CourseScore | null; onWatch(): void; watching: boolean }) {
-  return (
+  const tally = score ? courseTally(score) : null;
+  const tries = tally ? tallyWords(tally) : null;
+  const button = (
     <button key={id} className={`test-row as-button${watching ? " on" : ""}`} onClick={onWatch}>
-      <span className="name">{name}</span>
+      {tally && tries ? (
+        <span style={{ minWidth: 0 }}>
+          <span className="name" style={{ display: "block" }}>
+            {name}
+          </span>
+          <span className="gait-item mono" style={{ display: "flex", fontSize: 10, marginTop: 1 }}>
+            <span className="gait-bar">
+              <i style={{ width: `${Math.round((tally.finished / tally.tries) * 100)}%` }} />
+            </span>
+            {tries}
+          </span>
+        </span>
+      ) : (
+        <span className="name">{name}</span>
+      )}
       {score ? <span className={`end-chip ${endClass(score.result.end)}`}>{outcomeLine(score.result)}</span> : <span className="end-chip">not measured yet</span>}
     </button>
+  );
+  if (!score || !tally || !tries) return button;
+  return (
+    <Tip text={courseTriesTip(score, tally)}>
+      {button}
+    </Tip>
+  );
+}
+
+/** Row tip with several tries: what the outcome and the replay are, and how the others went. */
+export function courseTriesTip(score: CourseScore, tally: { finished: number; tries: number }): string {
+  return `${tally.finished} of ${tally.tries} tries reached the goal. The outcome shown, and the replay, are the first try, made with nothing changed: ${outcomeLine(score.result).toLowerCase()}. The other ${tally.tries - 1} tries ran with slightly different motor strength, grip and sensor noise.`;
+}
+
+/** Above a list of saved courses scored with several tries. */
+function TriesNote({ scores, top = 0 }: { scores: CourseScore[]; top?: number }) {
+  const tries = Math.max(1, ...scores.map((s) => courseTally(s).tries));
+  if (tries <= 1) return null;
+  return (
+    <p className="note" style={{ marginTop: top, marginBottom: 6 }}>
+      Each course was tried {tries} times. The outcome on the right, and the replay, are the first try.
+    </p>
   );
 }
 
@@ -55,25 +94,24 @@ export const PracticeSection = memo(function PracticeSection({ run }: { run: Run
   const ids = practiceIds(run.config, library);
   const scores = ev?.practice_courses ?? [];
   const lastGen: GenStats | undefined = run.gens.at(-1);
-  const reached = scores.filter((s) => s.result.reached).length;
+  const head = courseListScore(scores);
   return (
     <Section
       title={
         <>
           Courses it practises on
-          <InfoTip text="How the best brain does on what it practises on, measured every few generations. Click a saved course to watch it." />
+          <InfoTip text="How the best brain does on what it practises on, measured every few generations. A saved course can be tried several times; the replay shows the first try. Click a saved course to watch it." />
         </>
       }
       right={ev ? <span className="fps">generation {ev.generation}</span> : null}>
-      {!generated && ids.length > 0 && scores.length > 0 && (
+      {!generated && ids.length > 0 && head && (
         <div className="unseen-head">
-          <span className="big">{pct(reached / scores.length)}</span>
-          <span className="sub">
-            {reached} of {scores.length} courses
-          </span>
+          <span className="big">{pct(head.share)}</span>
+          <span className="sub">{head.words}</span>
         </div>
       )}
-      <div className="test-table" style={{ marginTop: !generated && scores.length ? 10 : 0 }}>
+      {ids.length > 0 && <TriesNote scores={scores} top={!generated && head ? 10 : 0} />}
+      <div className="test-table" style={{ marginTop: !generated && head && head.tries <= 1 ? 10 : 0 }}>
         {generated && (
           <div className="test-row">
             <span className="name">Generated terrain · fresh every generation</span>
@@ -116,8 +154,13 @@ export const NewTerrainSection = memo(function NewTerrainSection({ run }: { run:
   const bins = difficultyBins(ev, run.config.terrain.max_difficulty);
   let level: number | null = null;
   for (const g of run.gens) if (g.generation <= ev.generation) level = g.difficulty;
-  const done = Math.round(score.completion * score.n);
   const all = ev.validation;
+  const tries = setTries(score);
+  const split = courseSplit(score);
+  const triesTip =
+    tries > 1
+      ? ` Each course is tried ${tries} times: once exactly as it is, and the other times with slightly different motor strength, grip and sensor noise. The figure is the share of all those tries that reached the goal.`
+      : "";
   return (
     <Section
       title={
@@ -125,11 +168,11 @@ export const NewTerrainSection = memo(function NewTerrainSection({ run }: { run:
           New terrain · never practised
           <InfoTip
             text={
-              savedOnly
+              (savedOnly
                 ? "It only practises on saved courses. This shows how well what it learned there carries over to generated terrain it has never seen."
                 : trainedRange
                   ? `Generated courses it has never practised on, up to the difficulty it has reached${level !== null ? ` (${level.toFixed(2)})` : ""}. This can read higher than practice: practice is always at the hardest level reached so far; these are at levels it has already mastered.`
-                  : "Generated courses it has never practised on, of every difficulty."
+                  : "Generated courses it has never practised on, of every difficulty.") + triesTip
             }
           />
         </>
@@ -138,10 +181,15 @@ export const NewTerrainSection = memo(function NewTerrainSection({ run }: { run:
     >
       <div className={`unseen-head${savedOnly ? " secondary" : ""}`}>
         <span className="big">{pct(score.completion)}</span>
-        <span className="sub">
-          {done} of {score.n} new courses
-        </span>
+        <span className="sub">{setWords(score, "new courses")}</span>
       </div>
+      {split && (
+        <Tip text={`Of the ${split.n} new courses: ${split.always} reached the goal at every one of the ${tries} tries, ${split.sometimes} at some of them, and ${split.never} at none.`}>
+          <p className="note mono" style={{ marginTop: 4, marginBottom: 0 }} tabIndex={0}>
+            {splitWords(split)}
+          </p>
+        </Tip>
+      )}
       {bins ? (
         <>
           <div className="bins">
@@ -151,9 +199,7 @@ export const NewTerrainSection = memo(function NewTerrainSection({ run }: { run:
                   <i style={{ height: `${Math.round(b.completion * 100)}%` }} />
                 </span>
                 <span>
-                  <b>
-                    {b.done}/{b.total}
-                  </b>
+                  <b>{binLabel(b)}</b>
                 </span>
                 <span>{["easiest", "easy", "hard", "hardest"][i] ?? `${b.lo.toFixed(2)}–${b.hi.toFixed(2)}`}</span>
               </div>
@@ -161,7 +207,7 @@ export const NewTerrainSection = memo(function NewTerrainSection({ run }: { run:
           </div>
           {trainedRange && !savedOnly && (
             <p className="note">
-              Every difficulty: {Math.round(all.completion * all.n)} of {all.n} ({pct(all.completion)})
+              Every difficulty: {setTries(all) > 1 ? `${pct(all.completion)} ${setWords(all, "courses")}` : `${Math.round(all.completion * all.n)} of ${all.n} (${pct(all.completion)})`}
             </p>
           )}
         </>
@@ -184,13 +230,14 @@ export const HeldOutSection = memo(function HeldOutSection({ run }: { run: RunDe
       title={
         <>
           Saved courses it has not practised on
-          <InfoTip text="Saved courses left unticked when this brain was started: held out to test it. Click one to watch it." />
+          <InfoTip text="Saved courses left unticked when this brain was started: held out to test it. A course can be tried several times; the replay shows the first try. Click one to watch it." />
         </>
       }
       collapsible
       right={ev ? <span className="fps">generation {ev.generation}</span> : null}>
       {!ev && <p className="note" style={{ marginTop: 0 }}>Not tested yet.</p>}
       {ev && courses.length === 0 && <p className="note" style={{ marginTop: 0 }}>None: it practises on every saved course.</p>}
+      {courses.length > 0 && <TriesNote scores={courses} />}
       {courses.length > 0 && (
         <div className="test-table">
           {courses.map((c, i) => (

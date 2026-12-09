@@ -1001,6 +1001,12 @@ async fn reinforcement_runs() {
     let det = detail(&s, &id).await;
     assert_eq!(det.summary.learner, tobor_model::LearnerKind::Reinforcement);
     assert_eq!(det.config.learner, tiny_reinforcement().learner);
+    // Evaluations try every course five times (the default for a new run),
+    // and the summary's headline is the share of tries finished.
+    assert!(!det.evals.is_empty());
+    assert!(det.evals.iter().all(|e| e.validation.tries == 5));
+    let last = det.evals.last().unwrap();
+    assert!(last.validation.always <= last.validation.completion && last.validation.completion <= last.validation.ever);
 
     // Replays: the live champion with activations; a swarm at a checkpoint
     // is that checkpoint's champion (robot 0) and the same brain with nudges.

@@ -429,6 +429,8 @@ async fn train_defaults_and_stage1_runs() {
         .await
         .unwrap();
     assert_eq!(cfg, TrainConfig::default());
+    // A new run tries every test course five times.
+    assert_eq!(cfg.eval_tries, 5);
 
     let runs: Vec<RunSummary> = c
         .get(s.url("/api/runs"))

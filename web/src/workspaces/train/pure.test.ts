@@ -13,7 +13,7 @@ import {
   toForm,
   validateForm,
 } from "./configForm";
-import { applyEval, applyGen, applyRunUpdate, difficultyBins, evalAt, formatFactor, fromDetail, gaitQuality, headlineValidation, mergeByGeneration, mergeDetail, nearestCheckpoint, realTimeFactor, upsertSummary } from "./runModel";
+import { applyEval, applyGen, applyRunUpdate, binLabel, difficultyBins, evalAt, formatFactor, fromDetail, gaitQuality, headlineValidation, mergeByGeneration, mergeDetail, nearestCheckpoint, realTimeFactor, upsertSummary } from "./runModel";
 import { decimate, generationDomain, linearScale, nearestIndex, niceTicks, paddedExtent } from "./chartMath";
 import { PlaybackClock, END_HOLD_SECS, angleDelta, frameBlend, interpolateExtra, interpolateMovers, interpolatePose, lerpAngle, replayDuration, scheduleMovers } from "./playback";
 import { trailingMean } from "./Charts";
@@ -58,11 +58,14 @@ const gen = (g: number, p: Partial<GenStats> = {}): GenStats => ({
   ...p,
 });
 
+/** The new score fields as a history from before tries wrote them. */
+const OLD = { tries: 0, always: 0, ever: 0 };
+
 const ev = (g: number): EvalStats => ({
   run_id: "r1",
   generation: g,
-  validation: { n: 10, completion: g / 200, progress: 0.5 },
-  validation_trained: { n: 4, completion: g / 100, progress: 0.6 },
+  validation: { n: 10, completion: g / 200, progress: 0.5, ...OLD },
+  validation_trained: { n: 4, completion: g / 100, progress: 0.6, ...OLD },
   validation_bins: [],
   practice_courses: [],
   test: null,
@@ -227,7 +230,7 @@ describe("generalisation and gait readouts", () => {
   it("uses trained-range validation as the headline, falling back for old histories", () => {
     const e = ev(50);
     expect(headlineValidation(e)).toEqual({ score: e.validation_trained, trainedRange: true });
-    const old = { ...e, validation_trained: { n: 0, completion: 0, progress: 0 } };
+    const old = { ...e, validation_trained: { n: 0, completion: 0, progress: 0, ...OLD } };
     expect(headlineValidation(old)).toEqual({ score: e.validation, trainedRange: false });
     // Histories written before the field existed may lack it entirely.
     const older = { ...e } as Partial<EvalStats>;
@@ -236,9 +239,13 @@ describe("generalisation and gait readouts", () => {
   });
 
   it("splits validation into four difficulty bins, or reports none for old histories", () => {
-    const e = { ...ev(10), validation_bins: [8, 8, 8, 8].map((n, i) => ({ n, completion: [1, 0.75, 0.25, 0][i], progress: 0.5 })) };
+    const e = { ...ev(10), validation_bins: [8, 8, 8, 8].map((n, i) => ({ n, completion: [1, 0.75, 0.25, 0][i], progress: 0.5, ...OLD })) };
     const bins = difficultyBins(e, 1)!;
     expect(bins.map((b) => `${b.done}/${b.total}`)).toEqual(["8/8", "6/8", "2/8", "0/8"]);
+    expect(bins.map(binLabel)).toEqual(["8/8", "6/8", "2/8", "0/8"]);
+    // Several tries: the share of tries, which need not be a whole number of courses.
+    const several = { ...e, validation_bins: e.validation_bins.map((b, i) => ({ ...b, completion: [1, 0.7, 0.33, 0][i], tries: 5, always: 0, ever: 0 })) };
+    expect(difficultyBins(several, 1)!.map(binLabel)).toEqual(["100%", "70%", "33%", "0%"]);
     expect(bins[1].lo).toBeCloseTo(0.25);
     expect(bins[3].hi).toBeCloseTo(1);
     expect(difficultyBins(ev(10), 1)).toBeNull();

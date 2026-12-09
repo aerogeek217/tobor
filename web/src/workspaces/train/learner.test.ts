@@ -186,13 +186,13 @@ describe("brains are described with how they learned", () => {
     ...p,
   });
   it("in status lines", () => {
-    expect(trainingText(robotTraining("walker", [run({})]))).toBe("Trained step by step · 120 generations · reaches the goal on 50% of new terrain");
+    expect(trainingText(robotTraining("walker", [run({})]))).toBe("Trained step by step · 120 generations · reaches the goal in 50% of tries on new terrain");
     expect(trainingShort(robotTraining("walker", [run({})]))).toBe("trained step by step · 50% new terrain");
     expect(trainingText(robotTraining("walker", [run({ status: "running" })]))).toBe("Training now step by step · generation 120");
     expect(trainingShort(robotTraining("walker", [run({ status: "paused", validation_completion: null })]))).toBe("training step by step · gen 120");
   });
   it("but not for evolution", () => {
-    expect(trainingText(robotTraining("walker", [run({ learner: "evolution" })]))).toBe("Trained · 120 generations · reaches the goal on 50% of new terrain");
+    expect(trainingText(robotTraining("walker", [run({ learner: "evolution" })]))).toBe("Trained · 120 generations · reaches the goal in 50% of tries on new terrain");
     expect(brainRow(run({ learner: "evolution" })).learned).toBeNull();
   });
   it("in brain rows (Train and Run)", () => {

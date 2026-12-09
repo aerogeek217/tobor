@@ -9,10 +9,27 @@ export type SetScore = {
  */
 n: number, 
 /**
- * Fraction completed, 0..=1.
+ * Share of the tries that reached the goal, 0..=1: per course the
+ * fraction of its tries that finished, averaged over the courses. With
+ * one try per course this is the fraction of courses completed.
  */
 completion: number, 
 /**
- * Mean progress, 0..=1.
+ * Mean progress over every try of every course, 0..=1.
  */
-progress: number, };
+progress: number, 
+/**
+ * Tries per course ([`TrainConfig::eval_tries`]). 0 in histories
+ * written before this field existed, which made one try.
+ */
+tries: number, 
+/**
+ * Fraction of the courses finished at every try, 0..=1. Read it through
+ * [`SetScore::always_completion`], which also covers old histories.
+ */
+always: number, 
+/**
+ * Fraction of the courses finished at one try or more, 0..=1. Read it
+ * through [`SetScore::ever_completion`].
+ */
+ever: number, };

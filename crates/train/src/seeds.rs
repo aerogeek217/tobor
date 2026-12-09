@@ -85,6 +85,38 @@ pub fn value_init_seed(run_seed: u32) -> u64 {
     derive_key(&[VALUE_INIT, run_seed as u64])
 }
 
+// Evaluation streams.
+const EVAL_TRY: u64 = 0x6576_7472; // "evtr"
+const VALIDATION_KEY: u64 = 0x766B_6579; // "vkey"
+const SAVED_KEY: u64 = 0x736B_6579; // "skey"
+
+/// Key of validation course `index` for [`eval_try_seed`].
+pub fn validation_course_key(index: u32) -> u64 {
+    derive_key(&[VALIDATION_KEY, index as u64])
+}
+
+/// Key of the saved course with id `id` for [`eval_try_seed`]: a stable
+/// hash of the id (64-bit FNV-1a), so it does not depend on where the
+/// course sits in the library, and it differs from every validation key.
+pub fn saved_course_key(id: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in id.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    derive_key(&[SAVED_KEY, h])
+}
+
+/// Randomisation seed of evaluation try `try_index` (≥ 1; try 0 is the
+/// plain try, seed 0 with no randomisation) on the course with key
+/// `course_key` ([`validation_course_key`] or [`saved_course_key`]). It
+/// comes from a stream of its own, so it is independent of every seed
+/// training uses (`episode_seed`, `attempt_seed`: other stream tags of the
+/// same 64-bit hash).
+pub fn eval_try_seed(run_seed: u32, course_key: u64, try_index: u32) -> u64 {
+    derive_key(&[EVAL_TRY, run_seed as u64, course_key, try_index as u64])
+}
+
 /// Seed of the reinforcement learner's minibatch shuffles.
 pub fn shuffle_seed(run_seed: u32) -> u64 {
     derive_key(&[SHUFFLE, run_seed as u64])

@@ -42,7 +42,7 @@ const pctText = (v: number) => `${Math.round(v * 100)}%`;
 /** " step by step" after the verb when a brain did not learn by evolution (the default is not called out). */
 const how = (r: RunSummary) => (r.learner === "reinforcement" ? " step by step" : "");
 
-/** Full sentence, e.g. "Trained · 120 generations · reaches the goal on 84% of new terrain". */
+/** Full sentence, e.g. "Trained · 120 generations · reaches the goal in 84% of tries on new terrain". */
 export function trainingText(t: RobotTraining): string {
   switch (t.kind) {
     case "untrained":
@@ -51,7 +51,7 @@ export function trainingText(t: RobotTraining): string {
       return `${t.run.status === "paused" ? "Training paused" : "Training now"}${how(t.run)} · generation ${t.run.generation}`;
     case "trained": {
       const v = t.run.validation_completion;
-      return `Trained${how(t.run)} · ${t.run.generation} generations${v !== null && v !== undefined ? ` · reaches the goal on ${pctText(v)} of new terrain` : ""}`;
+      return `Trained${how(t.run)} · ${t.run.generation} generations${v !== null && v !== undefined ? ` · reaches the goal in ${pctText(v)} of tries on new terrain` : ""}`;
     }
     case "stale":
       return "Trained on an earlier version of this body";

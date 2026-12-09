@@ -23,6 +23,7 @@ USAGE:
   tobor-train --resume DIR [options]
   tobor-train gait --checkpoint FILE [options]     (see gait --help)
   tobor-train body --checkpoint FILE [--out FILE]  (see body --help)
+  tobor-train score --checkpoint DIR [--tries N]   (see score --help)
 
 OPTIONS:
   --robot PATH          robot spec (RobotSpec JSON)
@@ -343,7 +344,100 @@ fn reinforcement_line(d: &tobor_train::reinforce::RoundDiagnostics) -> String {
     )
 }
 
+/// The `EVAL` line(s) of an evaluation. With one try per course the text is
+/// exactly what it was before tries existed. With more tries
+/// (`TrainConfig::eval_tries`) it reads
+/// `EVAL  G | tries T | trained S/N = P% always A ever E | all S/N = P% always A ever E progress X | ...`
+/// where `S` is the courses' share of tries finished (summed, one decimal),
+/// `P` the same in percent, and `A` / `E` the courses finished at every try
+/// and at one try or more; `test`, `practice` and each bin the same way; and
+/// `plain ends` the end reasons of the plain try on each validation course.
 fn eval_lines(e: &EvalStats, t: &Trainer, quiet: bool) -> String {
+    let tries = e.validation.tries.max(1);
+    if tries <= 1 {
+        return eval_lines_one(e, t, quiet);
+    }
+    let share = |v: &tobor_model::SetScore| format!("{:.1}/{}", v.completion * v.n as f32, v.n);
+    let split = |v: &tobor_model::SetScore| {
+        format!(
+            "always {} ever {}",
+            (v.always * v.n as f32).round() as u32,
+            (v.ever * v.n as f32).round() as u32
+        )
+    };
+    let v = e.validation;
+    let vt = e.validation_trained;
+    let mut s = format!(
+        "EVAL {:>4} | tries {} | trained {:>6} = {:>5.1}% {} | all {:>6} = {:>5.1}% {} progress {:.3}",
+        e.generation,
+        tries,
+        share(&vt),
+        100.0 * vt.completion,
+        split(&vt),
+        share(&v),
+        100.0 * v.completion,
+        split(&v),
+        v.progress,
+    );
+    if let Some(ts) = e.test {
+        s += &format!(
+            " | test {} = {:>5.1}% {} progress {:.3}",
+            share(&ts),
+            100.0 * ts.completion,
+            split(&ts),
+            ts.progress
+        );
+    } else {
+        s += " | test none";
+    }
+    if !e.practice_courses.is_empty() {
+        let n = e.practice_courses.len();
+        let (mut sh, mut always, mut ever) = (0.0f64, 0u32, 0u32);
+        for c in &e.practice_courses {
+            let (f, k) = c.tally();
+            sh += f as f64 / k.max(1) as f64;
+            always += (f == k && f > 0) as u32;
+            ever += (f > 0) as u32;
+        }
+        let progress = e.practice_courses.iter().map(|c| c.result.progress as f64).sum::<f64>() / n as f64;
+        s += &format!(" | practice {sh:.1}/{n} always {always} ever {ever} plain progress {progress:.3}");
+    }
+    s += " | bins";
+    for b in &e.validation_bins {
+        s += &format!(" {}", share(b));
+    }
+    let detail = t.validation_detail();
+    let mut ends = std::collections::BTreeMap::new();
+    for (_, r) in &detail {
+        *ends.entry(end_code(r.end)).or_insert(0u32) += 1;
+    }
+    s += " | plain ends";
+    for (k, n) in ends {
+        s += &format!(" {k}:{n}");
+    }
+    if let Some(b) = &e.body {
+        s += &format!(" | body {}", body_stats_line(b));
+    }
+    if !quiet {
+        for (kind, list) in [("practice", &e.practice_courses), ("test", &e.test_courses)] {
+            for c in list {
+                let (f, k) = c.tally();
+                s += &format!(
+                    "\n     {kind} {:<24} finished {f}/{k} | plain {:<8} progress {:.3} {:>5.1}s",
+                    c.course_id.as_deref().unwrap_or("?"),
+                    end_code(c.result.end),
+                    c.result.progress,
+                    c.result.secs
+                );
+            }
+        }
+    }
+    s
+}
+
+/// The `EVAL` line(s) with one try per course: the format from before tries
+/// existed, unchanged.
+fn eval_lines_one(e: &EvalStats, t: &Trainer, quiet: bool) -> String {
     let frac = |v: &tobor_model::SetScore| format!("{}/{}", (v.completion * v.n as f32).round() as u32, v.n);
     let v = e.validation;
     let vt = e.validation_trained;
@@ -509,7 +603,8 @@ OPTIONS:
                         robot scales) and where a failed episode ended
 
 Prints gait metrics for the run's validation set by difficulty quartile, overall, and per
-library course. Columns: done = completion, m/s = mean horizontal speed, v/vr = speed /
+library course, measured on the plain try of each course (no randomisation: what a replay
+shows), whatever the run's eval_tries. Columns: done = completion, m/s = mean horizontal speed, v/vr = speed /
 speed_ref(scale); tilt/peak/range/rate = core rotation from rest (mean |θ|, max, 5–95 %
 range, RMS rate per s); height = core height above ground / rest; bounce = std of vertical
 core speed (m/s); flight = ticks with nothing touching; slip = contact ticks whose contact
@@ -616,7 +711,7 @@ fn gait_main(argv: Vec<String>) {
         }
     }
     println!(
-        "gait | run {} | robot {} (scale {:.2} m, speed_ref {:.2} m/s) | generation {} | difficulty {:.2}",
+        "gait | run {} | robot {} (scale {:.2} m, speed_ref {:.2} m/s) | generation {} | difficulty {:.2} | plain try only (no randomisation)",
         cp.run_id(),
         robot.id,
         scale,
@@ -730,6 +825,93 @@ fn gait_main(argv: Vec<String>) {
     println!("filmstrip: {}", out.display());
 }
 
+const SCORE_USAGE: &str = "\
+tobor-train score: evaluate a saved run's brain again, writing nothing into the run
+
+USAGE:
+  tobor-train score --checkpoint PATH [options]
+
+OPTIONS:
+  --checkpoint PATH     a run directory (uses its checkpoint.json) or a checkpoint JSON file
+  --tries N             tries per course (default: the run's eval_tries, 1 for runs from before
+                        it existed); the first try is always the plain one
+  --every               score every saved generation (checkpoints/gen-*.json) in order
+  --courses-dir DIR     the saved courses to score as held out / practised (default: the run's
+                        library.json)
+  --detail              also list each held-out and practised course
+
+Prints one EVAL line per brain, in the same format as training, then the seconds it took.
+";
+
+fn score_main(argv: Vec<String>) {
+    let mut checkpoint: Option<PathBuf> = None;
+    let mut tries: Option<u32> = None;
+    let mut every = false;
+    let mut courses_dir: Option<PathBuf> = None;
+    let mut detail = false;
+    let mut it = argv.into_iter();
+    while let Some(flag) = it.next() {
+        let mut val = || it.next().unwrap_or_else(|| die(format!("{flag} needs a value")));
+        match flag.as_str() {
+            "-h" | "--help" => {
+                print!("{SCORE_USAGE}");
+                std::process::exit(0);
+            }
+            "--checkpoint" => checkpoint = Some(val().into()),
+            "--tries" => tries = Some(val().parse().unwrap_or_else(|_| die("bad --tries"))),
+            "--every" => every = true,
+            "--courses-dir" => courses_dir = Some(val().into()),
+            "--detail" => detail = true,
+            other => die(format!("unknown option {other} (see score --help)")),
+        }
+    }
+    let path = checkpoint.unwrap_or_else(|| die("--checkpoint is required (see score --help)"));
+    let (run_dir, files): (PathBuf, Vec<PathBuf>) = if path.is_dir() {
+        let files = if every {
+            let mut v: Vec<PathBuf> = fs::read_dir(path.join("checkpoints"))
+                .unwrap_or_else(|e| die(format!("cannot read {}: {e}", path.join("checkpoints").display())))
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.extension().is_some_and(|x| x == "json"))
+                .collect();
+            v.sort();
+            v
+        } else {
+            vec![path.join("checkpoint.json")]
+        };
+        (path.clone(), files)
+    } else {
+        let parent = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+        let run_dir = if parent.file_name().is_some_and(|n| n == "checkpoints") {
+            parent.parent().unwrap_or(&parent).to_path_buf()
+        } else {
+            parent
+        };
+        (run_dir, vec![path.clone()])
+    };
+    let library: Vec<CourseSpec> = match &courses_dir {
+        Some(d) => load_courses(d),
+        None => {
+            let p = run_dir.join("library.json");
+            if p.exists() { read_json(&p) } else { Vec::new() }
+        }
+    };
+    for f in files {
+        let cp: Checkpoint = read_json(&f);
+        let mut t = Trainer::restore(cp, library.clone()).unwrap_or_else(|e| die(format!("{}: {e}", f.display())));
+        if let Some(n) = tries {
+            if !(1..=tobor_model::MAX_EVAL_TRIES).contains(&n) {
+                die(format!("--tries must be from 1 to {}", tobor_model::MAX_EVAL_TRIES));
+            }
+            t.set_eval_tries(n);
+        }
+        let started = Instant::now();
+        let e = t.evaluate();
+        let secs = started.elapsed().as_secs_f64();
+        println!("{}", eval_lines(&e, &t, !detail));
+        println!("score | generation {} | {} tries | {:.1}s", e.generation, t.eval_tries(), secs);
+    }
+}
+
 const BODY_USAGE: &str = "\
 tobor-train body: write a checkpoint's champion body as a robot file
 
@@ -794,6 +976,11 @@ fn main() {
     if argv.first().is_some_and(|a| a == "body") {
         argv.remove(0);
         body_main(argv);
+        return;
+    }
+    if argv.first().is_some_and(|a| a == "score") {
+        argv.remove(0);
+        score_main(argv);
         return;
     }
     let args = parse_args();

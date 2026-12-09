@@ -211,6 +211,22 @@ pub struct TrainConfig {
     pub learner: Learner,
     /// Run the held-out evaluation every this many generations.
     pub eval_every: u32,
+    /// How many times each evaluation tries every course it scores (the
+    /// validation set, the held-out courses and the practised ones),
+    /// `1..=MAX_EVAL_TRIES`.
+    ///
+    /// The first try is always the plain one: no randomisation, exactly what
+    /// a replay shows. Every further try runs under [`EVAL_VARIATION`] with a
+    /// seed of its own, fixed by the run's seed, the course and the try's
+    /// number. Every evaluation of a run therefore repeats the same
+    /// conditions, and a change in the score comes from the brain, not from
+    /// the draw. Evaluation never affects training: a run's `GenStats` are
+    /// the same whatever this is.
+    ///
+    /// 1 (the value of every run created before this field existed) scores
+    /// each course on the plain try alone.
+    #[serde(default = "one_eval_try")]
+    pub eval_tries: u32,
     /// Save a checkpoint every this many generations.
     pub checkpoint_every: u32,
 }
@@ -298,6 +314,26 @@ impl Randomization {
         friction: 0.0,
         sensor_noise: 0.0,
     };
+}
+
+/// The conditions every evaluation try after the first runs under (see
+/// [`TrainConfig::eval_tries`]): motors up to 10 % stronger or weaker,
+/// friction up to 20 % higher or lower, and a little sensor noise. The same
+/// for every run, whatever its own training `randomization`, so scores from
+/// different runs mean the same thing.
+pub const EVAL_VARIATION: Randomization = Randomization {
+    motor_strength: 0.1,
+    friction: 0.2,
+    sensor_noise: 0.02,
+};
+
+/// Largest [`TrainConfig::eval_tries`].
+pub const MAX_EVAL_TRIES: u32 = 16;
+/// [`TrainConfig::eval_tries`] of a new run.
+pub const DEFAULT_EVAL_TRIES: u32 = 5;
+
+fn one_eval_try() -> u32 {
+    1
 }
 
 // ---------------------------------------------------------------------------
@@ -650,6 +686,7 @@ impl Default for TrainConfig {
             body: None,
             learner: Learner::Evolution,
             eval_every: 10,
+            eval_tries: DEFAULT_EVAL_TRIES,
             checkpoint_every: 10,
         }
     }
@@ -764,10 +801,38 @@ pub struct GenStats {
 pub struct SetScore {
     /// Number of courses in the set.
     pub n: u32,
-    /// Fraction completed, 0..=1.
+    /// Share of the tries that reached the goal, 0..=1: per course the
+    /// fraction of its tries that finished, averaged over the courses. With
+    /// one try per course this is the fraction of courses completed.
     pub completion: f32,
-    /// Mean progress, 0..=1.
+    /// Mean progress over every try of every course, 0..=1.
     pub progress: f32,
+    /// Tries per course ([`TrainConfig::eval_tries`]). 0 in histories
+    /// written before this field existed, which made one try.
+    #[serde(default)]
+    pub tries: u32,
+    /// Fraction of the courses finished at every try, 0..=1. Read it through
+    /// [`SetScore::always_completion`], which also covers old histories.
+    #[serde(default)]
+    pub always: f32,
+    /// Fraction of the courses finished at one try or more, 0..=1. Read it
+    /// through [`SetScore::ever_completion`].
+    #[serde(default)]
+    pub ever: f32,
+}
+
+impl SetScore {
+    /// Fraction of the courses finished at every try. For a history written
+    /// before tries existed (`tries == 0`) that is `completion`.
+    pub fn always_completion(&self) -> f32 {
+        if self.tries == 0 { self.completion } else { self.always }
+    }
+
+    /// Fraction of the courses finished at one try or more. For a history
+    /// written before tries existed (`tries == 0`) that is `completion`.
+    pub fn ever_completion(&self) -> f32 {
+        if self.tries == 0 { self.completion } else { self.ever }
+    }
 }
 
 /// The champion's result on one held-out course.
@@ -778,7 +843,29 @@ pub struct CourseScore {
     pub course_id: Option<String>,
     pub name: String,
     pub difficulty: Option<f32>,
+    /// The first try: no randomisation, which is what a replay of this
+    /// course shows.
     pub result: EpisodeResult,
+    /// Tries made on this course ([`TrainConfig::eval_tries`]). 0 in
+    /// histories written before this field existed: one try, `result`.
+    #[serde(default)]
+    pub tries: u32,
+    /// How many of the tries reached the goal. Read it through
+    /// [`CourseScore::tally`], which also covers old histories.
+    #[serde(default)]
+    pub finished: u32,
+}
+
+impl CourseScore {
+    /// `(tries that reached the goal, tries made)`; for a history written
+    /// before tries existed, the single try in `result`.
+    pub fn tally(&self) -> (u32, u32) {
+        if self.tries == 0 {
+            (self.result.reached as u32, 1)
+        } else {
+            (self.finished, self.tries)
+        }
+    }
 }
 
 /// Held-out evaluation of the champion: the generalisation measurement.

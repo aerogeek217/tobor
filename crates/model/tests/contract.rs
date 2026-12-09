@@ -536,3 +536,69 @@ fn the_second_learner_is_optional_and_validated() {
     assert_eq!(validate_train_config(&e), vec![]);
 }
 
+#[test]
+fn evaluation_tries_are_optional_and_validated() {
+    // A new run tries each test course several times; a run written before
+    // the field existed keeps its single plain try.
+    let c = TrainConfig::default();
+    assert_eq!(c.eval_tries, DEFAULT_EVAL_TRIES);
+    assert!(DEFAULT_EVAL_TRIES > 1 && DEFAULT_EVAL_TRIES <= MAX_EVAL_TRIES);
+    let mut json = serde_json::to_value(&c).unwrap();
+    json.as_object_mut().unwrap().remove("eval_tries");
+    let old: TrainConfig = serde_json::from_value(json).unwrap();
+    assert_eq!(old.eval_tries, 1);
+    assert_eq!(validate_train_config(&old), vec![]);
+
+    for (tries, ok) in [(0, false), (1, true), (MAX_EVAL_TRIES, true), (MAX_EVAL_TRIES + 1, false)] {
+        let mut c = TrainConfig::default();
+        c.eval_tries = tries;
+        assert_eq!(validate_train_config(&c).is_empty(), ok, "eval_tries {tries}");
+    }
+
+    // The variation of the further tries is real, and no larger than what a
+    // default run trains under.
+    let (v, d) = (EVAL_VARIATION, c.randomization);
+    assert!(v.motor_strength > 0.0 && v.friction > 0.0 && v.sensor_noise > 0.0);
+    assert!(v.motor_strength <= d.motor_strength && v.friction <= d.friction && v.sensor_noise <= d.sensor_noise);
+
+    // Scores written before tries existed read as one try.
+    let old: SetScore = serde_json::from_str(r#"{"n":32,"completion":0.5,"progress":0.7}"#).unwrap();
+    assert_eq!(old.tries, 0);
+    assert_eq!((old.always_completion(), old.ever_completion()), (0.5, 0.5));
+    let new = SetScore {
+        n: 32,
+        completion: 0.5,
+        progress: 0.7,
+        tries: 5,
+        always: 0.25,
+        ever: 0.75,
+    };
+    assert_eq!((new.always_completion(), new.ever_completion()), (0.25, 0.75));
+    assert_eq!(serde_json::from_value::<SetScore>(serde_json::to_value(new).unwrap()).unwrap(), new);
+
+    let result = EpisodeResult {
+        end: EndReason::Reached,
+        reached: true,
+        progress: 1.0,
+        secs: 9.0,
+        effort: 0.1,
+        final_x: 20.0,
+        final_y: 1.0,
+        posture: 0.0,
+        slip: 0.0,
+        action_change: 0.0,
+    };
+    let mut json = serde_json::to_value(CourseScore {
+        course_id: Some("ledges".into()),
+        name: "Ledges".into(),
+        difficulty: None,
+        result,
+        tries: 5,
+        finished: 3,
+    })
+    .unwrap();
+    assert_eq!(serde_json::from_value::<CourseScore>(json.clone()).unwrap().tally(), (3, 5));
+    json.as_object_mut().unwrap().remove("tries");
+    json.as_object_mut().unwrap().remove("finished");
+    assert_eq!(serde_json::from_value::<CourseScore>(json).unwrap().tally(), (1, 1));
+}

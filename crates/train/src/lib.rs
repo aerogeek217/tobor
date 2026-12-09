@@ -74,6 +74,16 @@
 //! each robot's own body. With `config.body == None` nothing of this runs
 //! and a run is bit-identical to one from before body tuning existed.
 //!
+//! # Evaluation
+//!
+//! [`Trainer::evaluate`] tries every course it scores `config.eval_tries`
+//! times: the plain try (seed 0, no randomisation) and further tries under
+//! `EVAL_VARIATION` with seeds of their own (see [`EvalTries`]). Scores
+//! follow `SetScore` and `CourseScore`; with one try they are exactly what
+//! an evaluation was before tries existed. Evaluation reads only the
+//! champion and draws nothing training uses, so `GenStats` and checkpoints
+//! do not depend on `eval_tries`.
+//!
 //! # Determinism
 //!
 //! Everything derives from `config.seed` and the generation number through
@@ -94,8 +104,8 @@ mod trainer;
 pub use curriculum::Curriculum;
 pub use replay::{MAX_SWARM, ReplayBody, ReplayData, ReplayRequest, replay};
 pub use trainer::{
-    BODY_STEP, Checkpoint, LIBRARY_COURSES_PER_GEN, NON_FINITE_FITNESS_FLOOR, Trainer, VALIDATION_BINS, VALIDATION_COURSES,
-    difficulty_bin, trained_validation_indices, validation_params,
+    BODY_STEP, Checkpoint, EvalTries, LIBRARY_COURSES_PER_GEN, NON_FINITE_FITNESS_FLOOR, Trainer, VALIDATION_BINS,
+    VALIDATION_COURSES, difficulty_bin, eval_try_options, set_score, trained_validation_indices, validation_params,
 };
 
 use std::fmt;

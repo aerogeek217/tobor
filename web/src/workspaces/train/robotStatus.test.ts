@@ -34,7 +34,7 @@ describe("robot training status", () => {
     expect(defaultBrain("rover", [old, newer])!.id).toBe("new");
     expect(defaultBrain("rover", [old, newer, training])!.id).toBe("live");
     expect(trainingText(robotTraining("rover", [old, training]))).toBe("Training now · generation 12");
-    expect(trainingText(robotTraining("rover", [old]))).toBe("Trained · 120 generations · reaches the goal on 84% of new terrain");
+    expect(trainingText(robotTraining("rover", [old]))).toBe("Trained · 120 generations · reaches the goal in 84% of tries on new terrain");
     expect(trainingShort(robotTraining("rover", [old]))).toBe("trained · 84% new terrain");
   });
 

@@ -75,6 +75,23 @@ learner: Learner,
  */
 eval_every: number, 
 /**
+ * How many times each evaluation tries every course it scores (the
+ * validation set, the held-out courses and the practised ones),
+ * `1..=MAX_EVAL_TRIES`.
+ *
+ * The first try is always the plain one: no randomisation, exactly what
+ * a replay shows. Every further try runs under [`EVAL_VARIATION`] with a
+ * seed of its own, fixed by the run's seed, the course and the try's
+ * number. Every evaluation of a run therefore repeats the same
+ * conditions, and a change in the score comes from the brain, not from
+ * the draw. Evaluation never affects training: a run's `GenStats` are
+ * the same whatever this is.
+ *
+ * 1 (the value of every run created before this field existed) scores
+ * each course on the plain try alone.
+ */
+eval_tries: number, 
+/**
  * Save a checkpoint every this many generations.
  */
 checkpoint_every: number, };

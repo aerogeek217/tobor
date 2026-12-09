@@ -344,6 +344,8 @@ pub struct Trainer {
     practised: BTreeMap<String, Practised>,
     /// The fixed validation set: (difficulty, blueprint).
     validation: Vec<(f32, CourseBlueprint)>,
+    /// [`Trainer::set_eval_tries`]; `None` = `config.eval_tries`.
+    eval_tries_override: Option<u32>,
 }
 
 /// The run's fixed validation courses: [`VALIDATION_COURSES`] seeds from the
@@ -676,6 +678,7 @@ impl Trainer {
             lib_cache: HashMap::new(),
             practised: BTreeMap::new(),
             validation: parts.validation,
+            eval_tries_override: None,
         };
         t.remember_practised();
         t
@@ -1400,50 +1403,26 @@ impl Trainer {
     /// Evaluation of the current champion (blocking, parallel): the fixed
     /// validation set, every held-out library course
     /// ([`Self::held_out_courses`]) and every practised library course
-    /// ([`Self::practice_courses`]). No randomization (episode seed 0).
+    /// ([`Self::practice_courses`]), each tried `config.eval_tries` times
+    /// (see [`EvalTries`]). All tries of all courses run in one parallel
+    /// batch; nothing here draws from what training uses.
     pub fn evaluate(&mut self) -> EvalStats {
         let t0 = Instant::now();
         let tests = self.test_courses();
         let practice = self.practice_eval_courses();
-        let mean = self.mean().to_vec();
-        let mlp = &self.mlp;
-        let champion_bp = self.champion_blueprint();
-        let robot = &champion_bp;
-        let extra = self.body_value_count();
-        let scale = self.robot.scale();
-        let config = &self.config;
-        let opts = |bp: &CourseBlueprint| EpisodeOptions {
-            seed: 0,
-            randomization: Randomization::NONE,
-            max_secs: config.episode_secs(scale, bp.spec()),
-            terminate: true,
-        };
-        let blueprints: Vec<&CourseBlueprint> = self
-            .validation
-            .iter()
-            .map(|(_, bp)| bp)
-            .chain(tests.iter().map(|(_, bp)| bp))
-            .chain(practice.iter().map(|(_, bp)| bp))
-            .collect();
-        let results: Vec<EpisodeResult> = blueprints
-            .par_iter()
-            .map_init(
-                || {
-                    let mut w = Worker::with_extra(mlp, extra);
-                    w.params.copy_from_slice(&mean);
-                    w.load(0);
-                    w
-                },
-                |w, bp| {
-                    w.run(robot, bp, &opts(bp), None)
-                        .expect("uncancellable rollout always finishes")
-                        .result
-                },
-            )
-            .collect();
-        let (val, rest) = results.split_at(self.validation.len());
+        let n_val = self.validation.len();
+        // Every course scored, with the key its try seeds come from.
+        let mut courses: Vec<(&CourseBlueprint, u64)> = Vec::with_capacity(n_val + tests.len() + practice.len());
+        for (i, (_, bp)) in self.validation.iter().enumerate() {
+            courses.push((bp, seeds::validation_course_key(i as u32)));
+        }
+        for (spec, bp) in tests.iter().chain(practice.iter()) {
+            courses.push((bp, seeds::saved_course_key(&spec.id)));
+        }
+        let tries = self.run_tries(&courses, self.eval_tries());
+        let (val, rest) = tries.split_at(n_val);
         let (test, practised) = rest.split_at(tests.len());
-        let course_scores = |courses: &[(CourseSpec, CourseBlueprint)], rs: &[EpisodeResult]| {
+        let course_scores = |courses: &[(CourseSpec, CourseBlueprint)], rs: &[Vec<EpisodeResult>]| {
             courses
                 .iter()
                 .zip(rs)
@@ -1451,31 +1430,17 @@ impl Trainer {
                     course_id: Some(spec.id.clone()),
                     name: spec.name.clone(),
                     difficulty: None,
-                    result: *r,
+                    result: r[0],
+                    tries: r.len() as u32,
+                    finished: r.iter().filter(|x| x.reached).count() as u32,
                 })
                 .collect::<Vec<_>>()
         };
-        let score = |rs: &[&EpisodeResult]| {
-            let n = rs.len();
-            SetScore {
-                n: n as u32,
-                completion: if n > 0 {
-                    rs.iter().filter(|r| r.reached).count() as f32 / n as f32
-                } else {
-                    0.0
-                },
-                progress: if n > 0 {
-                    (rs.iter().map(|r| r.progress as f64).sum::<f64>() / n as f64) as f32
-                } else {
-                    0.0
-                },
-            }
-        };
-        let all: Vec<&EpisodeResult> = val.iter().collect();
+        let all: Vec<&Vec<EpisodeResult>> = val.iter().collect();
         let difficulties: Vec<f32> = self.validation.iter().map(|(d, _)| *d).collect();
         // A run with no generated courses has no curriculum level to define
         // a "trained range": its headline is the whole validation set.
-        let trained: Vec<&EpisodeResult> = if self.config.courses_per_gen == 0 {
+        let trained: Vec<&Vec<EpisodeResult>> = if self.config.courses_per_gen == 0 {
             all.clone()
         } else {
             trained_validation_indices(&difficulties, self.curriculum.level)
@@ -1484,18 +1449,18 @@ impl Trainer {
                 .collect()
         };
         let max_d = self.config.terrain.max_difficulty;
-        let mut bins: Vec<Vec<&EpisodeResult>> = vec![Vec::new(); VALIDATION_BINS];
+        let mut bins: Vec<Vec<&Vec<EpisodeResult>>> = vec![Vec::new(); VALIDATION_BINS];
         for (d, r) in difficulties.iter().zip(val) {
             bins[difficulty_bin(*d, max_d)].push(r);
         }
-        let test_refs: Vec<&EpisodeResult> = test.iter().collect();
+        let test_refs: Vec<&Vec<EpisodeResult>> = test.iter().collect();
         let stats = EvalStats {
             run_id: self.run_id.clone(),
             generation: self.generation,
-            validation: score(&all),
-            validation_trained: score(&trained),
-            validation_bins: bins.iter().map(|b| score(b)).collect(),
-            test: if test.is_empty() { None } else { Some(score(&test_refs)) },
+            validation: set_score(&all),
+            validation_trained: set_score(&trained),
+            validation_bins: bins.iter().map(|b| set_score(b)).collect(),
+            test: if test.is_empty() { None } else { Some(set_score(&test_refs)) },
             test_courses: course_scores(&tests, test),
             practice_courses: course_scores(&practice, practised),
             body: self.champion_body_stats(),
@@ -1504,30 +1469,156 @@ impl Trainer {
         stats
     }
 
-    /// Per-course validation results of the current champion (difficulty,
-    /// result), for diagnostics. Not counted in `elapsed_secs`.
-    pub fn validation_detail(&self) -> Vec<(f32, EpisodeResult)> {
+    /// Tries per course of an evaluation: `config.eval_tries`, or the
+    /// override of [`Self::set_eval_tries`].
+    pub fn eval_tries(&self) -> u32 {
+        self.eval_tries_override
+            .unwrap_or(self.config.eval_tries)
+            .clamp(1, tobor_model::MAX_EVAL_TRIES)
+    }
+
+    /// Scores later evaluations with `tries` tries per course instead of
+    /// `config.eval_tries` (for re-scoring a saved run). Changes nothing
+    /// else: the run's config, training and checkpoints stay as they are.
+    pub fn set_eval_tries(&mut self, tries: u32) {
+        self.eval_tries_override = Some(tries.clamp(1, tobor_model::MAX_EVAL_TRIES));
+    }
+
+    /// Runs the champion `tries` times on each course (see [`EvalTries`]),
+    /// all in one parallel batch; results by course, then by try.
+    fn run_tries(&self, courses: &[(&CourseBlueprint, u64)], tries: u32) -> Vec<Vec<EpisodeResult>> {
+        let mean = self.mean().to_vec();
         let mlp = &self.mlp;
         let champion_bp = self.champion_blueprint();
         let robot = &champion_bp;
         let extra = self.body_value_count();
-        let mean = self.mean();
         let scale = self.robot.scale();
         let config = &self.config;
-        self.validation
-            .par_iter()
-            .map(|(d, bp)| {
-                let mut w = Worker::with_extra(mlp, extra);
-                w.params.copy_from_slice(mean);
-                w.load(0);
-                let opts = EpisodeOptions {
-                    seed: 0,
-                    randomization: Randomization::NONE,
-                    max_secs: config.episode_secs(scale, bp.spec()),
-                    terminate: true,
-                };
-                (*d, w.run(robot, bp, &opts, None).expect("finishes").result)
-            })
+        let t = tries.max(1) as usize;
+        let flat: Vec<EpisodeResult> = (0..courses.len() * t)
+            .into_par_iter()
+            .map_init(
+                || {
+                    let mut w = Worker::with_extra(mlp, extra);
+                    w.params.copy_from_slice(&mean);
+                    w.load(0);
+                    w
+                },
+                |w, k| {
+                    let (bp, key) = courses[k / t];
+                    let opts = eval_try_options(config, scale, bp, key, (k % t) as u32);
+                    w.run(robot, bp, &opts, None)
+                        .expect("uncancellable rollout always finishes")
+                        .result
+                },
+            )
+            .collect();
+        flat.chunks(t).map(|c| c.to_vec()).collect()
+    }
+
+    /// Per-course validation results of the current champion (difficulty,
+    /// result) on the plain try (no randomisation), for diagnostics. Not
+    /// counted in `elapsed_secs`.
+    pub fn validation_detail(&self) -> Vec<(f32, EpisodeResult)> {
+        let courses: Vec<(&CourseBlueprint, u64)> = self
+            .validation
+            .iter()
+            .enumerate()
+            .map(|(i, (_, bp))| (bp, seeds::validation_course_key(i as u32)))
+            .collect();
+        self.run_tries(&courses, 1)
+            .into_iter()
+            .zip(&self.validation)
+            .map(|(r, (d, _))| (*d, r[0]))
             .collect()
+    }
+
+    /// Per-course validation results of the current champion on every try:
+    /// (difficulty, results by try, the plain one first). Not counted in
+    /// `elapsed_secs`.
+    pub fn validation_tries(&self) -> Vec<(f32, Vec<EpisodeResult>)> {
+        let courses: Vec<(&CourseBlueprint, u64)> = self
+            .validation
+            .iter()
+            .enumerate()
+            .map(|(i, (_, bp))| (bp, seeds::validation_course_key(i as u32)))
+            .collect();
+        self.run_tries(&courses, self.eval_tries())
+            .into_iter()
+            .zip(&self.validation)
+            .map(|(r, (d, _))| (*d, r))
+            .collect()
+    }
+}
+
+/// How an evaluation tries a course (`TrainConfig::eval_tries`):
+///
+/// - try 0 is the plain one: episode seed 0 and no randomisation, exactly
+///   what an evaluation was before tries existed and what a replay shows;
+/// - try `t ≥ 1` runs under [`tobor_model::EVAL_VARIATION`] with the seed
+///   [`seeds::eval_try_seed`]`(run seed, course key, t)`, where the course
+///   key is [`seeds::validation_course_key`] of the validation index for a
+///   generated course and [`seeds::saved_course_key`] of the id for a saved
+///   one (so a saved course keeps its seeds when the library is reordered).
+///
+/// Every evaluation of a run therefore repeats the same conditions.
+pub struct EvalTries;
+
+/// Episode options of evaluation try `try_index` on `bp` (see [`EvalTries`]).
+pub fn eval_try_options(config: &TrainConfig, scale: f32, bp: &CourseBlueprint, course_key: u64, try_index: u32) -> EpisodeOptions {
+    let max_secs = config.episode_secs(scale, bp.spec());
+    if try_index == 0 {
+        EpisodeOptions {
+            seed: 0,
+            randomization: Randomization::NONE,
+            max_secs,
+            terminate: true,
+        }
+    } else {
+        EpisodeOptions {
+            seed: seeds::eval_try_seed(config.seed, course_key, try_index),
+            randomization: tobor_model::EVAL_VARIATION,
+            max_secs,
+            terminate: true,
+        }
+    }
+}
+
+/// [`SetScore`] of a set of courses, each with its tries (see
+/// `SetScore`): `completion` is the per-course share of tries finished,
+/// averaged over the courses; `progress` the mean over every try; `always`
+/// and `ever` the fractions of courses finished at every try and at one or
+/// more. With one try per course every field that existed before tries has
+/// exactly its old value, and `always = ever = completion`.
+pub fn set_score(courses: &[&Vec<EpisodeResult>]) -> SetScore {
+    let n = courses.len();
+    let tries = courses.first().map_or(0, |c| c.len());
+    if n == 0 {
+        return SetScore {
+            tries: tries as u32,
+            ..SetScore::default()
+        };
+    }
+    let mut share = 0.0f64;
+    let mut progress = 0.0f64;
+    let mut n_tries = 0usize;
+    let (mut always, mut ever) = (0usize, 0usize);
+    for c in courses {
+        let f = c.iter().filter(|r| r.reached).count();
+        share += f as f64 / c.len().max(1) as f64;
+        progress += c.iter().map(|r| r.progress as f64).sum::<f64>();
+        n_tries += c.len();
+        always += (f == c.len() && f > 0) as usize;
+        ever += (f > 0) as usize;
+    }
+    SetScore {
+        n: n as u32,
+        // With one try `share` is the whole number of courses reached, so
+        // this is exactly the old `count as f32 / n as f32`.
+        completion: share as f32 / n as f32,
+        progress: (progress / n_tries.max(1) as f64) as f32,
+        tries: tries as u32,
+        always: always as f32 / n as f32,
+        ever: ever as f32 / n as f32,
     }
 }
