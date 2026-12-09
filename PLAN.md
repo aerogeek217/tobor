@@ -758,6 +758,77 @@ evolution). What did matter: the step size adapting to a KL divergence of
 minutes (evolution 28.3 in the same 3 minutes). Dog: 24.3 of 32 in 6
 minutes, 20 within the first minute (evolution 22.7, 20 after 3 minutes).
 
+**Nudges that last, probed (measured; not built).** White nudges reach the
+joints weakly: through the 50 ms command lag only 0.41 of their spread
+reaches the motor target, against 0.76–0.97 for a nudge held 0.1–1 s and
+0.82–0.98 for first-order autoregressive nudges with time constants
+0.1–1 s. On the 45 validation courses of difficulty ≥ 0.48 that the three
+hour-long champions fail, 64 copies each (`crates/train/examples/
+rl_lasting.rs`, learned spread × 1, 2, 4): white nudges finish 173, 170 and
+139 times in all, on 8–10 courses with at least 3 of 64; held nudges
+165–175 at × 1 and 65–91 at × 4; autoregressive 162–185 at × 1 and 61–84
+at × 4; courses with at least 3 of 64: 4–10 for every form. The best
+copy's extra progress over the champion is 0.18 for white and 0.15–0.22
+for the others. The courses white nudges never finish (about 35 of 45:
+gaps near one robot height, steps above ~0.3, hurdles above ~0.25) no
+lasting form finishes either, and at larger sizes lasting nudges only
+make the robot fall more. So exploration that lasts in time does not
+reach what the champion cannot do; it was not built into training. The
+courses some copies do finish are near misses of the champion's own gait
+(up to 52 of 64 under any noise), the coin-toss effect described above.
+
+**The ceiling, measured: what one course practised alone allows.** The
+seed-1 hour-long champion finishes 17 of its 32 validation courses. Each of
+the 15 it fails was trained alone (saved as a course, practised with no
+generated terrain, reinforcement defaults, up to 1000 rounds or until
+finished at three evaluations in a row). From an untrained brain nothing
+was learned: 190–530 rounds on the first four courses reached progress
+0.26–0.61, because an early obstacle stops progress before any walking
+is learned; that test was abandoned. Started from the generalist
+(`tobor-train --warm-start`), 6 of the 15 were finished at three
+evaluations in a row and a seventh at one evaluation only (a specialist's
+finish flips from one evaluation to the next: v15 was finished at 9 of 17
+evaluations). Finished three times in a row: hurdles 0.18–0.28 robot
+heights (v15, first finished in round 20; v16, 90), a 0.22 step and a 0.15
+hurdle (v18, 30), a 0.99 gap with a 0.83 drop (v20, 140), a 0.67 drop then
+a 0.24 step (v24, 20), a 0.38 hurdle then 0.23 stairs down (v26, 20);
+finished once: a 0.23 hurdle then a 0.32 step (v22, round 730). The other 8
+were not finished by a second reinforcement seed (1000 rounds) or by
+evolution at σ 0.16 (300 generations); seven stop at a step up of
+0.34–0.44 or a gap of 1.13–1.23 robot heights, and v31 at the 0.78 step
+down that follows a 0.57 step up. So the measured ceiling is 23–24 of 32:
+the bar of 20 is under it, and the generalist's 16–17 is 6–7 courses short
+of what this body showed it can do one course at a time. Not finishing a
+course alone does not prove it impossible, only that this budget found no
+way.
+
+**Practising failed courses again (measured; not kept).** Built for the
+reinforcement learner behind an optional setting (off by default; with it
+off, runs were identical to before): it keeps up to 16 fresh training
+courses the champion failed and reruns the 3 oldest each round, beside the
+6 fresh and 2 saved courses, until the champion finishes one or it has
+been practised for 50 rounds; the curriculum judges fresh courses only, the
+set is in the checkpoint, and runs stay deterministic. Three was chosen as
+about a quarter of a round's courses, so fresh terrain still dominates.
+Walker, seeds 1–3, three runs at once on 5 threads each while other
+programs took about two thirds of the machine; stopped at round 1500 by
+the agreed early-stop rule (no seed at 18 or more). Mean of the last three
+evaluations at round 1500: 14.3, 16.0 and 15.3 of 32 (best single
+evaluation 16, 19, 18), against 16.7, 16.0 and 13.7 (best 18, 19, 17)
+without it at the same round: no gain. The set was full almost all the
+time (15.6 of 16 on average), so most new failures could not join it. Up
+to round 1500 the three runs put 1265 courses into it; 1075 left because
+the champion finished them and 142 after 50 rounds unfinished. The 165
+that timed out over the whole runs (to rounds 1560–1818) stopped mostly at
+moderate obstacles inside the curriculum's range: stairs of 0.06–0.27
+robot heights (70), hurdles of 0.10–0.32 (46), steps of 0.10–0.34 (35),
+gaps of 0.23–0.67 (7), slopes (5) and open ground (2), at difficulties
+0.30–0.60. Since a
+single champion attempt is close to a coin toss on a near-miss course,
+"finished once, so it leaves" mostly removes courses the champion could
+already do sometimes, and repetition did not turn the rest into reliable
+finishes. The code was taken out again.
+
 **Checked independently after the learner landed.** A Walker evolution run
 (seed 2, 20 generations) matches the binary from before this phase line for
 line; a reinforcement run gives the same history on 16 and on 4 threads; a

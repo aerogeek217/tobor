@@ -347,3 +347,29 @@ fn the_rover_learns_to_drive() {
     let after = t.evaluate().validation.progress;
     assert!(after > before + 0.05, "progress {before} -> {after}");
 }
+
+#[test]
+fn a_run_can_start_from_another_runs_champion() {
+    let mut a = Trainer::new("src", robot("rover"), rl_config(), vec![]).unwrap();
+    run(&mut a, 2);
+    let cp = a.checkpoint();
+    let mut b = Trainer::new("dst", robot("rover"), rl_config(), vec![]).unwrap();
+    b.warm_start(&cp).unwrap();
+    assert_eq!(b.champion(), a.champion());
+    assert_eq!(b.nudges(), a.nudges());
+    assert_eq!(b.generation(), 0);
+    // Not after training, and not across learners onto another shape.
+    run(&mut b, 1);
+    assert!(b.warm_start(&cp).is_err());
+    let mut small = rl_config();
+    small.brain.hidden = vec![4];
+    let mut c = Trainer::new("dst", robot("rover"), small, vec![]).unwrap();
+    assert!(c.warm_start(&cp).is_err());
+    // Evolution restarts around the given brain.
+    let mut evo = rl_config();
+    evo.learner = Learner::Evolution;
+    evo.population = 8;
+    let mut e = Trainer::new("evo", robot("rover"), evo, vec![]).unwrap();
+    e.warm_start(&cp).unwrap();
+    assert_eq!(e.champion(), a.champion());
+}

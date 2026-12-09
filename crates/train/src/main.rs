@@ -58,6 +58,10 @@ OPTIONS:
   --run-id NAME         run id (default <robot-id>-s<seed>)
   --resume DIR          continue the run in DIR from its latest checkpoint
   --quiet-evals         print evaluations without per-course detail
+  --warm-start FILE     start from this checkpoint's champion instead of an untrained brain
+                        (same robot and brain shape; for experiments)
+  --until-practised K   stop once the champion has finished every course it practises on
+                        at K evaluations in a row
 
 OUTPUT (in --out):
   config.json, robot.json, library.json   the run's inputs
@@ -78,6 +82,8 @@ struct Args {
     run_id: Option<String>,
     resume: Option<PathBuf>,
     quiet_evals: bool,
+    until_practised: Option<u32>,
+    warm_start: Option<PathBuf>,
 }
 
 fn die(msg: impl AsRef<str>) -> ! {
@@ -98,6 +104,8 @@ fn parse_args() -> Args {
         run_id: None,
         resume: None,
         quiet_evals: false,
+        until_practised: None,
+        warm_start: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -157,6 +165,8 @@ fn parse_args() -> Args {
             "--run-id" => a.run_id = Some(val()),
             "--resume" => a.resume = Some(val().into()),
             "--quiet-evals" => a.quiet_evals = true,
+            "--until-practised" => a.until_practised = Some(num(val()) as u32),
+            "--warm-start" => a.warm_start = Some(val().into()),
             other => die(format!("unknown option {other} (see --help)")),
         }
     }
@@ -827,7 +837,11 @@ fn main() {
         write_json(&out.join("config.json"), &config);
         write_json(&out.join("robot.json"), &robot);
         write_json(&out.join("library.json"), &library);
-        let t = Trainer::new(&run_id, robot, config, library).unwrap_or_else(|e| die(e.to_string()));
+        let mut t = Trainer::new(&run_id, robot, config, library).unwrap_or_else(|e| die(e.to_string()));
+        if let Some(p) = &args.warm_start {
+            let cp: Checkpoint = read_json(p);
+            t.warm_start(&cp).unwrap_or_else(|e| die(e.to_string()));
+        }
         (t, out, true)
     };
 
@@ -901,8 +915,15 @@ fn main() {
     let cancel = AtomicBool::new(false);
     let mut last_eval = trainer.generation();
     let mut last_cp = trainer.generation();
+    // Evaluations in a row at which every practised course was finished.
+    let mut practised_streak = 0u32;
+    let all_practised = |e: &EvalStats| !e.practice_courses.is_empty() && e.practice_courses.iter().all(|c| c.result.reached);
     loop {
         if args.generations.is_some_and(|n| trainer.generation() >= n) {
+            break;
+        }
+        if args.until_practised.is_some_and(|k| practised_streak >= k) {
+            println!("every practised course finished at {practised_streak} evaluations in a row");
             break;
         }
         if args.minutes.is_some_and(|m| started.elapsed().as_secs_f64() >= m * 60.0) {
@@ -921,6 +942,7 @@ fn main() {
             println!("{}", eval_lines(&e, &trainer, args.quiet_evals));
             append_history(&history, "eval", &e);
             last_eval = g;
+            practised_streak = if all_practised(&e) { practised_streak + 1 } else { 0 };
         }
         if g % cfg.checkpoint_every == 0 {
             save_checkpoint(&out, &trainer);

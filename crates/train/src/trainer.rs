@@ -480,6 +480,43 @@ impl Trainer {
         Ok(t)
     }
 
+    /// For experiments: before the first generation, replace the untrained
+    /// brain with `cp`'s champion (same robot layout and brain shape). For a
+    /// reinforcement run whose `cp` is one too, its value network, nudge
+    /// spreads and step size come along, with fresh optimiser moments. For
+    /// evolution the optimiser restarts around that brain. Not available
+    /// with body tuning.
+    pub fn warm_start(&mut self, cp: &Checkpoint) -> Result<(), TrainError> {
+        let bad = |m: &str| Err(config_issue(format!("Cannot start from that checkpoint: {m}.")));
+        if self.generation != 0 {
+            return bad("the run has already trained");
+        }
+        if self.body.is_some() {
+            return bad("the run tunes its body");
+        }
+        let brain = cp.brain();
+        if brain.layout != self.layout || brain.spec != self.config.brain {
+            return bad("its brain has another shape");
+        }
+        match &mut self.engine {
+            Engine::Evolution(_) => {
+                let es = OpenAiEs::new(brain.params, EsConfig::from(&self.config), seeds::es_seed(self.config.seed));
+                self.engine = Engine::Evolution(es);
+            }
+            Engine::Reinforcement(r) => {
+                r.state.policy = brain.params;
+                if let Some(src) = &cp.reinforcement
+                    && src.value.len() == r.state.value.len()
+                {
+                    r.state.value = src.value.clone();
+                    r.state.log_std = src.log_std.clone();
+                    r.state.learning_rate = src.learning_rate;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// A generation must never run zero courses: with no generated courses,
     /// at least one practice course must be available.
     fn check_has_courses(&self, resuming: bool) -> Result<(), TrainError> {
