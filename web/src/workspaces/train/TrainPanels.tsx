@@ -14,6 +14,10 @@ import { activeRun, trainStore, useTrain, type TrainSync } from "./trainStore";
 import { brainRow, sessionsFor } from "./robotStatus";
 import { runOnCourse } from "./links";
 import { learnerTag, learnerWords } from "./learnerWords";
+import { useSearch } from "./searchStore";
+import { activeSearch, ordinaryRuns, searchesFor } from "./searchModel";
+import { getSearchSync } from "./sync";
+import { SearchItem } from "./SearchPanels";
 
 /** Training state of a brain, in the words used everywhere. */
 export const STATUS_LABEL: Record<RunSummary["status"], string> = { running: "Training now", paused: "Paused", stopped: "Not training" };
@@ -33,6 +37,7 @@ async function showBrain(sync: TrainSync, r: RunSummary): Promise<void> {
   if (inLibrary && useRobotEditor.getState().history.present.id !== r.robot_id) {
     if (!(await openRobot(r.robot_id, { stay: true }))) return;
   }
+  getSearchSync().select(null);
   sync.select(r.id);
 }
 
@@ -112,18 +117,27 @@ export function BrainsSection({ sync }: { sync: TrainSync }) {
   const runs = useTrain((s) => s.runs);
   const selectedId = useTrain((s) => s.selectedId);
   const error = useTrain((s) => s.runsError);
+  const searches = useSearch((s) => s.searches);
+  const selectedSearch = useSearch((s) => s.selected);
   const ready = useApp(selectServerReady);
   const library = useApp((s) => s.robots);
   const robot = useRobotEditor((s) => s.history.present);
   const [all, setAll] = useState(false);
   const saved = library.some((r) => r.id === robot.id);
-  const shown = all ? runs : sessionsFor(robot.id, runs);
+  // A body search's runs are listed by their search, never as brains.
+  const shown = all ? ordinaryRuns(runs).slice().sort((a, b) => b.created_at - a.created_at) : sessionsFor(robot.id, runs);
+  const shownSearches = all ? searches : searchesFor(robot.id, searches);
+  // Searches and brains in one list, newest first.
+  const items: Array<{ at: number; node: React.ReactNode }> = [
+    ...shown.map((r) => ({ at: r.created_at, node: <BrainItem key={r.id} r={r} selected={selectedSearch === null && r.id === selectedId} sync={sync} showRobot={all} /> })),
+    ...shownSearches.map((s) => ({ at: s.created_at, node: <SearchItem key={`search:${s.id}`} s={s} selected={s.id === selectedSearch} showRobot={all} /> })),
+  ].sort((a, b) => b.at - a.at);
   return (
     <Section
       title={
         <>
-          {all ? "All brains" : `${robot.name || "Untitled"}'s brains`} <span className="count-badge">{shown.length}</span>
-          <InfoTip text="Training makes a brain. Brains are saved automatically while they train, and starting a new one never replaces another." />
+          {all ? "All brains" : `${robot.name || "Untitled"}'s brains`} <span className="count-badge">{items.length}</span>
+          <InfoTip text="Training makes a brain. Brains are saved automatically while they train, and starting a new one never replaces another. A body search is listed here too: it trains a brain for each of several bodies." />
         </>
       }
       right={
@@ -135,11 +149,7 @@ export function BrainsSection({ sync }: { sync: TrainSync }) {
       }
     >
       {error && <p className="note" style={{ color: "var(--danger)", marginTop: 0 }}>{error}</p>}
-      <div className="run-list">
-        {shown.map((r) => (
-          <BrainItem key={r.id} r={r} selected={r.id === selectedId} sync={sync} showRobot={all} />
-        ))}
-      </div>
+      <div className="run-list">{items.map((i) => i.node)}</div>
       <button className="btn primary block" style={{ marginTop: 8 }} disabled={!ready || !saved} onClick={() => trainStore.getState().set({ panel: "new", startError: null })}>
         {Icon.plus} Train a new brain
       </button>
@@ -188,6 +198,7 @@ export function RunHeader({ run, sync }: { run: RunDetail; sync: TrainSync }) {
   const runs = useTrain((x) => x.runs);
   const other = activeRun(runs);
   const blocking = other && other.id !== s.id ? other : null;
+  const otherSearch = activeSearch(useSearch((x) => x.searches)) ?? null;
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const g = latestGen(run);
@@ -199,10 +210,13 @@ export function RunHeader({ run, sync }: { run: RunDetail; sync: TrainSync }) {
   const trainMore = async () => {
     setBusy(true);
     setErr(null);
-    const e = await sync.resumeReplacing(blocking?.id ?? null, s.id);
+    // One thing trains at a time: a body search is stopped first, like another brain.
+    const stopped = otherSearch ? await getSearchSync().stopAndWait(otherSearch.id) : null;
+    const e = stopped ?? (await sync.resumeReplacing(blocking?.id ?? null, s.id));
     setBusy(false);
     if (e) setErr(e);
   };
+  const blockerName = otherSearch ? `${otherSearch.robot_name}'s body search` : blocking ? `${blocking.robot_name}'s brain` : null;
   return (
     <div className="run-header">
       <div className="rh-title">
@@ -231,9 +245,9 @@ export function RunHeader({ run, sync }: { run: RunDetail; sync: TrainSync }) {
           </Tip>
         )}
         {s.status === "stopped" && (
-          <Tip text={blocking ? `Only one brain trains at a time: this stops ${blocking.robot_name}'s brain first` : "Continue training this brain from where it stopped"}>
+          <Tip text={blockerName ? `Only one thing trains at a time: this stops ${blockerName} first` : "Continue training this brain from where it stopped"}>
             <button className="btn small primary" disabled={!ready || busy || s.last_checkpoint === null} onClick={() => void trainMore()}>
-              {Icon.play} {busy ? "Stopping…" : blocking ? `Stop ${blocking.robot_name} and train this one` : "Train it more"}
+              {Icon.play} {busy ? "Stopping…" : otherSearch ? "Stop the body search and train this one" : blocking ? `Stop ${blocking.robot_name} and train this one` : "Train it more"}
             </button>
           </Tip>
         )}
@@ -271,7 +285,7 @@ export function practicePerSecond(factor: number): string {
   return `${factor.toFixed(1)} s`;
 }
 
-function Stat({ label, value, tip }: { label: string; value: string; tip?: string }) {
+export function Stat({ label, value, tip }: { label: string; value: string; tip?: string }) {
   return (
     <span className="rh-stat">
       <span className="label">
@@ -283,7 +297,7 @@ function Stat({ label, value, tip }: { label: string; value: string; tip?: strin
   );
 }
 
-function PauseGlyph() {
+export function PauseGlyph() {
   return (
     <svg viewBox="0 0 20 20" fill="currentColor">
       <rect x="5" y="4" width="3.5" height="12" rx="1" />

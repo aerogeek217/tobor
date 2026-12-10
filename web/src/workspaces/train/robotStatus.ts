@@ -15,9 +15,12 @@ export type RobotTraining =
 const isCurrent = (r: RunSummary) => r.robot_current !== false;
 const isActive = (r: RunSummary) => r.status === "running" || r.status === "paused";
 
-/** The sessions for one robot, newest first. */
+/**
+ * The sessions (brains) for one robot, newest first. Runs that hold a body of
+ * a body search are not brains of the robot: their search lists them.
+ */
 export function sessionsFor(robotId: string, runs: RunSummary[]): RunSummary[] {
-  return runs.filter((r) => r.robot_id === robotId).sort((a, b) => b.created_at - a.created_at);
+  return runs.filter((r) => r.robot_id === robotId && !r.search).sort((a, b) => b.created_at - a.created_at);
 }
 
 /**

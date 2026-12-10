@@ -187,7 +187,7 @@ export function BodyTuningPart({
   );
 }
 
-function BudgetRow({ label, value, onChange, readout, tip }: { label: string; value: number; onChange(v: number): void; readout: string; tip: string }) {
+export function BudgetRow({ label, value, onChange, readout, tip }: { label: string; value: number; onChange(v: number): void; readout: string; tip: string }) {
   return (
     <>
       <span className="budget-label">

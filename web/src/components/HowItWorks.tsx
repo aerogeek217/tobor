@@ -79,6 +79,9 @@ export function HowItWorks({ onClose }: { onClose(): void }) {
             Each test course is <b>tried several times</b> (5 by default): once exactly as it is, and the other times with slightly different motor strength, grip and sensor noise. The score is the share of tries that reached the goal, so luck on one attempt moves it less. A replay shows the first try.
           </li>
           <li>
+            A <b>body search</b> looks for a better body as well as a brain. It keeps a few bodies alive, your design among them, each with its own brain. Every round each body trains a little, all are tested on the same courses, the worst are retired, and changed copies of the better ones take their places: a new bone, a part removed or split, a copied limb, a sensor added or removed, a part resized. Your design is never changed, so you can see what a different body is worth, and adopt one you like as a new robot that arrives trained.
+          </li>
+          <li>
             Training runs in the background on the server. The arena only ever shows a <b>replay</b>: one recorded attempt by a saved brain.
           </li>
         </ul>

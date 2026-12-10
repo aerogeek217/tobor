@@ -652,3 +652,69 @@ fn body_search_settings_are_validated_and_round_trip() {
     assert_eq!(serde_json::from_value::<BodyChange>(json).unwrap(), change);
     assert_eq!(serde_json::to_value(BodyChange::CopyLimb { from: 1, part: 8 }).unwrap()["type"], "copy_limb");
 }
+
+#[test]
+fn search_messages_are_tagged_and_old_messages_still_read() {
+    let start = ClientMsg::SearchStart {
+        robot_id: "dog".into(),
+        config: TrainConfig::default(),
+        search: BodySearchConfig::default(),
+        rounds: Some(10),
+    };
+    let json = serde_json::to_value(&start).unwrap();
+    assert_eq!(json["type"], "search_start");
+    assert_eq!(json["search"]["variants"], 6);
+    assert_eq!(serde_json::from_value::<ClientMsg>(json).unwrap(), start);
+    // `rounds` may be left out: until stopped.
+    let resume: ClientMsg = serde_json::from_str(r#"{"type":"search_resume","search_id":"s1"}"#).unwrap();
+    assert_eq!(
+        resume,
+        ClientMsg::SearchResume {
+            search_id: "s1".into(),
+            rounds: None
+        }
+    );
+
+    let info = SearchInfo {
+        id: "s1".into(),
+        robot_id: "dog".into(),
+        robot_name: "Dog".into(),
+        status: RunStatus::Running,
+        created_at: 1.0,
+        learner: LearnerKind::Reinforcement,
+        round: 3,
+        training: Some(5),
+        bodies: 9,
+        living: 6,
+        best: Some(5),
+        best_completion: Some(0.76),
+        design_completion: Some(0.61),
+        courses: 32,
+        stop_at_round: Some(10),
+        robot_current: true,
+    };
+    let msg = ServerMsg::SearchUpdate { search: info.clone() };
+    let json = serde_json::to_value(&msg).unwrap();
+    assert_eq!(json["type"], "search_update");
+    assert_eq!(serde_json::from_value::<ServerMsg>(json).unwrap(), msg);
+
+    // A Hello and a run summary written before searches existed still read.
+    let hello: ServerMsg = serde_json::from_str(r#"{"type":"hello","protocol_version":2,"threads":8,"active_run":null}"#).unwrap();
+    assert!(matches!(hello, ServerMsg::Hello { active_search: None, .. }));
+    let mut run = serde_json::json!({
+        "id": "r1", "robot_id": "dog", "robot_name": "Dog", "status": "stopped", "generation": 3,
+        "created_at": 1.0, "elapsed_secs": 2.0, "difficulty": 0.1, "last_checkpoint": 3,
+        "validation_completion": null, "test_completion": null
+    });
+    let old: RunSummary = serde_json::from_value(run.clone()).unwrap();
+    assert_eq!(old.search, None);
+    run["search"] = serde_json::json!({ "search": "s1", "body": 4 });
+    let body: RunSummary = serde_json::from_value(run).unwrap();
+    assert_eq!(
+        body.search,
+        Some(SearchRef {
+            search: "s1".into(),
+            body: 4
+        })
+    );
+}

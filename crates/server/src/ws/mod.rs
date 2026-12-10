@@ -135,13 +135,15 @@ async fn run(socket: WebSocket, state: AppState) {
     // broadcasts).
     let mut bcast = state.broadcast.subscribe();
     let runs = state.runs.clone();
-    let active_run = tokio::task::spawn_blocking(move || runs.active_report())
+    let searches = state.searches.clone();
+    let (active_run, active_search) = tokio::task::spawn_blocking(move || (runs.active_report(), searches.active_report()))
         .await
-        .unwrap_or(None);
+        .unwrap_or((None, None));
     out.send(&ServerMsg::Hello {
         protocol_version: PROTOCOL_VERSION,
         threads: state.threads,
         active_run,
+        active_search,
     });
 
     // Writer task.
@@ -246,6 +248,11 @@ impl Session {
             | ClientMsg::TrainPause { .. }
             | ClientMsg::TrainUnpause { .. }
             | ClientMsg::TrainStop { .. }
+            | ClientMsg::SearchStart { .. }
+            | ClientMsg::SearchResume { .. }
+            | ClientMsg::SearchPause { .. }
+            | ClientMsg::SearchUnpause { .. }
+            | ClientMsg::SearchStop { .. }
             | ClientMsg::ReplayRequest { .. }) => training::handle(self, msg).await,
         }
     }

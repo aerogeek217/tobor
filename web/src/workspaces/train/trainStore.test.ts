@@ -40,6 +40,7 @@ const summary = (p: Partial<RunSummary> = {}): RunSummary => ({
   champion_completion: null,
   robot_current: true,
   tunes_body: false,
+  search: null,
   learner: "evolution",
   ...p,
 });
@@ -117,7 +118,7 @@ describe("train sync", () => {
   it("lists the active run from Hello, and applies live messages that arrive while a brain's detail loads", async () => {
     const t = setup();
     const d = t.detail;
-    t.sock.push({ type: "hello", protocol_version: 1, threads: 8, active_run: summary() });
+    t.sock.push({ type: "hello", protocol_version: 1, threads: 8, active_run: summary(), active_search: null });
     // The store does not pick a brain by itself any more: Train picks the current robot's.
     expect(t.store.getState().selectedId).toBeNull();
     expect(t.store.getState().runs.map((r) => r.id)).toEqual(["r1"]);
@@ -149,7 +150,7 @@ describe("train sync", () => {
     await flush();
     // Socket drops; generations 2..4 are missed. On reconnect the server says hello again.
     const d2 = t.nextDetail();
-    t.sock.push({ type: "hello", protocol_version: 1, threads: 8, active_run: summary({ generation: 5 }) });
+    t.sock.push({ type: "hello", protocol_version: 1, threads: 8, active_run: summary({ generation: 5 }), active_search: null });
     t.sock.push({ type: "gen", stats: gen(5) });
     d2.resolve(detail([0, 1, 2, 3, 4], { checkpoints: [0, 4] }));
     await flush();
@@ -167,7 +168,7 @@ describe("train sync", () => {
     t.sock.push({ type: "gen", stats: gen(5) });
     // Server crashes and comes back: run rolled back to checkpoint 3, stopped.
     const d2 = t.nextDetail();
-    t.sock.push({ type: "hello", protocol_version: 1, threads: 8, active_run: null });
+    t.sock.push({ type: "hello", protocol_version: 1, threads: 8, active_run: null, active_search: null });
     d2.resolve(detail([1, 2, 3], { summary: summary({ generation: 3, status: "stopped", last_checkpoint: 3 }) }));
     await flush();
     const s = t.store.getState();

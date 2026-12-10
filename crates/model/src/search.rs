@@ -42,7 +42,7 @@
 //! same bodies and scores whatever the number of threads.
 
 use crate::robot::{JointId, PartId, RobotSpec, SensorId};
-use crate::train::{BodyBudget, BodyStats, SetScore};
+use crate::train::{BodyBudget, BodyStats, LearnerKind, RunStatus, RunSummary, SetScore, TrainConfig};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -245,4 +245,137 @@ pub struct BodySearchSummary {
 pub struct BodyVariantRobot {
     pub variant: u32,
     pub robot: RobotSpec,
+}
+
+// ---------------------------------------------------------------------------
+// A search on the server
+// ---------------------------------------------------------------------------
+//
+// On the server every body of a search is an ordinary run: its own
+// `RunSummary` (with `RunSummary::search` set), `RunDetail`, history,
+// checkpoints and replays. The search itself adds the record below. While a
+// search trains a body, that body's run is the active run: the usual
+// `RunUpdate`, `Gen` and `Eval` messages are broadcast for it, and
+// `SearchUpdate` says where the search stands. One thing trains at a time:
+// a search and an ordinary run exclude each other.
+//
+// A body's run cannot be trained, paused, stopped or deleted on its own
+// (`TrainResume`, `TrainPause`, `TrainUnpause`, `TrainStop` and
+// `DELETE /runs/{id}` are refused for it): the search does that. Adopting a
+// body (`POST /searches/{id}/bodies/{body}/adopt`) makes an independent
+// copy that is an ordinary run.
+
+/// A run's place in a body search (`RunSummary::search`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SearchRef {
+    /// The search's id.
+    pub search: String,
+    /// The body this run trains (`BodyVariant::id`; 0 = the design).
+    pub body: u32,
+}
+
+/// One body search, as listed by `GET /api/searches` and sent in
+/// `ServerMsg::SearchUpdate`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SearchInfo {
+    pub id: String,
+    /// The library robot the search started from (the design).
+    pub robot_id: String,
+    pub robot_name: String,
+    /// `Running` while it trains or compares, `Paused`, or `Stopped` (it
+    /// can be resumed).
+    pub status: RunStatus,
+    /// Unix time the search was created, seconds.
+    pub created_at: f64,
+    /// How its bodies' brains are trained.
+    pub learner: LearnerKind,
+    /// Rounds completed.
+    pub round: u32,
+    /// The body whose brain is training right now; `None` while it is
+    /// stopped or between bodies.
+    pub training: Option<u32>,
+    /// Bodies made so far, the design included.
+    pub bodies: u32,
+    /// Bodies living now.
+    pub living: u32,
+    /// The best-ranked body of the latest comparison; `None` before the
+    /// first.
+    pub best: Option<u32>,
+    /// That body's score at the latest comparison (`SetScore::completion`
+    /// over the whole validation set), and the design's at the same
+    /// comparison. `None` before the first.
+    pub best_completion: Option<f32>,
+    pub design_completion: Option<f32>,
+    /// Courses in the test every comparison uses (`SetScore::n` of the
+    /// scores above), so a lead can be stated in courses:
+    /// `(best_completion − design_completion) × courses`.
+    #[serde(default)]
+    pub courses: u32,
+    /// The round after which the search stops by itself (the `rounds` of
+    /// `SearchStart` or `SearchResume`, as a round number); `None` = it runs
+    /// until stopped.
+    #[serde(default)]
+    pub stop_at_round: Option<u32>,
+    /// True while the library still holds the design unchanged (as
+    /// `RunSummary::robot_current`). Computed each time it is reported.
+    #[serde(default)]
+    pub robot_current: bool,
+}
+
+/// One body of a search with its run and its robot.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SearchBody {
+    /// `BodyVariant::id`.
+    pub variant: u32,
+    /// The run that holds this body's brain, history and checkpoints.
+    pub run_id: String,
+    /// The body. Same `id` and `name` as the design; parts, joints and
+    /// sensors differ.
+    pub robot: RobotSpec,
+}
+
+/// Everything about a search, as returned by `GET /api/searches/{id}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SearchDetail {
+    pub info: SearchInfo,
+    /// The run settings every body trains with.
+    pub config: TrainConfig,
+    /// The design, exactly as it was when the search started.
+    pub design: RobotSpec,
+    /// The family tree and every comparison.
+    pub summary: BodySearchSummary,
+    /// Every body ever made, by id (retired ones included: their runs are
+    /// kept until the search is deleted).
+    pub bodies: Vec<SearchBody>,
+}
+
+/// `POST /api/searches/{id}/bodies/{body}/adopt`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AdoptRequest {
+    /// Name of the new library robot. Ignored for body 0, which is the
+    /// design: no robot is made for it.
+    pub name: String,
+}
+
+/// What adopting a body made.
+///
+/// For a changed body: a new library robot with that body (a fresh id, the
+/// requested name) and an ordinary run of it holding a copy of the body's
+/// brain, history and checkpoints, so the robot arrives trained. For body 0:
+/// an ordinary run of the design itself, and `robot` is the design.
+///
+/// The copied run stays pinned to the design's scale (as the body was
+/// trained and tested), so its brain keeps working exactly as in the search
+/// and can be trained further. A new brain trained for the adopted robot is
+/// an ordinary run at the robot's own scale.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AdoptResponse {
+    pub robot: RobotSpec,
+    pub run: RunSummary,
 }

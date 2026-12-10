@@ -1,6 +1,7 @@
 //! Configuration and the state shared by every request and socket.
 
 use crate::runs::RunManager;
+use crate::searches::SearchManager;
 use crate::store::Library;
 use std::io;
 use std::path::PathBuf;
@@ -40,6 +41,8 @@ pub struct AppState {
     /// Fan-out to every WebSocket session.
     pub broadcast: broadcast::Sender<Broadcast>,
     pub runs: Arc<RunManager>,
+    /// Body searches (see [`crate::searches`]).
+    pub searches: Arc<SearchManager>,
     /// Worker threads the trainer uses (reported in `Hello`).
     pub threads: u32,
     /// Live playground simulation threads (for diagnostics and tests).
@@ -55,7 +58,13 @@ impl AppState {
         std::fs::create_dir_all(&config.data_dir)?;
         let library = Arc::new(Library::open(&config.data_dir, &config.presets_dir)?);
         let (broadcast, _) = broadcast::channel(BROADCAST_CAPACITY);
-        let runs = RunManager::open(config.data_dir.join("runs"), broadcast.clone(), library.clone())?;
+        let runs = Arc::new(RunManager::open(config.data_dir.join("runs"), broadcast.clone(), library.clone())?);
+        let searches = Arc::new(SearchManager::open(
+            config.data_dir.join("searches"),
+            runs.clone(),
+            library.clone(),
+            broadcast.clone(),
+        )?);
         let threads = std::thread::available_parallelism()
             .map(|n| n.get() as u32)
             .unwrap_or(1);
@@ -63,7 +72,8 @@ impl AppState {
             config: Arc::new(config),
             library,
             broadcast,
-            runs: Arc::new(runs),
+            runs,
+            searches,
             threads,
             playgrounds: Arc::new(AtomicUsize::new(0)),
             shutdown: Arc::new(watch::channel(false).0),

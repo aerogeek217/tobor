@@ -640,6 +640,40 @@ the size budget: terrain stays sized to the design. Which change helps is
 not found reliably in 10 rounds: the Walker's rear foot was tried early on
 one seed and late on the other.
 
+**Server and interface (step 4).** The contract is the second half of
+`crates/model/src/search.rs` and the search messages in `protocol.rs`.
+
+- On the server every body is an ordinary run with `RunSummary::search`
+  set, so run detail, charts, replays and the Run tab work on any body
+  unchanged. While a search trains a body, that body's run is the active
+  run. A search and an ordinary run exclude each other: one thing trains at
+  a time.
+- A search can be paused, stopped and resumed exactly, mid-round included.
+  A body's run is never trained, stopped or deleted on its own.
+- Adopting a body makes a library robot with that body and an independent
+  copy of its run, so the robot arrives trained. The copy stays pinned to
+  the design's scale; a new brain for the adopted robot trains at the
+  robot's own scale.
+- Interface: the new-session dialog offers "search for a better body" beside
+  "tune its proportions"; a search view shows the best body against the
+  design round by round, the family tree with every body drawn, and for a
+  chosen body its change, size, scores, its replays, and "adopt". Runs that
+  belong to a search stay out of the ordinary brain lists.
+- Not built: racing bodies of different structure in one replay (a
+  trajectory has one part count), and combining a search with body tuning.
+
+**Checked in the browser against the real server.** A Dog search with the
+step-by-step learner (4 bodies, 20 generations per round, 3 rounds) was
+started from the new-session dialog, paused, stopped in the middle of round 1
+and resumed: the design carried on from the generation it had stopped at,
+and the search stopped by itself after round 3 with 7 bodies made, 4 living.
+The search view matched `GET /api/searches/{id}` (design 18.6 of 32, the
+retired body with grown bones 14.2, 16.1 and 17.8 over its three rounds),
+a body's replay showed its own parts, and adopting it put "Dog body 1" in
+the library with its 60-generation brain as an ordinary session. Not tried:
+a real crash in the middle of a generation, long searches on the server,
+and narrow window widths.
+
 ## Moving course parts
 
 A course may hold moving parts besides its static terrain: things a robot

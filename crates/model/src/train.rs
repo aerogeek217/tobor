@@ -999,6 +999,12 @@ pub struct RunSummary {
     /// settings).
     #[serde(default)]
     pub learner: LearnerKind,
+    /// Set when this run holds one body of a body search. Such a run's
+    /// `robot_id` is the design's, and its robot (`RunDetail::robot`) is the
+    /// body, so `robot_current` is true only for body 0. It is trained,
+    /// stopped and deleted by its search, never on its own.
+    #[serde(default)]
+    pub search: Option<crate::search::SearchRef>,
 }
 
 /// Everything about a run, as returned by `GET /api/runs/{id}`.

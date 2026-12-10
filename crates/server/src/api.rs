@@ -86,6 +86,10 @@ pub fn router() -> Router<AppState> {
         .route("/body-plan", axum::routing::post(body_plan))
         .route("/runs", get(list_runs))
         .route("/runs/{id}", get(get_run).delete(delete_run))
+        .route("/search-defaults", get(search_defaults))
+        .route("/searches", get(list_searches))
+        .route("/searches/{id}", get(get_search).delete(delete_search))
+        .route("/searches/{id}/bodies/{body}/adopt", axum::routing::post(adopt_body))
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
 }
@@ -346,11 +350,58 @@ async fn delete_run(
 
 /// After a course is saved or deleted: hand the active run the new library.
 async fn notify_library(state: &AppState) {
-    if state.runs.active_summary().is_none() {
+    if state.runs.active_summary().is_none() && state.runs.active_search().is_none() {
         return;
     }
     let st = state.clone();
     if let Ok(courses) = blocking(move || st.library.courses.list()).await {
+        state.searches.library_changed(courses.clone());
         state.runs.library_changed(courses);
+    }
+}
+
+async fn search_defaults() -> Json<tobor_model::BodySearchConfig> {
+    Json(tobor_model::BodySearchConfig::default())
+}
+
+async fn list_searches(State(state): State<AppState>) -> ApiResult<Json<Vec<tobor_model::SearchInfo>>> {
+    blocking(move || state.searches.list()).await.map(Json)
+}
+
+async fn get_search(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<tobor_model::SearchDetail>> {
+    checked_id(&id)?;
+    let id2 = id.clone();
+    match blocking(move || state.searches.detail(&id2)).await? {
+        Some(d) => Ok(Json(d)),
+        None => Err(ApiErr::new(StatusCode::NOT_FOUND, format!("No body search with id \"{id}\"."))),
+    }
+}
+
+async fn delete_search(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<StatusCode> {
+    checked_id(&id)?;
+    match state.searches.delete(&id).await {
+        Ok(true) => Ok(StatusCode::NO_CONTENT),
+        Ok(false) => Err(ApiErr::new(StatusCode::NOT_FOUND, format!("No body search with id \"{id}\"."))),
+        Err(e) => Err(ApiErr::new(StatusCode::CONFLICT, e.message)),
+    }
+}
+
+/// Adopts a body (see `AdoptResponse`). The new robot (if any) joins the
+/// library and the new run is broadcast like any run.
+async fn adopt_body(
+    State(state): State<AppState>,
+    Path((id, body)): Path<(String, u32)>,
+    raw: Bytes,
+) -> ApiResult<Json<tobor_model::AdoptResponse>> {
+    checked_id(&id)?;
+    let req: tobor_model::AdoptRequest = parse_body(&raw)?;
+    match state.searches.adopt(&id, body, req.name).await {
+        Ok(r) => Ok(Json(r)),
+        Err(e) if e.message.starts_with("No body search") => Err(ApiErr::new(StatusCode::NOT_FOUND, e.message)),
+        Err(e) if !e.issues.is_empty() => Err(ApiErr::invalid(e.message, e.issues)),
+        Err(e) => Err(ApiErr::new(StatusCode::BAD_REQUEST, e.message)),
     }
 }

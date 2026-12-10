@@ -16,7 +16,12 @@
 //! | `GET /reinforcement-defaults` | → `ReinforcementConfig` (the starting values for `Learner::Reinforcement`) |
 //! | `GET /runs` | → `RunSummary[]` |
 //! | `GET /runs/{id}` | → `RunDetail` |
-//! | `DELETE /runs/{id}` | → 204 |
+//! | `DELETE /runs/{id}` | → 204 (refused for a run that belongs to a body search) |
+//! | `GET /search-defaults` | → `BodySearchConfig` |
+//! | `GET /searches` | → `SearchInfo[]` |
+//! | `GET /searches/{id}` | → `SearchDetail` |
+//! | `DELETE /searches/{id}` | → 204 (the search and the runs of all its bodies; adopted copies stay) |
+//! | `POST /searches/{id}/bodies/{body}/adopt` | `AdoptRequest` → `AdoptResponse` |
 //!
 //! Errors are a non-2xx status with an [`ApiError`] body.
 //!
@@ -27,7 +32,9 @@
 //!
 //! On connect the server sends [`ServerMsg::Hello`]. Training statistics for
 //! the active run are broadcast to every connected client. One run trains at a
-//! time. A connection has at most one playground.
+//! time; a body search counts as that one thing, and while it trains a body,
+//! that body's run is the active run (see `search.rs`). A connection has at
+//! most one playground.
 //!
 //! # Binary trajectory message
 //!
@@ -84,6 +91,7 @@
 use crate::course::CourseSpec;
 use crate::layout::IoLayout;
 use crate::robot::RobotSpec;
+use crate::search::{BodySearchConfig, SearchInfo};
 use crate::train::{
     BrainSnapshot, EpisodeResult, EvalStats, GenParams, GenStats, RunSummary, TrainConfig,
 };
@@ -277,6 +285,30 @@ pub enum ClientMsg {
     /// Stop training; the run keeps its checkpoints and can be resumed.
     TrainStop { run_id: String },
 
+    /// Start a body search from a library robot (the design). `config` is
+    /// the run settings every body trains with (`config.body` must be
+    /// `None`); `search` the search's own settings. `rounds`: stop by
+    /// itself after this many rounds; `None` = until stopped.
+    SearchStart {
+        robot_id: String,
+        config: TrainConfig,
+        search: BodySearchConfig,
+        #[serde(default)]
+        rounds: Option<u32>,
+    },
+    /// Continue a stopped search exactly where it was. `rounds`: stop by
+    /// itself after this many more completed rounds; `None` = until stopped.
+    SearchResume {
+        search_id: String,
+        #[serde(default)]
+        rounds: Option<u32>,
+    },
+    SearchPause { search_id: String },
+    SearchUnpause { search_id: String },
+    /// Stop the search. The exact state is kept, mid-round included, so a
+    /// resumed search carries on as if it had never stopped.
+    SearchStop { search_id: String },
+
     /// Ask for a replay. Answered by [`ServerMsg::Replay`] plus one binary
     /// message, or by [`ServerMsg::Error`] carrying the same `request_id`.
     ReplayRequest {
@@ -301,6 +333,10 @@ pub enum ServerMsg {
         threads: u32,
         /// The run currently training or paused, if any.
         active_run: Option<RunSummary>,
+        /// The body search currently running or paused, if any (then
+        /// `active_run` is the body it is training, if it is training one).
+        #[serde(default)]
+        active_search: Option<SearchInfo>,
     },
     Error {
         message: String,
@@ -324,6 +360,11 @@ pub enum ServerMsg {
     RunUpdate { run: RunSummary },
     Gen { stats: GenStats },
     Eval { stats: EvalStats },
+
+    /// Sent when a search is created, when its status changes, when it
+    /// moves on to another body, and after every comparison (a round
+    /// completed: `GET /searches/{id}` then has the new family tree).
+    SearchUpdate { search: SearchInfo },
 
     /// Header for the binary trajectory message that follows.
     Replay {

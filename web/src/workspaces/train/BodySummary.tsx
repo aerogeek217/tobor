@@ -15,7 +15,7 @@ import { useArena } from "./arenaStore";
 
 const MAX_CHANGES = 6;
 
-function limitText(l: StatLine): string {
+export function limitText(l: StatLine): string {
   if (l.min !== null) return `between ${formatAmount(l.min)} and ${formatAmount(l.max)} ${l.unit}`;
   return `at most ${formatAmount(l.max)} ${l.unit}`;
 }
@@ -105,7 +105,7 @@ export function BodySection({ run }: { run: RunDetail }) {
  * Where a number sits: the design's value is the tick, the limit the end of
  * the track (for mass, both ends), the tuned value the dot.
  */
-function BudgetMeter({ line }: { line: StatLine }) {
+export function BudgetMeter({ line }: { line: StatLine }) {
   const lo = line.min ?? Math.min(line.design, line.body) * 0.8;
   const hi = Math.max(line.max, line.body);
   const span = hi - lo || 1;

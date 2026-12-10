@@ -451,3 +451,28 @@ fn a_child_of_an_unchanging_change_starts_with_its_parents_score() {
         assert_eq!(s.trainer(id).unwrap().validation_score(2), design, "body {id}");
     }
 }
+
+#[test]
+fn step_by_step_driving_saves_and_resumes_mid_round_exactly() {
+    let (whole, _) = run_search(2, 4, reinforcement());
+    let mut s = Search::new("s", robot("rover"), config(reinforcement()), search_config(), vec![], test_mutate).unwrap();
+    let c = AtomicBool::new(false);
+    // Round 1 through the step-by-step interface.
+    while let Some((id, target)) = s.next_training() {
+        let t = s.trainer_mut(id).unwrap();
+        while t.generation() < target {
+            t.step(&c).unwrap();
+        }
+    }
+    s.finish_round();
+    // Round 2: one body and one generation of the next, then save.
+    let (id, _) = s.next_training().unwrap();
+    s.trainer_mut(id).unwrap().step(&c).unwrap();
+    let json = serde_json::to_string(&s.checkpoint()).unwrap();
+    drop(s);
+    let mut r = Search::restore(serde_json::from_str(&json).unwrap(), vec![], test_mutate).unwrap();
+    assert_eq!(r.next_training().map(|x| x.0), Some(id));
+    r.round(&c, &mut |_, _, _| {}).unwrap();
+    assert_eq!(r.summary(), whole.summary());
+    assert_eq!(brains(&r), brains(&whole));
+}

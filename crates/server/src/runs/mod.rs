@@ -134,7 +134,17 @@ enum Cmd {
 /// Handle to the run currently training or paused.
 pub struct ActiveRun {
     pub shared: Arc<Shared>,
-    cmd: std_mpsc::Sender<Cmd>,
+    /// The run's own worker; `None` for a body of a search, which the
+    /// search's worker trains (see [`crate::searches`]).
+    cmd: Option<std_mpsc::Sender<Cmd>>,
+}
+
+/// The error for a command on a run that belongs to a body search.
+pub fn owned_by_search(run_id: &str, search: &tobor_model::SearchRef) -> OpError {
+    OpError::new(format!(
+        "Run {run_id} is body {} of body search {}; the search trains, stops and deletes it. Adopt the body to get a run of your own.",
+        search.body, search.search
+    ))
 }
 
 pub struct RunManager {
@@ -144,6 +154,9 @@ pub struct RunManager {
     active: Mutex<Option<ActiveRun>>,
     lifecycle: tokio::sync::Mutex<()>,
     broadcast: broadcast::Sender<Broadcast>,
+    /// The body search that is running or paused, if any (one thing trains
+    /// at a time: see [`crate::searches`]).
+    search: Mutex<Option<String>>,
 }
 
 fn now_unix() -> f64 {
@@ -190,7 +203,40 @@ impl RunManager {
             active: Mutex::new(None),
             lifecycle: tokio::sync::Mutex::new(()),
             broadcast,
+            search: Mutex::new(None),
         })
+    }
+
+    /// The lock that serialises starting, resuming, stopping and deleting
+    /// runs and searches.
+    pub(crate) async fn lifecycle(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.lifecycle.lock().await
+    }
+
+    /// Marks body search `id` as the thing that trains (`None`: none).
+    pub(crate) fn set_search(&self, id: Option<String>) {
+        *lock(&self.search) = id;
+    }
+
+    /// The body search that is running or paused, if any.
+    pub fn active_search(&self) -> Option<String> {
+        lock(&self.search).clone()
+    }
+
+    /// Makes `shared` (a body of the active search) the active run, or
+    /// clears the active run when `None`. Commands to it are refused (the
+    /// search owns it).
+    pub(crate) fn set_search_body(&self, shared: Option<Arc<Shared>>) {
+        *lock(&self.active) = shared.map(|shared| ActiveRun { shared, cmd: None });
+    }
+
+    /// The error if `id` is a stored run that belongs to a body search.
+    fn search_owned(&self, id: &str) -> Option<OpError> {
+        if !check_id(id) {
+            return None;
+        }
+        let meta = self.dir(id).read_meta().ok()?;
+        meta.summary.search.as_ref().map(|s| owned_by_search(id, s))
     }
 
     fn dir(&self, id: &str) -> RunDir {
@@ -279,8 +325,8 @@ impl RunManager {
     /// Hands the active run the current library at its next generation
     /// boundary (no-op if nothing is training).
     pub fn library_changed(&self, courses: Vec<CourseSpec>) {
-        if let Some(a) = lock(&self.active).as_ref() {
-            let _ = a.cmd.send(Cmd::Library(courses));
+        if let Some(cmd) = lock(&self.active).as_ref().and_then(|a| a.cmd.as_ref()) {
+            let _ = cmd.send(Cmd::Library(courses));
         }
     }
 
@@ -293,7 +339,14 @@ impl RunManager {
         }
     }
 
-    fn busy_error(&self) -> Option<OpError> {
+    /// Why nothing new may start training now, if something already does:
+    /// an ordinary run, or a body search (one thing trains at a time).
+    pub(crate) fn busy_error(&self) -> Option<OpError> {
+        if let Some(id) = self.active_search() {
+            return Some(OpError::new(format!(
+                "Body search {id} is running or paused; stop it before starting anything else."
+            )));
+        }
         self.active_summary().map(|s| {
             OpError::new(format!(
                 "Run {} is {}; stop it before starting another.",
@@ -321,7 +374,7 @@ impl RunManager {
         let (tx, rx) = std_mpsc::channel();
         *lock(&self.active) = Some(ActiveRun {
             shared: shared.clone(),
-            cmd: tx,
+            cmd: Some(tx),
         });
         let ctx = worker::Ctx {
             trainer,
@@ -377,6 +430,7 @@ impl RunManager {
                 // Recomputed whenever the summary is reported.
                 robot_current: true,
                 tunes_body: config.body.is_some(),
+                search: None,
             };
             let meta = RunMeta {
                 summary,
@@ -399,6 +453,12 @@ impl RunManager {
         library: Vec<CourseSpec>,
     ) -> Result<RunSummary, OpError> {
         let _l = self.lifecycle.lock().await;
+        if let Some(e) = self.search_owned(id) {
+            return Err(e);
+        }
+        if let Some(e) = self.active_search().and(self.busy_error()) {
+            return Err(e);
+        }
         if let Some(s) = self.active_summary() {
             return Err(if s.id == id {
                 OpError::new(format!("Run {id} is already active."))
@@ -454,19 +514,26 @@ impl RunManager {
         let g = lock(&self.active);
         let Some(a) = g.as_ref().filter(|a| a.shared.id == id) else {
             drop(g);
-            return Err(self.not_active(id));
+            return Err(self.search_owned(id).unwrap_or_else(|| self.not_active(id)));
+        };
+        let Some(cmd) = a.cmd.as_ref() else {
+            let s = a.shared.summary();
+            return Err(match &s.search {
+                Some(r) => owned_by_search(id, r),
+                None => OpError::new(format!("Run {id} is not training on its own.")),
+            });
         };
         let status = a.shared.summary().status;
         match (pause, status) {
             (true, RunStatus::Running) => {
-                let _ = a.cmd.send(Cmd::Pause);
+                let _ = cmd.send(Cmd::Pause);
                 // After the command, so the worker finds it when the
                 // abandoned generation returns.
                 a.shared.cancel.store(true, Ordering::SeqCst);
                 Ok(())
             }
             (false, RunStatus::Paused) => {
-                let _ = a.cmd.send(Cmd::Unpause);
+                let _ = cmd.send(Cmd::Unpause);
                 Ok(())
             }
             (true, _) => Err(OpError::new(format!("Run {id} is already paused."))),
@@ -488,9 +555,16 @@ impl RunManager {
             let g = lock(&self.active);
             let Some(a) = g.as_ref().filter(|a| a.shared.id == id) else {
                 drop(g);
-                return Err(self.not_active(id));
+                return Err(self.search_owned(id).unwrap_or_else(|| self.not_active(id)));
             };
-            let _ = a.cmd.send(Cmd::Stop(tx));
+            let Some(cmd) = a.cmd.as_ref() else {
+                let s = a.shared.summary();
+                return Err(match &s.search {
+                    Some(r) => owned_by_search(id, r),
+                    None => OpError::new(format!("Run {id} is not training on its own.")),
+                });
+            };
+            let _ = cmd.send(Cmd::Stop(tx));
             a.shared.cancel.store(true, Ordering::SeqCst);
         }
         // Err = the worker died; it has cleared the slot itself.
@@ -498,12 +572,30 @@ impl RunManager {
         Ok(())
     }
 
-    /// Stops whatever is active (server shutdown).
+    /// Stops the active ordinary run (server shutdown). A body of a search
+    /// is left to the search manager.
     pub async fn stop_active(&self) {
         let _l = self.lifecycle.lock().await;
-        if let Some(id) = self.active_shared().map(|s| s.id.clone()) {
+        let own = lock(&self.active)
+            .as_ref()
+            .filter(|a| a.cmd.is_some())
+            .map(|a| a.shared.id.clone());
+        if let Some(id) = own {
             let _ = self.stop_locked(&id).await;
         }
+    }
+
+    /// Writes `summary` as reported now into run `id`'s `run.json` and
+    /// broadcasts `RunUpdate` (for a search's bodies, which have no worker
+    /// of their own). Blocking.
+    pub(crate) fn publish(&self, dir: &RunDir, meta: &mut RunMeta, summary: RunSummary) {
+        meta.summary = self.report(summary, &meta.robot);
+        if let Err(e) = dir.write_meta(meta) {
+            eprintln!("tobor-server: run {}: cannot write run.json: {e}", meta.summary.id);
+        }
+        let _ = self.broadcast.send(Broadcast::Msg(Arc::new(ServerMsg::RunUpdate {
+            run: meta.summary.clone(),
+        })));
     }
 
     /// Every stored run, newest first; the active run with its live summary.
@@ -606,6 +698,9 @@ impl RunManager {
     /// Deletes a stopped run. `Ok(false)` if unknown; `Err` if it is active.
     pub async fn delete(&self, id: &str) -> Result<bool, OpError> {
         let _l = self.lifecycle.lock().await;
+        if let Some(e) = self.search_owned(id) {
+            return Err(e);
+        }
         if self.active_summary().is_some_and(|s| s.id == id) {
             return Err(OpError::new(format!(
                 "Run {id} is active; stop it before deleting it."

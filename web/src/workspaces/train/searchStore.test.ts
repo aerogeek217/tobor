@@ -1,0 +1,176 @@
+import { describe, expect, it } from "vitest";
+import type { ClientMsg, SearchDetail, SearchInfo, ServerMsg } from "../../api/types";
+import { WsClient, type SocketLike } from "../../api/wsClient";
+import type { Backend } from "../../api/backend";
+import { presetRobots } from "../../api/presets";
+import { FALLBACK_TRAIN_DEFAULTS } from "./configForm";
+import { FALLBACK_SEARCH_DEFAULTS } from "./searchModel";
+import { connectSearchSync, createSearchStore } from "./searchStore";
+
+class FakeSocket implements SocketLike {
+  binaryType = "blob";
+  readyState = 1;
+  sent: ClientMsg[] = [];
+  onopen: SocketLike["onopen"] = null;
+  onclose: SocketLike["onclose"] = null;
+  onerror: SocketLike["onerror"] = null;
+  onmessage: SocketLike["onmessage"] = null;
+  send(d: string) {
+    this.sent.push(JSON.parse(d) as ClientMsg);
+  }
+  push(m: ServerMsg) {
+    this.onmessage?.({ data: JSON.stringify(m) });
+  }
+  close() {}
+}
+
+const dog = presetRobots().find((r) => r.id === "dog") ?? presetRobots()[0];
+const info = (p: Partial<SearchInfo> = {}): SearchInfo => ({
+  id: "s1",
+  robot_id: dog.id,
+  robot_name: dog.name,
+  status: "running",
+  created_at: 10,
+  learner: "evolution",
+  round: 0,
+  training: 0,
+  bodies: 2,
+  living: 2,
+  best: null,
+  best_completion: null,
+  design_completion: null,
+  courses: 32,
+  robot_current: true,
+  stop_at_round: null,
+  ...p,
+});
+const detail = (i: SearchInfo, n = 32): SearchDetail => ({
+  info: i,
+  config: FALLBACK_TRAIN_DEFAULTS,
+  design: dog,
+  summary: {
+    config: FALLBACK_SEARCH_DEFAULTS,
+    round: i.round,
+    best: i.best ?? 0,
+    variants: [0, 1].map((id) => ({
+      id,
+      parent: id === 0 ? null : 0,
+      born: 0,
+      changes: id === 0 ? [] : [{ type: "remove" as const, part: 3 }],
+      retired: null,
+      generations: 50 * i.round,
+      stats: { mass: 1, width: 1, height: 1, power: 1, change: 0 },
+      parts: 9,
+      joints: 8,
+      sensors: 3,
+      scores: i.round ? [{ round: 1, generations: 50, rank: id + 1, score: { n, completion: 0.5, progress: 0.5, tries: 9, always: 0.4, ever: 0.6 } }] : [],
+    })),
+  },
+  bodies: [0, 1].map((variant) => ({ variant, run_id: `s1-body${variant}`, robot: dog })),
+});
+
+const flush = () => new Promise((r) => setTimeout(r, 0));
+
+function setup(list: SearchInfo[] = []) {
+  const sock = new FakeSocket();
+  const ws = new WsClient({ factory: () => sock });
+  ws.connect();
+  sock.onopen?.({});
+  const details = new Map<string, SearchDetail>();
+  let fetches = 0;
+  const backend = {
+    kind: "server",
+    listSearches: async () => list,
+    getSearch: async (id: string) => {
+      fetches++;
+      return details.get(id)!;
+    },
+    searchDefaults: async () => ({ ...FALLBACK_SEARCH_DEFAULTS, variants: 8 }),
+    deleteSearch: async () => undefined,
+  } as unknown as Backend;
+  const store = createSearchStore();
+  const selected: Array<string | null> = [];
+  let started = 0;
+  const sync = connectSearchSync(store, ws, () => backend, { selectRun: (id) => selected.push(id), onStarted: () => started++ });
+  return { sock, store, sync, details, selected, get fetches() {
+    return fetches;
+  }, get started() {
+    return started;
+  } };
+}
+
+describe("search sync", () => {
+  it("starts a search, then selects it and shows its design's run when it appears", async () => {
+    const t = setup();
+    expect(t.sync.start(dog.id, { ...FALLBACK_TRAIN_DEFAULTS, body: { range: 0.3 } as never }, FALLBACK_SEARCH_DEFAULTS, 4)).toBe(true);
+    const sent = t.sock.sent.at(-1)!;
+    expect(sent.type).toBe("search_start");
+    // A search never also tunes the body.
+    expect(sent.type === "search_start" && sent.config.body).toBeNull();
+    expect(sent.type === "search_start" && sent.rounds).toBe(4);
+    t.details.set("s1", detail(info()));
+    t.sock.push({ type: "search_update", search: info() });
+    await flush();
+    expect(t.started).toBe(1);
+    expect(t.store.getState().selected).toBe("s1");
+    expect(t.store.getState().body).toBe(0);
+    expect(t.selected.at(-1)).toBe("s1-body0");
+  });
+
+  it("fetches the family tree again when a round completes, and learns the set's size", async () => {
+    const t = setup([info()]);
+    t.details.set("s1", detail(info()));
+    await t.sync.refresh();
+    t.sync.select("s1");
+    await flush();
+    const before = t.fetches;
+    // Moving on to another body only updates the header.
+    t.sock.push({ type: "search_update", search: info({ training: 1 }) });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(t.fetches).toBe(before);
+    expect(t.store.getState().detail?.info.training).toBe(1);
+    const done = info({ round: 1, training: null, best: 1, best_completion: 0.6, design_completion: 0.5 });
+    t.details.set("s1", detail(done));
+    t.sock.push({ type: "search_update", search: done });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(t.fetches).toBe(before + 1);
+    expect(t.store.getState().detail?.summary.round).toBe(1);
+    expect(t.store.getState().sizes.s1).toBe(32);
+  });
+
+  it("lists the active search from Hello, loads defaults, and forgets a deleted search", async () => {
+    const t = setup([info({ status: "stopped" })]);
+    t.sock.push({ type: "hello", protocol_version: 2, threads: 8, active_run: null, active_search: info({ id: "s2", created_at: 20 }) });
+    expect(t.store.getState().searches.map((s) => s.id)).toContain("s2");
+    await t.sync.loadDefaults();
+    expect(t.store.getState().defaults?.variants).toBe(8);
+    await t.sync.refresh();
+    t.details.set("s1", detail(info({ status: "stopped" })));
+    t.sync.select("s1");
+    await flush();
+    expect(await t.sync.deleteSearch("s1")).toBeNull();
+    expect(t.store.getState().selected).toBeNull();
+    expect(t.selected.at(-1)).toBeNull();
+    expect(t.store.getState().searches.some((s) => s.id === "s1")).toBe(false);
+  });
+
+  it("keeps a search announced while an older list was in flight, and its selection", async () => {
+    const t = setup([]);
+    t.details.set("s1", detail(info()));
+    const listing = t.sync.refresh(); // answers with the list from before the search existed
+    t.sync.start(dog.id, FALLBACK_TRAIN_DEFAULTS, FALLBACK_SEARCH_DEFAULTS, null);
+    t.sock.push({ type: "search_update", search: info() });
+    await listing;
+    await flush();
+    expect(t.store.getState().searches.map((s) => s.id)).toEqual(["s1"]);
+    expect(t.store.getState().selected).toBe("s1");
+  });
+
+  it("reports a refused start", () => {
+    const t = setup();
+    t.sync.start(dog.id, FALLBACK_TRAIN_DEFAULTS, FALLBACK_SEARCH_DEFAULTS, null);
+    t.sock.push({ type: "error", message: "Run r1 is running; stop it before starting a body search", request_id: null, issues: [] });
+    expect(t.store.getState().pending).toBeNull();
+    expect(t.store.getState().startError?.message).toMatch(/stop it/);
+  });
+});

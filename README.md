@@ -53,6 +53,9 @@ The four tabs are the steps, left to right:
    the tuned body can be saved as a new robot.
    Each test course is tried several times (5 by default, set in the form),
    and the score is the share of tries that reach the goal.
+   Choose "Search for a better body" to train several changed copies of the
+   robot side by side, your design among them, and compare them round by round.
+   A body you like can be adopted as a new robot that arrives with its brain.
 4. **Run** — send a trained robot down any saved course or random terrain and
    see how it does.
 

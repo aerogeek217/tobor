@@ -36,6 +36,7 @@ const summary = (p: Partial<RunSummary> = {}): RunSummary => ({
   champion_completion: null,
   robot_current: true,
   tunes_body: false,
+  search: null,
   learner: "evolution",
   ...p,
 });

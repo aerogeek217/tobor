@@ -104,7 +104,37 @@ impl SearchCheckpoint {
     pub fn summary(&self) -> &BodySearchSummary {
         &self.summary
     }
+
+    pub fn run_id(&self) -> &str {
+        &self.run_id
+    }
+
+    pub fn design(&self) -> &RobotSpec {
+        &self.design
+    }
+
+    pub fn train_config(&self) -> &TrainConfig {
+        &self.train
+    }
+
+    /// Every body ever made, retired ones included.
+    pub fn robots(&self) -> &[BodyVariantRobot] {
+        &self.robots
+    }
+
+    /// The saved trainer of living body `id`.
+    pub fn body(&self, id: u32) -> Option<&Checkpoint> {
+        self.bodies.iter().find(|(b, _)| *b == id).map(|(_, c)| c)
+    }
+
+    /// The living bodies' ids, ascending.
+    pub fn living(&self) -> Vec<u32> {
+        self.bodies.iter().map(|(id, _)| *id).collect()
+    }
 }
+
+/// `tobor_morph::structure::mutate`, the change function real searches use.
+pub const DEFAULT_MUTATE: MutateFn = tobor_morph::structure::mutate;
 
 /// What one round did, for printing.
 #[derive(Debug, Clone, PartialEq)]
@@ -236,14 +266,65 @@ impl Search {
         cancel: &AtomicBool,
         on_generation: &mut dyn FnMut(u32, &mut Trainer, &GenStats),
     ) -> Option<RoundReport> {
-        let round = self.summary.round + 1;
-        let cfg = self.summary.config.clone();
-        // 1. Train.
-        for (&id, t) in self.trainers.iter_mut() {
-            for _ in 0..cfg.stage_generations {
+        // 1. Train, body by body, through the step-by-step interface.
+        while let Some((id, target)) = self.next_training() {
+            let t = self.trainers.get_mut(&id).expect("a living body");
+            while t.generation() < target {
                 let s = t.step(cancel)?;
                 on_generation(id, t, &s);
             }
+        }
+        Some(self.finish_round())
+    }
+
+    /// The generation every living body trains to in the current round:
+    /// `(rounds completed + 1) × stage_generations`. Every living body has
+    /// the same training age at a round boundary (a new body inherits its
+    /// parent's), so this is where each one stops.
+    pub fn round_target(&self) -> u32 {
+        (self.summary.round + 1) * self.summary.config.stage_generations
+    }
+
+    /// Step-by-step driving (for the server): the body that trains next in
+    /// the current round and the generation it trains to, or `None` when
+    /// the round's training is done (then call [`Search::finish_round`]).
+    /// Bodies train in id order, each to the round's target, exactly as
+    /// [`Search::round`] does; train one by calling `step` on
+    /// [`Search::trainer_mut`] until its generation reaches the target.
+    pub fn next_training(&self) -> Option<(u32, u32)> {
+        let target = self.round_target();
+        self.trainers
+            .iter()
+            .find(|(_, t)| t.generation() < target)
+            .map(|(&id, _)| (id, target))
+    }
+
+    /// The trainer of living body `id`, to step it (see
+    /// [`Search::next_training`]). Stepping a body past the round's target,
+    /// or out of order, makes the search differ from [`Search::round`].
+    pub fn trainer_mut(&mut self, id: u32) -> Option<&mut Trainer> {
+        self.trainers.get_mut(&id)
+    }
+
+    /// Replaces the course library of the search and of every living body
+    /// (see [`Trainer::set_library`]); new bodies get it too.
+    pub fn set_library(&mut self, library: Vec<CourseSpec>) {
+        for t in self.trainers.values_mut() {
+            t.set_library(library.clone());
+        }
+        self.library = library;
+    }
+
+    /// Steps 2 to 4 of a round (compare, retire, breed), once every living
+    /// body has trained to [`Search::round_target`].
+    ///
+    /// # Panics
+    /// If a living body has not finished the round's training.
+    pub fn finish_round(&mut self) -> RoundReport {
+        assert!(self.next_training().is_none(), "the round's training is not done");
+        let round = self.summary.round + 1;
+        let cfg = self.summary.config.clone();
+        for (&id, t) in &self.trainers {
             self.summary.variants[id as usize].generations = t.generation();
         }
         // 2. Compare.
@@ -287,12 +368,12 @@ impl Search {
             .collect();
         let born = self.breed(round, &parents);
         self.summary.round = round;
-        Some(RoundReport {
+        RoundReport {
             round,
             ranked,
             retired,
             born,
-        })
+        }
     }
 
     /// Fills the places up to `variants` with children of `parents` (best

@@ -2,7 +2,11 @@
 // API (crates/model/src/protocol.rs); `LocalBackend` keeps everything in
 // localStorage so the editors work with no server at all.
 import type {
+  AdoptResponse,
   ApiError,
+  BodySearchConfig,
+  SearchDetail,
+  SearchInfo,
   BodyPlan,
   BodyPlanRequest,
   BodyTuning,
@@ -56,6 +60,14 @@ export interface Backend {
   listRuns(): Promise<RunSummary[]>;
   getRun(id: string): Promise<RunDetail>;
   deleteRun(id: string): Promise<void>;
+  /** Starting values for a body search (`GET /api/search-defaults`). Server only. */
+  searchDefaults(): Promise<BodySearchConfig>;
+  /** Body searches (`GET /api/searches`); none without the server. */
+  listSearches(): Promise<SearchInfo[]>;
+  getSearch(id: string): Promise<SearchDetail>;
+  deleteSearch(id: string): Promise<void>;
+  /** Adopt one body of a search (`POST /api/searches/{id}/bodies/{body}/adopt`). */
+  adoptBody(searchId: string, body: number, name: string): Promise<AdoptResponse>;
 }
 
 // ---------------------------------------------------------------------------
@@ -113,6 +125,12 @@ export class HttpBackend implements Backend {
   listRuns = () => this.req<RunSummary[]>("GET", "/runs");
   getRun = (id: string) => this.req<RunDetail>("GET", `/runs/${encodeURIComponent(id)}`);
   deleteRun = (id: string) => this.req<void>("DELETE", `/runs/${encodeURIComponent(id)}`);
+  searchDefaults = () => this.req<BodySearchConfig>("GET", "/search-defaults");
+  listSearches = () => this.req<SearchInfo[]>("GET", "/searches");
+  getSearch = (id: string) => this.req<SearchDetail>("GET", `/searches/${encodeURIComponent(id)}`);
+  deleteSearch = (id: string) => this.req<void>("DELETE", `/searches/${encodeURIComponent(id)}`);
+  adoptBody = (searchId: string, body: number, name: string) =>
+    this.req<AdoptResponse>("POST", `/searches/${encodeURIComponent(searchId)}/bodies/${body}/adopt`, { name });
 }
 
 // ---------------------------------------------------------------------------
@@ -209,6 +227,11 @@ export class LocalBackend implements Backend {
   listRuns = () => Promise.resolve([] as RunSummary[]);
   getRun = () => serverOnly("Training runs");
   deleteRun = () => serverOnly("Training runs");
+  searchDefaults = () => serverOnly("Body searches");
+  listSearches = () => Promise.resolve([] as SearchInfo[]);
+  getSearch = () => serverOnly("Body searches");
+  deleteSearch = () => serverOnly("Body searches");
+  adoptBody = () => serverOnly("Body searches");
 }
 
 /** Probe the server; fall back to the local library if it does not answer. */

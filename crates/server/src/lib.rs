@@ -12,6 +12,7 @@
 
 pub mod api;
 pub mod runs;
+pub mod searches;
 pub mod state;
 pub mod static_files;
 pub mod store;
@@ -44,17 +45,21 @@ pub async fn serve(
     let notify = state.shutdown.clone();
     let runs = state.runs.clone();
     let runs_on_signal = runs.clone();
+    let searches = state.searches.clone();
+    let searches_on_signal = searches.clone();
     let app = build_app(state);
     let result = axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             shutdown.await;
             // Stop training first (final checkpoint, `Stopped` broadcast),
             // then close the sockets.
+            searches_on_signal.stop_active().await;
             runs_on_signal.stop_active().await;
             let _ = notify.send(true);
         })
         .await;
     // In case serving failed before the shutdown signal.
+    searches.stop_active().await;
     runs.stop_active().await;
     result
 }

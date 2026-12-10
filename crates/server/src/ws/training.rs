@@ -71,6 +71,31 @@ pub async fn handle(session: &mut Session, msg: ClientMsg) {
             reply(&out, state.runs.set_paused(&run_id, false), None)
         }
         ClientMsg::TrainStop { run_id } => reply(&out, state.runs.stop(&run_id).await, None),
+        ClientMsg::SearchStart {
+            robot_id,
+            config,
+            search,
+            rounds,
+        } => {
+            let r = async {
+                let robot = robot_of(&state, &robot_id).await?;
+                let library = library(&state).await?;
+                state.searches.start(robot, config, search, rounds, library).await.map(|_| ())
+            }
+            .await;
+            reply(&out, r, None)
+        }
+        ClientMsg::SearchResume { search_id, rounds } => {
+            let r = async {
+                let library = library(&state).await?;
+                state.searches.resume(&search_id, rounds, library).await.map(|_| ())
+            }
+            .await;
+            reply(&out, r, None)
+        }
+        ClientMsg::SearchPause { search_id } => reply(&out, state.searches.set_paused(&search_id, true), None),
+        ClientMsg::SearchUnpause { search_id } => reply(&out, state.searches.set_paused(&search_id, false), None),
+        ClientMsg::SearchStop { search_id } => reply(&out, state.searches.stop(&search_id).await, None),
         ClientMsg::ReplayRequest {
             request_id,
             run_id,
@@ -90,16 +115,20 @@ async fn library(state: &AppState) -> Result<Vec<CourseSpec>, OpError> {
         .map_err(OpError::from)
 }
 
-async fn start(state: &AppState, robot_id: String, config: TrainConfig) -> Result<(), OpError> {
-    if !check_id(&robot_id) {
+async fn robot_of(state: &AppState, robot_id: &str) -> Result<RobotSpec, OpError> {
+    if !check_id(robot_id) {
         return Err(OpError::new(format!("No robot with id \"{robot_id}\".")));
     }
     let st = state.clone();
-    let id = robot_id.clone();
-    let robot = tokio::task::spawn_blocking(move || st.library.robots.get(&id))
+    let id = robot_id.to_string();
+    tokio::task::spawn_blocking(move || st.library.robots.get(&id))
         .await
         .map_err(|e| OpError::new(format!("Internal error: {e}")))??
-        .ok_or_else(|| OpError::new(format!("No robot with id \"{robot_id}\".")))?;
+        .ok_or_else(|| OpError::new(format!("No robot with id \"{robot_id}\".")))
+}
+
+async fn start(state: &AppState, robot_id: String, config: TrainConfig) -> Result<(), OpError> {
+    let robot = robot_of(state, &robot_id).await?;
     let library = library(state).await?;
     state.runs.start(robot, config, library).await.map(|_| ())
 }

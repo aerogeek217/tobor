@@ -13,7 +13,10 @@ import { Section } from "../../components/fields";
 import { Icon } from "../../components/icons";
 import { isTyping } from "../../components/WorldCanvas";
 import { trainStore, useTrain } from "./trainStore";
-import { getTrainSync } from "./sync";
+import { getSearchSync, getTrainSync } from "./sync";
+import { useSearch } from "./searchStore";
+import { SearchBodySection, SearchStage } from "./SearchPanels";
+import { searchesFor } from "./searchModel";
 import { nearestCheckpoint } from "./runModel";
 import { clock, pickGeneration, replayClient, resetArenaForRun, trainArena, updateArena, useArena } from "./arenaStore";
 import { ArenaCanvas, GenTimeline, PlaybackBar } from "./Arena";
@@ -84,24 +87,42 @@ export function TrainWorkspace() {
   const run = runData?.detail ?? null;
   const runId = run?.summary.id ?? null;
   const status = run?.summary.status ?? null;
+  const selectedSearch = useSearch((s) => s.selected);
+  const searchDetail = useSearch((s) => s.detail);
+  const searchError = useSearch((s) => s.detailError);
+  const chosenBody = useSearch((s) => s.body);
+  const searchInfo = useSearch((s) => s.searches.find((x) => x.id === s.selected) ?? null);
+  const searches = useSearch((s) => s.searches);
 
   useEffect(() => {
-    if (kind === "server") void sync.refreshRuns();
+    if (kind === "server") {
+      void sync.refreshRuns();
+      void getSearchSync().refresh();
+    }
   }, [kind, sync]);
+
+  // A search belongs to its design: changing the current robot leaves it.
+  useEffect(() => {
+    if (searchInfo && searchInfo.robot_id !== robot.id) getSearchSync().select(null);
+  }, [robot.id, searchInfo]);
 
   // Train shows the current robot's brains: entering Train or changing the
   // current robot selects its training brain, else its newest for the current
   // body, else its newest. A brain of a robot that is no longer in the library
   // (picked from "all robots") is left alone.
-  const selectedRobot = runs.find((r) => r.id === selectedId)?.robot_id ?? null;
+  const selectedRun = runs.find((r) => r.id === selectedId);
+  const selectedRobot = selectedRun?.robot_id ?? null;
+  // A body of a search is shown only inside its search view.
+  const strayBody = !!selectedRun?.search && selectedSearch === null;
   useEffect(() => {
     if (!runsLoaded) return;
-    if (selectedRobot === robot.id) return;
+    if (selectedSearch !== null) return;
+    if (selectedRobot === robot.id && !strayBody) return;
     if (selectedRobot !== null && !library.some((r) => r.id === selectedRobot)) return;
     const pick = robotSaved ? pickBrainFor(robot.id, runs) : null;
     if ((pick?.id ?? null) !== selectedId) sync.select(pick?.id ?? null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [robot.id, robotSaved, runsLoaded, selectedId, runs.length]);
+  }, [robot.id, robotSaved, runsLoaded, selectedId, runs.length, selectedSearch, strayBody]);
 
   // A newly opened brain: show its newest replay on the current course.
   useEffect(() => {
@@ -167,12 +188,40 @@ export function TrainWorkspace() {
         </button>
       </StageMessage>
     );
-  } else if (runsLoaded && !selectedId) {
-    stage = (
-      <StageMessage title={`${robot.name} has no brain yet.`}>
-        <button className="btn primary" disabled={!ready} onClick={openNew}>
-          {Icon.plus} Train a new brain
+  } else if (selectedSearch !== null) {
+    stage = searchDetail ? (
+      <>
+        <SearchStage detail={searchDetail} />
+        {kind === "server" && wsStatus !== "open" && (
+          <div className="conn-banner">
+            <span className="spinner" /> Reconnecting to the server…
+          </div>
+        )}
+      </>
+    ) : searchError ? (
+      <StageMessage title="Could not load this body search.">
+        <p className="note box">{searchError}</p>
+        <button className="btn" onClick={() => void getSearchSync().loadDetail(selectedSearch)}>
+          {Icon.reset} Try again
         </button>
+      </StageMessage>
+    ) : (
+      <StageMessage title="Loading the body search…" />
+    );
+  } else if (runsLoaded && !selectedId) {
+    const own = searchesFor(robot.id, searches);
+    stage = (
+      <StageMessage title={own.length ? `${robot.name} has a body search but no brain of its own yet.` : `${robot.name} has no brain yet.`}>
+        <div className="btn-row">
+          {own.length > 0 && (
+            <button className="btn" onClick={() => getSearchSync().select(own[0].id)}>
+              Open the body search
+            </button>
+          )}
+          <button className="btn primary" disabled={!ready} onClick={openNew}>
+            {Icon.plus} Train a new brain
+          </button>
+        </div>
       </StageMessage>
     );
   } else if (runError && !run) {
@@ -210,7 +259,14 @@ export function TrainWorkspace() {
       <div className="stage train-stage">{stage}</div>
       <Inspector label="Brains and results">
         <BrainsSection sync={sync} />
-        {run && (
+        {selectedSearch !== null && searchDetail && chosenBody !== null && <SearchBodySection detail={searchDetail} id={chosenBody} />}
+        {selectedSearch !== null && run && run.summary.search && (
+          <>
+            <ArenaCourseSection run={run} />
+            <BrainSection />
+          </>
+        )}
+        {selectedSearch === null && run && (
           <>
             <BodySection run={run} />
             <PracticeSection run={run} />

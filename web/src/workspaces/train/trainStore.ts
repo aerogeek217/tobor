@@ -353,6 +353,10 @@ export function trainSync(make: () => TrainSync): TrainSync {
   return sync;
 }
 
-/** The run that is currently training or paused, if any (one at a time). */
-export const activeRun = (runs: RunSummary[]): RunSummary | undefined => runs.find((r) => r.status === "running" || r.status === "paused");
+/**
+ * The ordinary run that is currently training or paused, if any (one at a
+ * time). A body search's runs are left out: while a search trains, the search
+ * is the one thing training (see `activeSearch`).
+ */
+export const activeRun = (runs: RunSummary[]): RunSummary | undefined => runs.find((r) => !r.search && (r.status === "running" || r.status === "paused"));
 

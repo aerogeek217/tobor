@@ -40,7 +40,7 @@ export const useRunTab = create<RunTabState>()((set) => ({
  * robot's), else its default brain, else its newest (an earlier body's).
  */
 export function chosenSession(robotId: string, sessionId: string | null, runs: RunSummary[]): RunSummary | null {
-  const chosen = sessionId ? runs.find((r) => r.id === sessionId && r.robot_id === robotId) : undefined;
+  const chosen = sessionId ? runs.find((r) => r.id === sessionId && r.robot_id === robotId && !r.search) : undefined;
   return chosen ?? defaultBrain(robotId, runs) ?? sessionsFor(robotId, runs)[0] ?? null;
 }
 

@@ -37,8 +37,37 @@ import { LEARNER_CHOICES, learnerWords } from "./learnerWords";
 import { activeRun, trainStore, useTrain, type TrainSync } from "./trainStore";
 import { FALLBACK_BODY_DEFAULTS } from "../../model/body";
 import { BodyTuningPart, useBodyPlan } from "./BodyTuningPart";
+import type { BodySearchConfig } from "../../api/types";
+import { searchStore, useSearch } from "./searchStore";
+import { activeSearch, copySearch, FALLBACK_SEARCH_DEFAULTS, validateSearch } from "./searchModel";
+import { getSearchSync } from "./sync";
+import { parseRounds, SearchSettings } from "./SearchForm";
 
 const POPULATIONS = [64, 128, 256, 512, 1024];
+
+type BodyMode = "keep" | "tune" | "search";
+
+/** The three things a new session can do with the body, in plain words. */
+export const BODY_CHOICES: Array<{ mode: BodyMode; label: string; line: string; tip: string }> = [
+  {
+    mode: "keep",
+    label: "Keep the body as it is",
+    line: "Train a brain for the robot exactly as you built it.",
+    tip: "The usual choice: one brain, trained for this body.",
+  },
+  {
+    mode: "tune",
+    label: "Tune its proportions",
+    line: "Training may also adjust bone lengths, thickness, weight, motors and sensors.",
+    tip: "Let training change the robot's proportions as well as its brain, within the limits set here. Parts, joints and sensors are never added or removed. The robot in the library is not changed; a tuned body can be saved as a new robot afterwards.",
+  },
+  {
+    mode: "search",
+    label: "Search for a better body",
+    line: "Try changed bodies side by side, each with its own brain, and keep the best.",
+    tip: "A body search keeps a few bodies alive, each with its own brain, your design among them. Every round each body trains a little, all are compared on the same test, the worst are retired and changed copies of the better ones take their places: a new bone, a part removed or split, a copied limb, a sensor added or removed, a part resized. Works with either way of learning. Your design is never changed or retired, so you can always compare against it.",
+  },
+];
 
 export function NewBrainDialog({ sync }: { sync: TrainSync }) {
   const robots = useApp((s) => s.robots);
@@ -50,6 +79,21 @@ export function NewBrainDialog({ sync }: { sync: TrainSync }) {
   const startError = useTrain((s) => s.startError);
   const runs = useTrain((s) => s.runs);
   const other = activeRun(runs);
+  const otherSearch = activeSearch(useSearch((s) => s.searches)) ?? null;
+  const searchDefaults = useSearch((s) => s.defaults);
+  const searchPending = useSearch((s) => s.pending);
+  const searchStartError = useSearch((s) => s.startError);
+  const [searching, setSearching] = useState(false);
+  const [searchCfg, setSearchCfg] = useState<BodySearchConfig>(() => copySearch(searchDefaults ?? FALLBACK_SEARCH_DEFAULTS));
+  const [searchTouched, setSearchTouched] = useState(false);
+  const [roundsText, setRoundsText] = useState("");
+  useEffect(() => {
+    void getSearchSync().loadDefaults();
+    searchStore.getState().set({ startError: null });
+  }, []);
+  useEffect(() => {
+    if (searchDefaults && !searchTouched) setSearchCfg(copySearch(searchDefaults));
+  }, [searchDefaults, searchTouched]);
   const base: TrainConfig = defaults ?? FALLBACK_TRAIN_DEFAULTS;
   const robotId = useRobotEditor((s) => s.history.present.id);
   const editorDirty = useRobotEditor(isDirty);
@@ -167,11 +211,17 @@ export function NewBrainDialog({ sync }: { sync: TrainSync }) {
     setBodyTouched(true);
     edit({ body });
   };
-  const tuningBody = form.tuneBody && evolution;
+  const tuningBody = form.tuneBody && evolution && !searching;
   const { plan: bodyPlan, estimated: planEstimated } = useBodyPlan(robot, form.body, tuningBody);
   const problems = validateForm(form);
   if (tuningBody && bodyPlan && bodyPlan.values === 0) problems.push({ field: "body.values", message: "Body tuning is on but nothing can change." });
-  const canStart = ready && !!robot && problems.length === 0 && !hasErrors(robotIssues) && !pending && !busy;
+  if (searching) problems.push(...validateSearch(searchCfg, parseRounds(roundsText)));
+  const bodyMode: BodyMode = searching ? "search" : tuningBody ? "tune" : "keep";
+  const chooseBody = (m: BodyMode) => {
+    setSearching(m === "search");
+    edit({ tuneBody: m === "tune" });
+  };
+  const canStart = ready && !!robot && problems.length === 0 && !hasErrors(robotIssues) && !pending && !searchPending && !busy;
 
   const toggleFeature = (f: TerrainFeature, on: boolean) => {
     const set = new Set(form.features);
@@ -188,16 +238,25 @@ export function NewBrainDialog({ sync }: { sync: TrainSync }) {
   };
   const heldOut = courses.filter((c) => !form.practiceCourses.includes(c.id));
 
-  // Only one brain trains at a time: stop the other one first, then start.
+  // Only one thing trains at a time: stop the other brain or search first, then start.
   const start = async () => {
     if (!robot || !canStart) return;
     setBusy(true);
     setStopError(null);
-    const err = await sync.startReplacing(other?.id ?? null, robot.id, fromForm(form, base));
+    let err: string | null = otherSearch ? await getSearchSync().stopAndWait(otherSearch.id) : null;
+    if (!err) {
+      if (searching) {
+        if (other) err = await sync.stopAndWait(other.id);
+        if (!err && !getSearchSync().start(robot.id, fromForm({ ...form, tuneBody: false }, base), searchCfg, parseRounds(roundsText))) err = searchStartError?.message ?? "Not connected to the server.";
+      } else {
+        err = await sync.startReplacing(other?.id ?? null, robot.id, fromForm(form, base));
+      }
+    }
     setBusy(false);
     if (err) setStopError(err);
-    // On success the new brain's RunUpdate closes the dialog and selects it.
+    // On success the new brain's RunUpdate (or the new search's SearchUpdate) closes the dialog and selects it.
   };
+  const blocker = otherSearch ? `${otherSearch.robot_name}'s body search is ${otherSearch.status === "paused" ? "paused" : "running"}` : other ? `${other.robot_name}'s brain is ${other.status === "paused" ? "paused" : "training"}` : null;
 
   return (
     <div className="modal-backdrop" onClick={() => !busy && close()}>
@@ -359,18 +418,36 @@ export function NewBrainDialog({ sync }: { sync: TrainSync }) {
             />
           </div>
 
-          <h3 className="modal-sub row" style={{ justifyContent: "flex-start", gap: 6 }}>
-            <Switch checked={tuningBody} disabled={!evolution} onChange={(v) => edit({ tuneBody: v })} label="Tune the body" />
-            <InfoTip
-              text={
-                evolution
-                  ? "Let training change the robot's proportions as well as its brain: bone lengths, thickness, weight, motors, joint limits and sensors, within the limits set here. Parts, joints and sensors are never added or removed. The robot in the library is not changed; a tuned body can be saved as a new robot afterwards."
-                  : "Tuning the body works only when it learns by evolution, where every variation can have a slightly different body. Choose “By evolution” above to tune the body."
-              }
-            />
-            {!evolution && <span className="needs-tag">needs evolution</span>}
-          </h3>
+          <h3 className="modal-sub">The body</h3>
+          <div className="learn-choice body-choice" role="radiogroup" aria-label="The body">
+            {BODY_CHOICES.map((c) => {
+              const locked = c.mode === "tune" && !evolution;
+              return (
+                <label key={c.mode} className={`learn-opt${bodyMode === c.mode ? " on" : ""}${locked ? " disabled" : ""}`}>
+                  <input type="radio" name="body-mode" value={c.mode} aria-label={c.label} checked={bodyMode === c.mode} disabled={locked} onChange={() => chooseBody(c.mode)} />
+                  <span className="learn-name">
+                    {c.label}
+                    <InfoTip text={locked ? c.tip + " " + "It works only when it learns by evolution, where every variation can have a slightly different body. Choose “By evolution” above to tune the body." : c.tip} />
+                    {locked && <span className="needs-tag">needs evolution</span>}
+                  </span>
+                  <span className="learn-line">{c.line}</span>
+                </label>
+              );
+            })}
+          </div>
           {tuningBody && robot && <BodyTuningPart robot={robot} tuning={form.body} onChange={editBody} plan={bodyPlan} estimated={planEstimated} />}
+          {searching && robot && (
+            <SearchSettings
+              robot={robot}
+              search={searchCfg}
+              onChange={(s) => {
+                setSearchTouched(true);
+                setSearchCfg(s);
+              }}
+              rounds={roundsText}
+              onRounds={setRoundsText}
+            />
+          )}
 
           <div className={`collapsible adv-wrap${advanced ? " open" : ""}`}>
             <button className="btn ghost small" onClick={() => setAdvanced(!advanced)}>
@@ -443,17 +520,18 @@ export function NewBrainDialog({ sync }: { sync: TrainSync }) {
                 {p.message}
               </p>
             ))}
-            {other && !busy && (
+            {blocker && !busy && (
               <p className="note" style={{ margin: 0 }}>
-                {other.robot_name}'s brain is {other.status === "paused" ? "paused" : "training"}; only one brain trains at a time.
+                {blocker}; only one thing trains at a time.
               </p>
             )}
-            {(stopError || startError) && (
+            {(stopError || startError || searchStartError) && (
               <div className="start-error">
                 <p className="note" style={{ color: "var(--danger)", margin: 0 }}>
-                  {stopError ?? startError?.message}
+                  {stopError ?? startError?.message ?? searchStartError?.message}
                 </p>
                 {startError && startError.issues.length > 0 && <IssuesList issues={startError.issues} />}
+                {!startError && searchStartError && searchStartError.issues.length > 0 && <IssuesList issues={searchStartError.issues} />}
               </div>
             )}
           </div>
@@ -461,7 +539,8 @@ export function NewBrainDialog({ sync }: { sync: TrainSync }) {
             Cancel
           </button>
           <button className="btn primary" disabled={!canStart} onClick={() => void start()}>
-            {Icon.play} {busy ? (other ? "Stopping the other brain…" : "Starting…") : pending ? "Starting…" : other ? "Stop it and start this one" : "Start training"}
+            {Icon.play}{" "}
+            {busy ? (blocker ? "Stopping the other one…" : "Starting…") : pending || searchPending ? "Starting…" : blocker ? "Stop it and start this one" : searching ? "Start the search" : "Start training"}
           </button>
         </div>
       </div>

@@ -5,6 +5,7 @@ import type { IoLayout } from "./IoLayout";
 import type { Issue } from "./Issue";
 import type { ReplayHeader } from "./ReplayHeader";
 import type { RunSummary } from "./RunSummary";
+import type { SearchInfo } from "./SearchInfo";
 
 export type ServerMsg = { "type": "hello", protocol_version: number, 
 /**
@@ -14,7 +15,12 @@ threads: number,
 /**
  * The run currently training or paused, if any.
  */
-active_run: RunSummary | null, } | { "type": "error", message: string, 
+active_run: RunSummary | null, 
+/**
+ * The body search currently running or paused, if any (then
+ * `active_run` is the body it is training, if it is training one).
+ */
+active_search: SearchInfo | null, } | { "type": "error", message: string, 
 /**
  * Set when this answers a specific request.
  */
@@ -22,4 +28,4 @@ request_id: number | null, issues: Array<Issue>, } | { "type": "playground_start
 /**
  * Moving parts of the course (`CourseSpec::movers.len()`).
  */
-n_movers: number, mirrored: boolean, } | { "type": "playground_stopped" } | { "type": "run_update", run: RunSummary, } | { "type": "gen", stats: GenStats, } | { "type": "eval", stats: EvalStats, } | { "type": "replay", request_id: number, header: ReplayHeader, };
+n_movers: number, mirrored: boolean, } | { "type": "playground_stopped" } | { "type": "run_update", run: RunSummary, } | { "type": "gen", stats: GenStats, } | { "type": "eval", stats: EvalStats, } | { "type": "search_update", search: SearchInfo, } | { "type": "replay", request_id: number, header: ReplayHeader, };

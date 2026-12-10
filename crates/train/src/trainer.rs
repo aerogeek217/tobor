@@ -174,6 +174,18 @@ impl Checkpoint {
         self.reference_scale
     }
 
+    /// A copy belonging to another run (`run_id`) whose robot has another
+    /// id and name; everything else, the body, brain, learner state and
+    /// reference scale included, is unchanged (for adopting a search's body
+    /// as an ordinary run).
+    pub fn renamed(&self, run_id: &str, robot_id: &str, robot_name: &str) -> Checkpoint {
+        let mut c = self.clone();
+        c.run_id = run_id.to_string();
+        c.robot.id = robot_id.to_string();
+        c.robot.name = robot_name.to_string();
+        c
+    }
+
     /// The scale terrain, time limits, observations and the validation set
     /// use: the pinned scale, or the robot's own.
     pub fn scale(&self) -> f32 {

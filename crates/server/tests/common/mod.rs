@@ -134,6 +134,7 @@ impl Client {
                 protocol_version,
                 threads,
                 active_run,
+                ..
             }) => {
                 assert_eq!(protocol_version, PROTOCOL_VERSION);
                 assert!(threads >= 1);

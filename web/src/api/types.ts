@@ -54,6 +54,18 @@ export type { TerrainConfig } from "../protocol/TerrainConfig";
 export type { TerrainFeature } from "../protocol/TerrainFeature";
 export type { TrainConfig } from "../protocol/TrainConfig";
 export type { Vec2 } from "../protocol/Vec2";
+export type { AdoptRequest } from "../protocol/AdoptRequest";
+export type { AdoptResponse } from "../protocol/AdoptResponse";
+export type { BodyChange as StructureChange } from "../protocol/BodyChange";
+export type { BodySearchConfig } from "../protocol/BodySearchConfig";
+export type { BodySearchSummary } from "../protocol/BodySearchSummary";
+export type { BodyVariant } from "../protocol/BodyVariant";
+export type { SearchBody } from "../protocol/SearchBody";
+export type { SearchDetail } from "../protocol/SearchDetail";
+export type { SearchInfo } from "../protocol/SearchInfo";
+export type { SearchRef } from "../protocol/SearchRef";
+export type { StructureChanges } from "../protocol/StructureChanges";
+export type { VariantScore } from "../protocol/VariantScore";
 
 import type { TerrainFeature } from "../protocol/TerrainFeature";
 
