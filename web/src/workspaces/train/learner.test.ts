@@ -183,6 +183,7 @@ describe("brains are described with how they learned", () => {
     robot_current: true,
     tunes_body: false,
   search: null,
+  benchmark: null,
     learner: "reinforcement",
     ...p,
   });

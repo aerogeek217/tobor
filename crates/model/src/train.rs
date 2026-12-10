@@ -227,6 +227,19 @@ pub struct TrainConfig {
     /// each course on the plain try alone.
     #[serde(default = "one_eval_try")]
     pub eval_tries: u32,
+    /// The validation courses and the seeds of their tries do not depend on
+    /// `seed`: every run of a robot of the same size with the same terrain
+    /// settings is tested on the same courses under the same conditions.
+    /// True for a new run. False (the value of every run created before
+    /// this field existed) keeps that run's own courses, drawn from its
+    /// seed, so its history stays comparable with itself.
+    ///
+    /// With this on, the standard terrain settings
+    /// ([`TerrainConfig::benchmark`]) and `eval_tries == BENCHMARK_TRIES`,
+    /// the validation set *is* the standard test, and `EvalStats::benchmark`
+    /// equals `EvalStats::validation`.
+    #[serde(default)]
+    pub fixed_test_courses: bool,
     /// Save a checkpoint every this many generations.
     pub checkpoint_every: u32,
 }
@@ -687,6 +700,7 @@ impl Default for TrainConfig {
             learner: Learner::Evolution,
             eval_every: 10,
             eval_tries: DEFAULT_EVAL_TRIES,
+            fixed_test_courses: true,
             checkpoint_every: 10,
         }
     }
@@ -911,6 +925,42 @@ pub struct EvalStats {
     /// (`TrainConfig::body`). `None` for a fixed body.
     #[serde(default)]
     pub body: Option<BodyStats>,
+    /// The standard test, the one score that means the same for every brain
+    /// of every robot: [`BENCHMARK_COURSES`] generated courses with fixed
+    /// seeds, spread over difficulties 0..=1 like a validation set, made
+    /// with the standard terrain settings ([`TerrainConfig::benchmark`]) and
+    /// sized to the robot (to the run's reference scale for a body of a
+    /// body search), each tried [`BENCHMARK_TRIES`] times: the first try
+    /// plain, the others under `EVAL_VARIATION` with fixed seeds. Time
+    /// limits are those of `TrainConfig::default()` (`max_episode_secs`,
+    /// `min_avg_speed`), whatever the run's own. Nothing in it depends on
+    /// the run's seed, its terrain settings, its time limits or its
+    /// `eval_tries`, and its courses are never trained on.
+    /// `SetScore::completion × n` is the number an interface shows as
+    /// "courses out of 32". `None` in histories written before this field
+    /// existed.
+    #[serde(default)]
+    pub benchmark: Option<SetScore>,
+}
+
+/// Courses in the standard test (`EvalStats::benchmark`).
+pub const BENCHMARK_COURSES: u32 = 32;
+/// Tries per course in the standard test.
+pub const BENCHMARK_TRIES: u32 = 5;
+
+impl TerrainConfig {
+    /// The terrain settings of the standard test: static terrain kinds, the
+    /// default course length, difficulties from 0 to 1. Equal to the terrain
+    /// settings of `TrainConfig::default()`.
+    pub fn benchmark() -> TerrainConfig {
+        TerrainConfig {
+            features: TerrainFeature::STATIC.to_vec(),
+            course_length_scales: 15.0,
+            start_difficulty: 0.0,
+            max_difficulty: 1.0,
+            auto_curriculum: true,
+        }
+    }
 }
 
 impl EvalStats {
@@ -1005,6 +1055,13 @@ pub struct RunSummary {
     /// stopped and deleted by its search, never on its own.
     #[serde(default)]
     pub search: Option<crate::search::SearchRef>,
+    /// The newest brain's score on the standard test
+    /// (`EvalStats::benchmark` completion, 0..=1), if it has been measured:
+    /// by an evaluation while training, or by `POST /runs/{id}/benchmark`
+    /// for a run from before the standard test existed. The one number that
+    /// is comparable between any two runs.
+    #[serde(default)]
+    pub benchmark: Option<f32>,
 }
 
 /// Everything about a run, as returned by `GET /api/runs/{id}`.

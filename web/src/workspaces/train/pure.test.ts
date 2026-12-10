@@ -37,6 +37,7 @@ const summary = (p: Partial<RunSummary> = {}): RunSummary => ({
   robot_current: true,
   tunes_body: false,
   search: null,
+  benchmark: null,
   learner: "evolution",
   ...p,
 });
@@ -72,6 +73,7 @@ const ev = (g: number): EvalStats => ({
   test: null,
   test_courses: [],
   body: null,
+  benchmark: null,
 });
 
 const rover = presetRobots().find((r) => r.id === "rover")!;

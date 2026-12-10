@@ -56,4 +56,21 @@ practice_courses: Array<CourseScore>,
  * The champion's body at this evaluation, when the run tunes its body
  * (`TrainConfig::body`). `None` for a fixed body.
  */
-body: BodyStats | null, };
+body: BodyStats | null, 
+/**
+ * The standard test, the one score that means the same for every brain
+ * of every robot: [`BENCHMARK_COURSES`] generated courses with fixed
+ * seeds, spread over difficulties 0..=1 like a validation set, made
+ * with the standard terrain settings ([`TerrainConfig::benchmark`]) and
+ * sized to the robot (to the run's reference scale for a body of a
+ * body search), each tried [`BENCHMARK_TRIES`] times: the first try
+ * plain, the others under `EVAL_VARIATION` with fixed seeds. Time
+ * limits are those of `TrainConfig::default()` (`max_episode_secs`,
+ * `min_avg_speed`), whatever the run's own. Nothing in it depends on
+ * the run's seed, its terrain settings, its time limits or its
+ * `eval_tries`, and its courses are never trained on.
+ * `SetScore::completion × n` is the number an interface shows as
+ * "courses out of 32". `None` in histories written before this field
+ * existed.
+ */
+benchmark: SetScore | null, };

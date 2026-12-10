@@ -60,4 +60,12 @@ learner: LearnerKind,
  * body, so `robot_current` is true only for body 0. It is trained,
  * stopped and deleted by its search, never on its own.
  */
-search: SearchRef | null, };
+search: SearchRef | null, 
+/**
+ * The newest brain's score on the standard test
+ * (`EvalStats::benchmark` completion, 0..=1), if it has been measured:
+ * by an evaluation while training, or by `POST /runs/{id}/benchmark`
+ * for a run from before the standard test existed. The one number that
+ * is comparable between any two runs.
+ */
+benchmark: number | null, };

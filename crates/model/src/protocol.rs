@@ -17,6 +17,7 @@
 //! | `GET /runs` | → `RunSummary[]` |
 //! | `GET /runs/{id}` | → `RunDetail` |
 //! | `DELETE /runs/{id}` | → 204 (refused for a run that belongs to a body search) |
+//! | `POST /runs/{id}/benchmark` | → `RunSummary` with `benchmark` set: scores the run's newest saved brain on the standard test and keeps the result in its summary (its history is not changed). 409 while the run trains: its next evaluation measures it |
 //! | `GET /search-defaults` | → `BodySearchConfig` |
 //! | `GET /searches` | → `SearchInfo[]` |
 //! | `GET /searches/{id}` | → `SearchDetail` |

@@ -1049,3 +1049,77 @@ async fn reinforcement_runs() {
     wait_gen(&mut c, 0).await;
     stop_run(&mut c, &evo.id).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_standard_test_follows_evaluations_and_can_be_requested() {
+    let s = TestServer::start().await;
+    let mut c = Client::connect(&s).await;
+    let run = start_run(&mut c).await;
+    let id = run.id.clone();
+    let eval = c
+        .until(T, |m| match m {
+            ServerMsg::Eval { stats } => Some(stats.clone()),
+            _ => None,
+        })
+        .await;
+    let bench = eval.benchmark.expect("an evaluation has the standard test");
+    assert_eq!(bench.n, tobor_model::BENCHMARK_COURSES);
+    assert_eq!(bench.tries, tobor_model::BENCHMARK_TRIES);
+    // While the run trains the request is refused; its evaluations measure it.
+    let post = |id: String| {
+        let url = s.url(&format!("/api/runs/{id}/benchmark"));
+        async move { reqwest::Client::new().post(url).send().await.unwrap() }
+    };
+    let res = post(id.clone()).await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let stopped = stop_run(&mut c, &id).await;
+    let d = detail(&s, &id).await;
+    let last = d.evals.last().unwrap().benchmark.unwrap();
+    assert_eq!(stopped.benchmark, Some(last.completion));
+    assert_eq!(d.summary.benchmark, Some(last.completion));
+
+    // A run from before the standard test: no benchmark in its summary or
+    // history. The request scores its newest saved brain and leaves the
+    // history alone.
+    let dir = s.data_dir.join("runs").join(&id);
+    let mut meta: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("run.json")).unwrap()).unwrap();
+    meta["summary"].as_object_mut().unwrap().remove("benchmark");
+    std::fs::write(dir.join("run.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
+    let history = std::fs::read_to_string(dir.join("history.jsonl")).unwrap();
+    let old: Vec<String> = history
+        .lines()
+        .map(|l| {
+            let mut v: serde_json::Value = serde_json::from_str(l).unwrap();
+            if let Some(o) = v.as_object_mut() {
+                o.remove("benchmark");
+            }
+            serde_json::to_string(&v).unwrap()
+        })
+        .collect();
+    let old = old.join("\n") + "\n";
+    std::fs::write(dir.join("history.jsonl"), &old).unwrap();
+    let before = detail(&s, &id).await;
+    assert_eq!(before.summary.benchmark, None);
+    assert!(before.evals.iter().all(|e| e.benchmark.is_none()));
+    let res = post(id.clone()).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let got: RunSummary = res.json().await.unwrap();
+    let b = got.benchmark.expect("scored");
+    // The newest saved brain is the last checkpoint; scoring it on the spot
+    // gives the standard test's completion.
+    let cp: tobor_train::Checkpoint =
+        serde_json::from_slice(&std::fs::read(dir.join("checkpoint.json")).unwrap_or_else(|_| {
+            let g = d.summary.last_checkpoint.unwrap();
+            std::fs::read(dir.join("checkpoints").join(format!("gen-{g:06}.json"))).unwrap()
+        }))
+        .unwrap();
+    let mut t = tobor_train::Trainer::restore(cp, Vec::new()).unwrap();
+    assert_eq!(t.benchmark().completion, b);
+    assert_eq!(std::fs::read_to_string(dir.join("history.jsonl")).unwrap(), old);
+    let after = detail(&s, &id).await;
+    assert_eq!(after.summary.benchmark, Some(b));
+    assert!(list(&s).await.iter().any(|r| r.id == id && r.benchmark == Some(b)));
+    let res = post("no-such-run".into()).await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    s.shutdown().await;
+}

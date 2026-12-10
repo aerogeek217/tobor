@@ -92,6 +92,20 @@ eval_every: number,
  */
 eval_tries: number, 
 /**
+ * The validation courses and the seeds of their tries do not depend on
+ * `seed`: every run of a robot of the same size with the same terrain
+ * settings is tested on the same courses under the same conditions.
+ * True for a new run. False (the value of every run created before
+ * this field existed) keeps that run's own courses, drawn from its
+ * seed, so its history stays comparable with itself.
+ *
+ * With this on, the standard terrain settings
+ * ([`TerrainConfig::benchmark`]) and `eval_tries == BENCHMARK_TRIES`,
+ * the validation set *is* the standard test, and `EvalStats::benchmark`
+ * equals `EvalStats::validation`.
+ */
+fixed_test_courses: boolean, 
+/**
  * Save a checkpoint every this many generations.
  */
 checkpoint_every: number, };

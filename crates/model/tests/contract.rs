@@ -718,3 +718,34 @@ fn search_messages_are_tagged_and_old_messages_still_read() {
         })
     );
 }
+
+#[test]
+fn the_standard_test_is_the_default_setup_and_old_data_reads() {
+    // A new run is tested on the fixed courses; with the default settings
+    // its validation set is the standard test itself.
+    let c = TrainConfig::default();
+    assert!(c.fixed_test_courses);
+    assert_eq!(c.terrain, TerrainConfig::benchmark());
+    assert_eq!(c.eval_tries, BENCHMARK_TRIES);
+    assert_eq!(BENCHMARK_COURSES, 32);
+
+    // A config, an evaluation and a summary from before the standard test.
+    let mut json = serde_json::to_value(&c).unwrap();
+    json.as_object_mut().unwrap().remove("fixed_test_courses");
+    let old: TrainConfig = serde_json::from_value(json).unwrap();
+    assert!(!old.fixed_test_courses);
+    let run: RunSummary = serde_json::from_value(serde_json::json!({
+        "id": "r1", "robot_id": "dog", "robot_name": "Dog", "status": "stopped", "generation": 3,
+        "created_at": 1.0, "elapsed_secs": 2.0, "difficulty": 0.1, "last_checkpoint": 3,
+        "validation_completion": 0.5, "test_completion": null
+    }))
+    .unwrap();
+    assert_eq!(run.benchmark, None);
+    let eval: EvalStats = serde_json::from_value(serde_json::json!({
+        "run_id": "r1", "generation": 3,
+        "validation": { "n": 32, "completion": 0.5, "progress": 0.7 },
+        "test": null, "test_courses": []
+    }))
+    .unwrap();
+    assert_eq!(eval.benchmark, None);
+}

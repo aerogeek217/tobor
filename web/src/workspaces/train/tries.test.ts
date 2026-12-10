@@ -85,7 +85,7 @@ describe("several tries", () => {
 });
 
 describe("chart band", () => {
-  const ev = (g: number, s: SetScore): EvalStats => ({ run_id: "r", generation: g, validation: s, validation_trained: s, validation_bins: [], practice_courses: [], test: null, test_courses: [], body: null });
+  const ev = (g: number, s: SetScore): EvalStats => ({ run_id: "r", generation: g, validation: s, validation_trained: s, validation_bins: [], practice_courses: [], test: null, test_courses: [], body: null, benchmark: null });
 
   it("covers only evaluations with several tries, in separate runs", () => {
     const evals = [

@@ -86,6 +86,7 @@ pub fn router() -> Router<AppState> {
         .route("/body-plan", axum::routing::post(body_plan))
         .route("/runs", get(list_runs))
         .route("/runs/{id}", get(get_run).delete(delete_run))
+        .route("/runs/{id}/benchmark", axum::routing::post(benchmark_run))
         .route("/search-defaults", get(search_defaults))
         .route("/searches", get(list_searches))
         .route("/searches/{id}", get(get_search).delete(delete_search))
@@ -345,6 +346,24 @@ async fn delete_run(
             format!("No run with id \"{id}\"."),
         )),
         Err(e) => Err(ApiErr::new(StatusCode::CONFLICT, e.message)),
+    }
+}
+
+/// `POST /runs/{id}/benchmark`: the run's newest saved brain on the
+/// standard test, kept in its summary. 404 unknown run, 409 while it trains.
+async fn benchmark_run(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<tobor_model::RunSummary>> {
+    checked_id(&id)?;
+    match state.runs.benchmark(&id).await {
+        Ok(Some(s)) => Ok(Json(s)),
+        Ok(None) => Err(ApiErr::new(
+            StatusCode::NOT_FOUND,
+            format!("No run with id \"{id}\"."),
+        )),
+        Err((true, e)) => Err(ApiErr::new(StatusCode::CONFLICT, e.message)),
+        Err((false, e)) => Err(ApiErr::new(StatusCode::BAD_REQUEST, e.message)),
     }
 }
 

@@ -161,6 +161,10 @@ pub struct Checkpoint {
     /// for a run on its own robot's scale.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reference_scale: Option<f32>,
+    /// Experimental reward terms of a reinforcement run (see
+    /// [`reinforce::RewardExperiment`]); absent when they are all off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reward_experiment: Option<reinforce::RewardExperiment>,
 }
 
 impl Checkpoint {
@@ -376,11 +380,19 @@ pub struct Trainer {
     eval_tries_override: Option<u32>,
     /// [`Trainer::new_pinned`]; `None` = the robot's own scale.
     reference_scale: Option<f32>,
+    /// The standard test's courses at `(scale, blueprints)`, built the first
+    /// time an evaluation has to run them (see [`Trainer::evaluate`]).
+    benchmark_courses: Option<(f32, Vec<CourseBlueprint>)>,
+    /// [`Trainer::set_reward_experiment`]; all off by default.
+    reward_experiment: reinforce::RewardExperiment,
 }
 
 /// The run's fixed validation courses: [`VALIDATION_COURSES`] seeds from the
 /// validation stream (top bit set, see [`crate::seeds`]), difficulties evenly
 /// spread over `[0, max_difficulty]`, same length and features as training.
+/// The seeds are the run's own ([`seeds::validation_course_seed`]), or with
+/// `config.fixed_test_courses` the fixed ones of
+/// [`seeds::fixed_test_course_seed`], the same for every run.
 pub fn validation_params(robot: &RobotSpec, config: &TrainConfig) -> Vec<GenParams> {
     validation_params_at(robot.scale(), config)
 }
@@ -391,13 +403,62 @@ pub fn validation_params_at(scale: f32, config: &TrainConfig) -> Vec<GenParams> 
     let n = VALIDATION_COURSES;
     (0..n)
         .map(|i| GenParams {
-            seed: seeds::validation_course_seed(config.seed, i),
+            seed: if config.fixed_test_courses {
+                seeds::fixed_test_course_seed(i)
+            } else {
+                seeds::validation_course_seed(config.seed, i)
+            },
             difficulty: config.terrain.max_difficulty * i as f32 / (n - 1).max(1) as f32,
             scale,
             length: config.terrain.course_length_scales * scale,
             features: config.terrain.features.clone(),
         })
         .collect()
+}
+
+/// The standard test's courses for a robot of `scale` metres (its reference
+/// scale for a body of a body search): [`tobor_model::BENCHMARK_COURSES`]
+/// courses from [`seeds::fixed_test_course_seed`], with the standard terrain
+/// settings ([`tobor_model::TerrainConfig::benchmark`]), difficulties evenly
+/// spread over `[0, max_difficulty]`. Equal to [`validation_params_at`] of a
+/// run with `fixed_test_courses` and those terrain settings.
+pub fn benchmark_params(scale: f32) -> Vec<GenParams> {
+    let terrain = tobor_model::TerrainConfig::benchmark();
+    let n = tobor_model::BENCHMARK_COURSES;
+    (0..n)
+        .map(|i| GenParams {
+            seed: seeds::fixed_test_course_seed(i),
+            difficulty: terrain.max_difficulty * i as f32 / (n - 1).max(1) as f32,
+            scale,
+            length: terrain.course_length_scales * scale,
+            features: terrain.features.clone(),
+        })
+        .collect()
+}
+
+/// The time-limit settings of the standard test: those of
+/// `TrainConfig::default()` (`max_episode_secs`, `min_avg_speed`), whatever
+/// the run's own.
+fn benchmark_time_config() -> TrainConfig {
+    TrainConfig::default()
+}
+
+/// True when `config`'s validation set, tried `tries` times, *is* the
+/// standard test: fixed test courses, the standard terrain settings (the
+/// fields that shape a course: kinds, length, highest difficulty), the
+/// standard time limits and [`tobor_model::BENCHMARK_TRIES`] tries. Its
+/// result then serves as `EvalStats::benchmark` as well.
+pub fn validation_is_benchmark(config: &TrainConfig, tries: u32) -> bool {
+    let std = tobor_model::TerrainConfig::benchmark();
+    let time = benchmark_time_config();
+    config.fixed_test_courses
+        && VALIDATION_COURSES == tobor_model::BENCHMARK_COURSES
+        && tries == tobor_model::BENCHMARK_TRIES
+        && config.terrain.features == std.features
+        && config.terrain.course_length_scales == std.course_length_scales
+        && config.terrain.max_difficulty == std.max_difficulty
+        && config.max_episode_secs == time.max_episode_secs
+        && config.min_avg_speed == time.min_avg_speed
 }
 
 fn robot_issue(message: &str) -> Issue {
@@ -624,11 +685,11 @@ impl Trainer {
     /// course (as an evaluation tries them), without the held-out and
     /// practised courses. Not counted in `elapsed_secs`.
     pub fn validation_score(&self, tries: u32) -> SetScore {
-        let courses: Vec<(&CourseBlueprint, u64)> = self
+        let courses: Vec<(&CourseBlueprint, TryCourse)> = self
             .validation
             .iter()
             .enumerate()
-            .map(|(i, (_, bp))| (bp, seeds::validation_course_key(i as u32)))
+            .map(|(i, (_, bp))| (bp, TryCourse::Validation(i as u32)))
             .collect();
         let r = self.run_tries(&courses, tries.clamp(1, tobor_model::MAX_EVAL_TRIES));
         let refs: Vec<&Vec<EpisodeResult>> = r.iter().collect();
@@ -714,6 +775,7 @@ impl Trainer {
             elapsed_secs,
             body_step,
             reference_scale,
+            reward_experiment,
             ..
         } = checkpoint;
         let parts = build_parts(&robot, &config, reference_scale)?;
@@ -800,6 +862,7 @@ impl Trainer {
             elapsed_secs,
         );
         t.reference_scale = reference_scale;
+        t.reward_experiment = reward_experiment.unwrap_or_default();
         let s = t.scale();
         if let Some(b) = &mut t.body {
             b.scale = s;
@@ -839,6 +902,8 @@ impl Trainer {
             validation: parts.validation,
             eval_tries_override: None,
             reference_scale: None,
+            benchmark_courses: None,
+            reward_experiment: reinforce::RewardExperiment::default(),
         };
         t.remember_practised();
         t
@@ -1035,6 +1100,7 @@ impl Trainer {
             elapsed_secs: self.elapsed,
             body_step: self.body.as_ref().map(|b| b.step),
             reference_scale: self.reference_scale,
+            reward_experiment: (!self.reward_experiment.is_off()).then_some(self.reward_experiment),
         }
     }
 
@@ -1280,6 +1346,7 @@ impl Trainer {
             randomization: self.config.randomization,
             run_seed: self.config.seed,
             generation: gen_index,
+            experiment: self.reward_experiment,
         };
         let out = reinforce::run_round(&ctx, r.settings.attempts, &course_refs, &max_secs, &opts, &self.mlp, cancel)?;
         let rollout_secs = t0.elapsed().as_secs_f32();
@@ -1572,15 +1639,37 @@ impl Trainer {
         let tests = self.test_courses();
         let practice = self.practice_eval_courses();
         let n_val = self.validation.len();
-        // Every course scored, with the key its try seeds come from.
-        let mut courses: Vec<(&CourseBlueprint, u64)> = Vec::with_capacity(n_val + tests.len() + practice.len());
+        // The standard test: the validation result itself when the
+        // validation set is it, otherwise its own courses in the same batch.
+        let reuse = validation_is_benchmark(&self.config, self.eval_tries());
+        if !reuse {
+            self.ensure_benchmark_courses();
+        }
+        // Every course scored, with what its try seeds come from.
+        let mut courses: Vec<(&CourseBlueprint, TryCourse)> = Vec::with_capacity(n_val + tests.len() + practice.len());
         for (i, (_, bp)) in self.validation.iter().enumerate() {
-            courses.push((bp, seeds::validation_course_key(i as u32)));
+            courses.push((bp, TryCourse::Validation(i as u32)));
         }
         for (spec, bp) in tests.iter().chain(practice.iter()) {
-            courses.push((bp, seeds::saved_course_key(&spec.id)));
+            courses.push((bp, TryCourse::Saved(seeds::saved_course_key(&spec.id))));
         }
+        let n_eval = courses.len();
         let tries = self.run_tries(&courses, self.eval_tries());
+        let bench_tries = if reuse {
+            None
+        } else {
+            let bench: Vec<(&CourseBlueprint, TryCourse)> = self
+                .benchmark_courses
+                .as_ref()
+                .expect("built above")
+                .1
+                .iter()
+                .enumerate()
+                .map(|(i, bp)| (bp, TryCourse::Benchmark(i as u32)))
+                .collect();
+            Some(self.run_tries(&bench, tobor_model::BENCHMARK_TRIES))
+        };
+        debug_assert_eq!(tries.len(), n_eval);
         let (val, rest) = tries.split_at(n_val);
         let (test, practised) = rest.split_at(tests.len());
         let course_scores = |courses: &[(CourseSpec, CourseBlueprint)], rs: &[Vec<EpisodeResult>]| {
@@ -1615,10 +1704,16 @@ impl Trainer {
             bins[difficulty_bin(*d, max_d)].push(r);
         }
         let test_refs: Vec<&Vec<EpisodeResult>> = test.iter().collect();
+        let validation = set_score(&all);
+        let benchmark = match &bench_tries {
+            None => validation.clone(),
+            Some(b) => set_score(&b.iter().collect::<Vec<_>>()),
+        };
         let stats = EvalStats {
             run_id: self.run_id.clone(),
             generation: self.generation,
-            validation: set_score(&all),
+            benchmark: Some(benchmark),
+            validation,
             validation_trained: set_score(&trained),
             validation_bins: bins.iter().map(|b| set_score(b)).collect(),
             test: if test.is_empty() { None } else { Some(set_score(&test_refs)) },
@@ -1628,6 +1723,38 @@ impl Trainer {
         };
         self.elapsed += t0.elapsed().as_secs_f64();
         stats
+    }
+
+    /// Builds the standard test's courses for the current scale, once.
+    fn ensure_benchmark_courses(&mut self) {
+        let scale = self.scale();
+        if self.benchmark_courses.as_ref().is_some_and(|(s, _)| *s == scale) {
+            return;
+        }
+        let bps = benchmark_params(scale)
+            .par_iter()
+            .map(|p| CourseBlueprint::new(&tobor_terrain::generate(p)).expect("generated courses are valid"))
+            .collect();
+        self.benchmark_courses = Some((scale, bps));
+    }
+
+    /// The current champion on the standard test alone (`EvalStats::
+    /// benchmark`, see [`Self::evaluate`]): for scoring a saved brain. Draws
+    /// nothing training uses and changes nothing but the cached courses; not
+    /// counted in `elapsed_secs`.
+    pub fn benchmark(&mut self) -> SetScore {
+        self.ensure_benchmark_courses();
+        let courses: Vec<(&CourseBlueprint, TryCourse)> = self
+            .benchmark_courses
+            .as_ref()
+            .expect("built above")
+            .1
+            .iter()
+            .enumerate()
+            .map(|(i, bp)| (bp, TryCourse::Benchmark(i as u32)))
+            .collect();
+        let r = self.run_tries(&courses, tobor_model::BENCHMARK_TRIES);
+        set_score(&r.iter().collect::<Vec<_>>())
     }
 
     /// Tries per course of an evaluation: `config.eval_tries`, or the
@@ -1645,9 +1772,22 @@ impl Trainer {
         self.eval_tries_override = Some(tries.clamp(1, tobor_model::MAX_EVAL_TRIES));
     }
 
+    /// Experimental reward terms for a reinforcement run, from the next
+    /// round on (see [`reinforce::RewardExperiment`]; for experiments, not
+    /// part of the contract). Kept in later checkpoints when any is on.
+    /// Has no effect on an evolution run.
+    pub fn set_reward_experiment(&mut self, e: reinforce::RewardExperiment) {
+        self.reward_experiment = e;
+    }
+
+    /// The experimental reward terms in force (all off by default).
+    pub fn reward_experiment(&self) -> reinforce::RewardExperiment {
+        self.reward_experiment
+    }
+
     /// Runs the champion `tries` times on each course (see [`EvalTries`]),
     /// all in one parallel batch; results by course, then by try.
-    fn run_tries(&self, courses: &[(&CourseBlueprint, u64)], tries: u32) -> Vec<Vec<EpisodeResult>> {
+    fn run_tries(&self, courses: &[(&CourseBlueprint, TryCourse)], tries: u32) -> Vec<Vec<EpisodeResult>> {
         let mean = self.mean().to_vec();
         let mlp = &self.mlp;
         let champion_bp = self.champion_blueprint();
@@ -1681,11 +1821,11 @@ impl Trainer {
     /// result) on the plain try (no randomisation), for diagnostics. Not
     /// counted in `elapsed_secs`.
     pub fn validation_detail(&self) -> Vec<(f32, EpisodeResult)> {
-        let courses: Vec<(&CourseBlueprint, u64)> = self
+        let courses: Vec<(&CourseBlueprint, TryCourse)> = self
             .validation
             .iter()
             .enumerate()
-            .map(|(i, (_, bp))| (bp, seeds::validation_course_key(i as u32)))
+            .map(|(i, (_, bp))| (bp, TryCourse::Validation(i as u32)))
             .collect();
         self.run_tries(&courses, 1)
             .into_iter()
@@ -1698,11 +1838,11 @@ impl Trainer {
     /// (difficulty, results by try, the plain one first). Not counted in
     /// `elapsed_secs`.
     pub fn validation_tries(&self) -> Vec<(f32, Vec<EpisodeResult>)> {
-        let courses: Vec<(&CourseBlueprint, u64)> = self
+        let courses: Vec<(&CourseBlueprint, TryCourse)> = self
             .validation
             .iter()
             .enumerate()
-            .map(|(i, (_, bp))| (bp, seeds::validation_course_key(i as u32)))
+            .map(|(i, (_, bp))| (bp, TryCourse::Validation(i as u32)))
             .collect();
         self.run_tries(&courses, self.eval_tries())
             .into_iter()
@@ -1723,25 +1863,50 @@ impl Trainer {
 ///   one (so a saved course keeps its seeds when the library is reordered).
 ///
 /// Every evaluation of a run therefore repeats the same conditions.
+///
+/// With `config.fixed_test_courses` a validation course's tries use
+/// [`seeds::fixed_eval_try_seed`]`(index, t)` instead, the same for every
+/// run; the standard test's tries always do, with the standard time limits
+/// (those of `TrainConfig::default()`). Saved courses keep the run's seeds.
 pub struct EvalTries;
 
+/// Which course an evaluation try is on, which decides its seed (see
+/// [`EvalTries`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TryCourse {
+    /// Validation course `index` of the run.
+    Validation(u32),
+    /// A saved course, by [`seeds::saved_course_key`] of its id.
+    Saved(u64),
+    /// Course `index` of the standard test.
+    Benchmark(u32),
+}
+
 /// Episode options of evaluation try `try_index` on `bp` (see [`EvalTries`]).
-pub fn eval_try_options(config: &TrainConfig, scale: f32, bp: &CourseBlueprint, course_key: u64, try_index: u32) -> EpisodeOptions {
-    let max_secs = config.episode_secs(scale, bp.spec());
+pub fn eval_try_options(config: &TrainConfig, scale: f32, bp: &CourseBlueprint, course: TryCourse, try_index: u32) -> EpisodeOptions {
+    let max_secs = match course {
+        TryCourse::Benchmark(_) => benchmark_time_config().episode_secs(scale, bp.spec()),
+        _ => config.episode_secs(scale, bp.spec()),
+    };
     if try_index == 0 {
-        EpisodeOptions {
+        return EpisodeOptions {
             seed: 0,
             randomization: Randomization::NONE,
             max_secs,
             terminate: true,
-        }
-    } else {
-        EpisodeOptions {
-            seed: seeds::eval_try_seed(config.seed, course_key, try_index),
-            randomization: tobor_model::EVAL_VARIATION,
-            max_secs,
-            terminate: true,
-        }
+        };
+    }
+    let seed = match course {
+        TryCourse::Validation(i) if config.fixed_test_courses => seeds::fixed_eval_try_seed(i, try_index),
+        TryCourse::Validation(i) => seeds::eval_try_seed(config.seed, seeds::validation_course_key(i), try_index),
+        TryCourse::Saved(key) => seeds::eval_try_seed(config.seed, key, try_index),
+        TryCourse::Benchmark(i) => seeds::fixed_eval_try_seed(i, try_index),
+    };
+    EpisodeOptions {
+        seed,
+        randomization: tobor_model::EVAL_VARIATION,
+        max_secs,
+        terminate: true,
     }
 }
 

@@ -86,6 +86,15 @@ export function pickBrainFor(robotId: string, runs: RunSummary[]): RunSummary | 
   return mine.find(isActive) ?? mine.find(isCurrent) ?? mine[0] ?? null;
 }
 
+/** Courses in the standard test (`BENCHMARK_COURSES` in train.rs). */
+export const BENCHMARK_COURSES = 32;
+
+/** The standard test as courses out of 32, one decimal: "17.0 of 32"; null when not measured. */
+export function benchmarkText(share: number | null | undefined): string | null {
+  if (share === null || share === undefined || !Number.isFinite(share)) return null;
+  return `${(Math.max(0, Math.min(1, share)) * BENCHMARK_COURSES).toFixed(1)} of ${BENCHMARK_COURSES}`;
+}
+
 /** Row wording for a brain, shared by Train's list and Run's picker. */
 export function brainRow(r: RunSummary): {
   when: string;

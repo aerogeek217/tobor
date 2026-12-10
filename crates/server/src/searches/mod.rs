@@ -15,7 +15,7 @@
 pub mod storage;
 mod worker;
 
-use crate::runs::storage::{HistoryEntry, RunDir, RunMeta, latest_champion_completion, latest_completions, new_run_id};
+use crate::runs::storage::{HistoryEntry, RunDir, RunMeta, latest_benchmark, latest_champion_completion, latest_completions, new_run_id};
 use crate::runs::{OpError, RunManager, lock, same_body, train_error};
 use crate::state::Broadcast;
 use crate::store::{Library, check_id};
@@ -137,6 +137,7 @@ pub(crate) fn create_body_run(
             search: search_id.to_string(),
             body: variant,
         }),
+        benchmark: e.benchmark.as_ref().map(|b| b.completion),
     };
     let mut meta = RunMeta {
         summary: summary.clone(),
@@ -606,6 +607,7 @@ impl SearchManager {
                 tunes_body: false,
                 learner: src_meta.summary.learner,
                 search: None,
+                benchmark: latest_benchmark(&evals, src_meta.summary.benchmark),
             };
             let mut new_meta = RunMeta {
                 summary: summary.clone(),
@@ -699,6 +701,7 @@ fn recover(runs: &RunManager, d: &SearchDir) -> io::Result<()> {
                 s.champion_completion = latest_champion_completion(&gens);
                 s.validation_completion = v;
                 s.test_completion = t;
+                s.benchmark = latest_benchmark(&evals, s.benchmark);
                 rd.write_meta(&m)?;
             }
         } else if let Ok(mut m) = rd.read_meta()

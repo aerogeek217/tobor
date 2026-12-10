@@ -90,6 +90,7 @@ const DEFAULTS: TrainConfig = {
   learner: { type: "evolution" },
   eval_every: 10,
   eval_tries: 5,
+  fixed_test_courses: true,
   checkpoint_every: 10,
 };
 
@@ -185,6 +186,7 @@ function newRun(robot: RobotSpec, config: TrainConfig, createdAt = Date.now() / 
         tunes_body: config.body !== null,
         learner: learnerKind(config.learner),
         search: null,
+        benchmark: null,
       },
       config,
       robot: JSON.parse(JSON.stringify(robot)) as RobotSpec,
@@ -203,7 +205,7 @@ function initRun(run: Run): void {
   d.checkpoints.push(0);
   const ev = evaluate(run, 0);
   d.evals.push(ev);
-  d.summary = { ...d.summary, last_checkpoint: 0, validation_completion: ev.validation_trained.completion, test_completion: ev.test ? ev.test.completion : null };
+  d.summary = { ...d.summary, last_checkpoint: 0, validation_completion: ev.validation_trained.completion, test_completion: ev.test ? ev.test.completion : null, benchmark: ev.benchmark ? ev.benchmark.completion : d.summary.benchmark };
 }
 
 /** Advance a run by one generation; returns the messages to broadcast. */
@@ -309,6 +311,7 @@ function finishStep(run: Run, stats: GenStats, champComp: number): ServerMsg[] {
     const ev = evaluate(run, g);
     d.evals.push(ev);
     d.summary.validation_completion = ev.validation_trained.completion;
+    if (ev.benchmark) d.summary.benchmark = ev.benchmark.completion;
     d.summary.test_completion = ev.test ? ev.test.completion : null;
     out.push({ type: "eval", stats: ev });
     changed = true;
@@ -375,6 +378,36 @@ function evaluate(run: Run, g: number, triesOverride?: number): EvalStats {
     test_courses: tests,
     practice_courses: practice,
     body: run.tuned ? run.tuned.stats(g) : null,
+    // The standard test: with fixed test courses, the standard terrain and 5 tries
+    // the validation set is the standard test (train.rs); otherwise scored on its own.
+    benchmark: d.config.fixed_test_courses && !run.legacy ? (isStandardTest(d.config, T) ? score(results) : benchmarkScore(run, g)) : null,
+  };
+}
+
+/** `TerrainConfig::benchmark()` and `BENCHMARK_TRIES`: is this session's validation set the standard test? */
+function isStandardTest(cfg: TrainConfig, tries: number): boolean {
+  const t = cfg.terrain;
+  return tries === 5 && t.course_length_scales === 15 && t.max_difficulty === 1 && t.features.length === STATIC_TERRAIN_FEATURES.length && STATIC_TERRAIN_FEATURES.every((f) => t.features.includes(f));
+}
+
+/** The standard test on its own: 32 fixed courses over difficulties 0 to 1 with the standard terrain, 5 tries each. */
+function benchmarkScore(run: Run, g: number): SetScore {
+  const d = run.detail;
+  const skill = skillOf(run, g) * (d.config.courses_per_gen > 0 ? 1 : 0.45);
+  const scale = robotScale(d.robot);
+  const xs = Array.from({ length: 32 }, (_, i) => {
+    const difficulty = i / 31;
+    const c = generateCourse({ seed: 900_000 + i, difficulty, scale, length: 15 * scale, features: STATIC_TERRAIN_FEATURES.slice() });
+    const outs = Array.from({ length: 5 }, (_, k) => episodeOutcome(d.robot, d.config, skill, c, difficulty, k === 0 ? 0 : 7000 + k, true));
+    return { finished: outs.filter((o) => o.result.reached).length, progress: outs.reduce((a, o) => a + o.result.progress, 0) / 5 };
+  });
+  return {
+    n: 32,
+    completion: xs.reduce((a, x) => a + x.finished / 5, 0) / 32,
+    progress: xs.reduce((a, x) => a + x.progress, 0) / 32,
+    tries: 5,
+    always: xs.filter((x) => x.finished === 5).length / 32,
+    ever: xs.filter((x) => x.finished > 0).length / 32,
   };
 }
 
@@ -412,7 +445,7 @@ if (!START_EMPTY) {
   const rover = robots.get("rover");
   if (rover) {
     // From before tries existed: one try per course, histories with `tries` 0.
-    const run = newRun(rover, { ...DEFAULTS, population: 256, eval_tries: 1 }, Date.now() / 1000 - 3 * 3600);
+    const run = newRun(rover, { ...DEFAULTS, population: 256, eval_tries: 1, fixed_test_courses: false }, Date.now() / 1000 - 3 * 3600);
     run.detail.summary.id = "demo-rover";
     run.seed = hash("demo-rover");
     run.legacy = true;
@@ -425,7 +458,7 @@ if (!START_EMPTY) {
   if (biped) {
     // Scored with one try for its first 120 generations, then trained more
     // with 5: the older part of its chart has no band.
-    const run = newRun(biped, { ...DEFAULTS, population: 256, eval_tries: 1, body: { ...BODY_DEFAULTS, budget: { ...BODY_DEFAULTS.budget } } }, Date.now() / 1000 - 2 * 3600);
+    const run = newRun(biped, { ...DEFAULTS, population: 256, eval_tries: 1, fixed_test_courses: false, body: { ...BODY_DEFAULTS, budget: { ...BODY_DEFAULTS.budget } } }, Date.now() / 1000 - 2 * 3600);
     run.detail.summary.id = "demo-biped-tuned";
     run.seed = hash("demo-biped-tuned");
     run.tuned = tunedRun(biped, run.detail.config.body, run.seed);
@@ -532,7 +565,7 @@ function bodyRun(s: Search, body: number, robot: RobotSpec, parent: Run | null, 
     run.detail.checkpoints.push(g);
     const ev = evaluate(run, g);
     run.detail.evals.push(ev);
-    run.detail.summary = { ...run.detail.summary, last_checkpoint: g, validation_completion: ev.validation_trained.completion, test_completion: ev.test ? ev.test.completion : null };
+    run.detail.summary = { ...run.detail.summary, last_checkpoint: g, validation_completion: ev.validation_trained.completion, test_completion: ev.test ? ev.test.completion : null, benchmark: ev.benchmark ? ev.benchmark.completion : run.detail.summary.benchmark };
   }
   runs.set(run.detail.summary.id, run);
   broadcast({ type: "run_update", run: run.detail.summary });
@@ -1114,6 +1147,16 @@ const server = createServer((req, res) => {
         if (!id) return json(res, 200, [...runs.values()].map((r) => r.detail.summary));
         const run = runs.get(id);
         if (!run) return json(res, 404, { message: `No run "${id}".`, issues: [] });
+        if (parts[3] === "benchmark") {
+          // Score a stopped session's newest saved brain on the standard test (any session, old ones too).
+          if (method !== "POST") return json(res, 405, { message: "method not allowed", issues: [] });
+          const s = run.detail.summary;
+          if (s.status !== "stopped") return json(res, 409, { message: `Run ${s.id} is training; stop it before measuring it on the standard test.`, issues: [] });
+          if (s.last_checkpoint === null) return json(res, 409, { message: `Run ${s.id} has no saved brain yet.`, issues: [] });
+          run.detail.summary = { ...s, benchmark: benchmarkScore(run, s.last_checkpoint).completion };
+          broadcast({ type: "run_update", run: run.detail.summary });
+          return json(res, 200, run.detail.summary);
+        }
         if (method === "DELETE") {
           if (run.detail.summary.search) return json(res, 409, { message: "This run belongs to a body search: delete the search instead.", issues: [] });
           if (run.detail.summary.status !== "stopped") return json(res, 409, { message: "Stop the run before deleting it.", issues: [] });

@@ -51,6 +51,7 @@ export const FALLBACK_TRAIN_DEFAULTS: TrainConfig = {
   learner: { type: "evolution" },
   eval_every: 10,
   eval_tries: DEFAULT_EVAL_TRIES,
+  fixed_test_courses: true,
   checkpoint_every: 10,
 };
 
@@ -443,6 +444,8 @@ export function fromForm(f: ConfigForm, base: TrainConfig): TrainConfig {
     learner,
     eval_every: int(n.eval_every),
     eval_tries: Math.max(1, Math.min(MAX_EVAL_TRIES, int(n.eval_tries))),
+    // A new session always tests on the fixed courses (the standard test needs them).
+    fixed_test_courses: true,
     checkpoint_every: int(n.checkpoint_every),
   };
 }

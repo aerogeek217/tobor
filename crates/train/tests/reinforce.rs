@@ -317,6 +317,13 @@ fn feedback_sums_to_the_attempt_score_without_gait_terms() {
     assert!(fb.terms.gait_loss > 0.0);
     assert!(fb.terms.progress > 0.0);
     assert!((fb.terms.progress + fb.terms.gait_loss - ep.result().progress as f64).abs() < 1e-4);
+    // The diagnostic split of the loss adds up to it, and the raw progress
+    // and progress-weighted divisor are consistent with it.
+    let split: f64 = fb.terms.gait_split.iter().sum();
+    assert!((split - fb.terms.gait_loss).abs() < 1e-9, "{split} vs {}", fb.terms.gait_loss);
+    assert!(fb.terms.gait_split.iter().all(|&x| x >= 0.0));
+    assert!((fb.terms.raw_progress - ep.result().progress as f64).abs() < 1e-4);
+    assert!(fb.terms.weighted_divisor >= fb.terms.raw_progress);
 }
 
 #[test]
@@ -373,4 +380,85 @@ fn a_run_can_start_from_another_runs_champion() {
     let mut e = Trainer::new("evo", robot("rover"), evo, vec![]).unwrap();
     e.warm_start(&cp).unwrap();
     assert_eq!(e.champion(), a.champion());
+}
+
+#[test]
+fn the_reward_experiment_is_off_by_default_and_kept_in_checkpoints() {
+    use tobor_train::reinforce::RewardExperiment;
+    let base = {
+        let mut t = Trainer::new("x", robot("rover"), rl_config(), library()).unwrap();
+        (run(&mut t, 3), untimed_checkpoint(&t))
+    };
+    // Explicitly off: identical, and the checkpoint does not mention it.
+    let mut off = Trainer::new("x", robot("rover"), rl_config(), library()).unwrap();
+    off.set_reward_experiment(RewardExperiment::default());
+    assert_eq!((run(&mut off, 3), untimed_checkpoint(&off)), base);
+    assert!(base.1.get("reward_experiment").is_none());
+    // On: different rounds, kept in the checkpoint, and a restored run
+    // continues exactly as an uninterrupted one.
+    let e = RewardExperiment {
+        speed_cap: Some(0.05),
+        flat_finish: true,
+        contact_slip: Some(0.1),
+        flight_penalty: 0.05,
+    };
+    let mut on = Trainer::new("x", robot("rover"), rl_config(), library()).unwrap();
+    on.set_reward_experiment(e);
+    let first = run(&mut on, 2);
+    assert_ne!(first, base.0[..2].to_vec());
+    let cp = on.checkpoint();
+    assert!(serde_json::to_value(&cp).unwrap().get("reward_experiment").is_some());
+    let mut back = Trainer::restore(cp, library()).unwrap();
+    assert_eq!(back.reward_experiment(), e);
+    assert_eq!(run(&mut back, 2), run(&mut on, 2));
+}
+
+#[test]
+fn the_speed_cap_and_flat_finish_change_the_feedback_as_documented() {
+    use tobor_train::reinforce::RewardExperiment;
+    let r = robot("rover");
+    let course = preset_course("flat-run");
+    let brain = BrainSpec::default();
+    let rbp = tobor_sim::RobotBlueprint::new(&r, &brain).unwrap();
+    let cbp = tobor_sim::CourseBlueprint::new(&course).unwrap();
+    let w = FitnessWeights {
+        finish_bonus: 1.0,
+        speed_bonus: 0.5,
+        effort_penalty: 0.0,
+        fall_penalty: 0.1,
+        posture_penalty: 0.0,
+        slip_penalty: 0.0,
+        smoothness_penalty: 0.0,
+    };
+    let opts = tobor_sim::EpisodeOptions {
+        seed: 0,
+        randomization: Randomization::NONE,
+        max_secs: 60.0,
+        terminate: true,
+    };
+    let cap = 0.05f32;
+    let e = RewardExperiment {
+        speed_cap: Some(cap),
+        flat_finish: true,
+        ..RewardExperiment::default()
+    };
+    let mut ep = tobor_sim::Episode::new(&rbp, &cbp, &opts);
+    let mut fb = Feedback::with_experiment(&ep, w, 60.0, e, r.scale());
+    let max_dp = cap as f64 * speed_ref(r.scale()) as f64 / 60.0 / ep.start_goal_distance() as f64;
+    let actions = vec![1.0; ep.n_outputs()];
+    let mut ticks = 0u32;
+    loop {
+        let before = fb.terms.progress;
+        let end = ep.step(&actions);
+        fb.tick(&ep, end, &actions);
+        ticks += 1;
+        assert!(fb.terms.progress - before <= max_dp + 1e-12);
+        if end.is_some() {
+            break;
+        }
+    }
+    assert!(fb.terms.progress <= ticks as f64 * max_dp + 1e-9);
+    if ep.result().reached {
+        assert_eq!(fb.terms.finish_raw, 1.0, "no speed bonus with a flat finish");
+    }
 }

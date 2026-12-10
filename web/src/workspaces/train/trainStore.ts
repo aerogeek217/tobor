@@ -316,6 +316,23 @@ export function connectTrainSync(
       }
       return send({ type: "train_resume", run_id: runId }) ? null : "Not connected to the server.";
     },
+    /**
+     * Score a stopped brain on the standard test. Resolves null once the
+     * list (and the shown brain) carry the result, else the error message.
+     */
+    async measureBenchmark(runId: string): Promise<string | null> {
+      const b = getBackend();
+      if (!b) return "No backend.";
+      let summary: RunSummary;
+      try {
+        summary = await b.benchmarkRun(runId);
+      } catch (e) {
+        return (e as Error).message;
+      }
+      const run = get().run;
+      set({ runs: upsertSummary(get().runs, summary), ...(run && run.detail.summary.id === summary.id ? { run: applyRunUpdate(run, summary) } : {}) });
+      return null;
+    },
     async deleteRun(runId: string): Promise<string | null> {
       const b = getBackend();
       if (!b) return "No backend.";

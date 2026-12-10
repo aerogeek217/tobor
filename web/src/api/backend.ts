@@ -60,6 +60,8 @@ export interface Backend {
   listRuns(): Promise<RunSummary[]>;
   getRun(id: string): Promise<RunDetail>;
   deleteRun(id: string): Promise<void>;
+  /** Score a stopped run's newest saved brain on the standard test (`POST /api/runs/{id}/benchmark`). Server only. */
+  benchmarkRun(id: string): Promise<RunSummary>;
   /** Starting values for a body search (`GET /api/search-defaults`). Server only. */
   searchDefaults(): Promise<BodySearchConfig>;
   /** Body searches (`GET /api/searches`); none without the server. */
@@ -125,6 +127,7 @@ export class HttpBackend implements Backend {
   listRuns = () => this.req<RunSummary[]>("GET", "/runs");
   getRun = (id: string) => this.req<RunDetail>("GET", `/runs/${encodeURIComponent(id)}`);
   deleteRun = (id: string) => this.req<void>("DELETE", `/runs/${encodeURIComponent(id)}`);
+  benchmarkRun = (id: string) => this.req<RunSummary>("POST", `/runs/${encodeURIComponent(id)}/benchmark`);
   searchDefaults = () => this.req<BodySearchConfig>("GET", "/search-defaults");
   listSearches = () => this.req<SearchInfo[]>("GET", "/searches");
   getSearch = (id: string) => this.req<SearchDetail>("GET", `/searches/${encodeURIComponent(id)}`);
@@ -227,6 +230,7 @@ export class LocalBackend implements Backend {
   listRuns = () => Promise.resolve([] as RunSummary[]);
   getRun = () => serverOnly("Training runs");
   deleteRun = () => serverOnly("Training runs");
+  benchmarkRun = () => serverOnly("Training runs");
   searchDefaults = () => serverOnly("Body searches");
   listSearches = () => Promise.resolve([] as SearchInfo[]);
   getSearch = () => serverOnly("Body searches");

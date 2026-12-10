@@ -268,6 +268,9 @@ impl Worker {
                             let mut s = lock(&b.shared.summary);
                             s.validation_completion = Some(e.headline_completion());
                             s.test_completion = e.test.map(|t| t.completion);
+                            if let Some(b) = &e.benchmark {
+                                s.benchmark = Some(b.completion);
+                            }
                         }
                         let _ = self.manager.broadcast.send(Broadcast::Msg(Arc::new(ServerMsg::Eval { stats: e })));
                         changed = true;

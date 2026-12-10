@@ -217,6 +217,17 @@ pub fn latest_completions(evals: &[EvalStats]) -> (Option<f32>, Option<f32>) {
     }
 }
 
+/// `RunSummary::benchmark` after a history was read back: the standard test
+/// of the newest evaluation that has one, or `stored` (a score from
+/// `POST /runs/{id}/benchmark` of a run whose history has none).
+pub fn latest_benchmark(evals: &[EvalStats], stored: Option<f32>) -> Option<f32> {
+    evals
+        .iter()
+        .rev()
+        .find_map(|e| e.benchmark.as_ref().map(|b| b.completion))
+        .or(stored)
+}
+
 /// `GenStats::champion_completion` of the newest generation in a history.
 pub fn latest_champion_completion(gens: &[GenStats]) -> Option<f32> {
     gens.iter()

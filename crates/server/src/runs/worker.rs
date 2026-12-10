@@ -125,6 +125,9 @@ impl Worker {
             let mut s = lock(&self.shared.summary);
             s.validation_completion = Some(e.headline_completion());
             s.test_completion = e.test.map(|t| t.completion);
+            if let Some(b) = &e.benchmark {
+                s.benchmark = Some(b.completion);
+            }
         }
         self.send(ServerMsg::Eval { stats: e });
     }

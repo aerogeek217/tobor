@@ -11,7 +11,7 @@ import { useRobotEditor } from "../../state/robotStore";
 import { openRobot, openRobotCopy } from "../../state/library";
 import { formatDuration, formatFactor, formatRate, latestGen, realTimeFactor } from "./runModel";
 import { activeRun, trainStore, useTrain, type TrainSync } from "./trainStore";
-import { brainRow, sessionsFor } from "./robotStatus";
+import { benchmarkText, brainRow, sessionsFor } from "./robotStatus";
 import { runOnCourse } from "./links";
 import { learnerTag, learnerWords } from "./learnerWords";
 import { useSearch } from "./searchStore";
@@ -66,6 +66,7 @@ function BrainItem({ r, selected, sync, showRobot }: { r: RunSummary; selected: 
       <div className="run-stats">
         <span>{b.generations}</span>
         {b.newTerrain && <span className="unseen">{b.newTerrain}</span>}
+        <BenchmarkFigure r={r} sync={sync} />
         <LearnerTag kind={r.learner} />
         {b.tunedBody && (
           <Tip text="Training tuned this robot's proportions as well as its brain: the brain belongs to its tuned body.">
@@ -97,6 +98,42 @@ function BrainItem({ r, selected, sync, showRobot }: { r: RunSummary; selected: 
         </div>
       )}
     </div>
+  );
+}
+
+const BENCHMARK_TIP = "The standard test: the same 32 courses, sized to the robot and tried 5 times each, for every brain of every robot. It is the figure to compare brains and robots by.";
+
+/** The standard test as "17.0 of 32", or for a stopped brain without one a small "measure" button. */
+function BenchmarkFigure({ r, sync }: { r: RunSummary; sync: TrainSync }) {
+  const [busy, setBusy] = useState(false);
+  const toast = useApp((s) => s.toast);
+  const text = benchmarkText(r.benchmark);
+  if (text) {
+    return (
+      <Tip text={BENCHMARK_TIP}>
+        <span className="unseen" tabIndex={0}>
+          {text}
+        </span>
+      </Tip>
+    );
+  }
+  if (r.status !== "stopped" || r.last_checkpoint === null) return null;
+  return (
+    <Tip text={`Score this brain on the standard test. ${BENCHMARK_TIP}`}>
+      <button
+        className="chip-toggle"
+        disabled={busy}
+        onClick={async (e) => {
+          e.stopPropagation();
+          setBusy(true);
+          const err = await sync.measureBenchmark(r.id);
+          setBusy(false);
+          if (err) toast(err, "error");
+        }}
+      >
+        {busy ? "measuring…" : "measure"}
+      </button>
+    </Tip>
   );
 }
 

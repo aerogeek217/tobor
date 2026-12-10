@@ -154,6 +154,53 @@ pub struct FeedbackTerms {
     pub effort: f64,
     pub finish: f64,
     pub fall: f64,
+    /// Diagnostics only (not part of [`Self::total`]): `gait_loss` split by
+    /// term, each tick's loss shared in proportion to the term's part of
+    /// `g_t − 1` (posture, slip, smoothness; they sum to `gait_loss`).
+    pub gait_split: [f64; 3],
+    /// Diagnostics only: the finish bonus before the attempt's gait divisor
+    /// `G` divides it (`finish` is this ÷ `G`).
+    pub finish_raw: f64,
+    /// Diagnostics only: `Σ Δp_t` over ticks with progress, and
+    /// `Σ Δp_t · g_t` (so their ratio is the progress-weighted mean divisor).
+    pub raw_progress: f64,
+    pub weighted_divisor: f64,
+    /// [`RewardExperiment::flight_penalty`] × seconds with nothing touching
+    /// (0 with the experiment off).
+    pub flight: f64,
+}
+
+/// Experimental reward terms for the reinforcement learner (not part of
+/// the contract; for measuring whether the reward can stop paying for
+/// speed). All off by default, and with all off a run is bit-identical to
+/// one without them. Kept in the checkpoint (only when on), so a resumed
+/// run continues with the same reward.
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct RewardExperiment {
+    /// Progress is paid per tick only up to this fraction of the speed
+    /// reference: `Δp_t` counts at most `speed_cap · speed_ref(scale) /
+    /// TICK_HZ / D` (`D` the start–goal distance). `None`: no cap.
+    pub speed_cap: Option<f32>,
+    /// The finish bonus has no time dependence: `finish_bonus` alone,
+    /// without `speed_bonus · (1 − secs / max_secs)`.
+    pub flat_finish: bool,
+    /// The slip term measured on how fast the contact points slide while
+    /// they touch: `s_t = min(1, S_t / (contact_slip · speed_ref))`, with
+    /// `S_t` the summed sliding speed of the touching parts this tick
+    /// (m/s), instead of metres skated per metre progressed. `None`: the
+    /// standard slip term.
+    pub contact_slip: Option<f32>,
+    /// Subtracted for every second in which no part touches the ground
+    /// (before [`FEEDBACK_SCALE`]). 0: off.
+    pub flight_penalty: f32,
+}
+
+impl RewardExperiment {
+    /// True when every term is off.
+    pub fn is_off(&self) -> bool {
+        *self == RewardExperiment::default()
+    }
 }
 
 impl FeedbackTerms {
@@ -163,11 +210,19 @@ impl FeedbackTerms {
         self.effort += o.effort;
         self.finish += o.finish;
         self.fall += o.fall;
+        for (a, b) in self.gait_split.iter_mut().zip(&o.gait_split) {
+            *a += b;
+        }
+        self.finish_raw += o.finish_raw;
+        self.raw_progress += o.raw_progress;
+        self.weighted_divisor += o.weighted_divisor;
+        self.flight += o.flight;
     }
 
     /// The total (before [`FEEDBACK_SCALE`]).
     pub fn total(&self) -> f64 {
-        self.progress - self.effort + self.finish - self.fall
+        let t = self.progress - self.effort + self.finish - self.fall;
+        if self.flight != 0.0 { t - self.flight } else { t }
     }
 }
 
@@ -185,12 +240,23 @@ pub struct Feedback {
     /// first).
     prev_commands: Vec<f32>,
     pub terms: FeedbackTerms,
+    exp: RewardExperiment,
+    /// `speed_ref` of the robot's reference scale (for the experiment).
+    vref: f32,
 }
 
 impl Feedback {
     /// Starts tracking `ep` (before its first step).
     pub fn new(ep: &Episode, w: FitnessWeights, max_secs: f32) -> Feedback {
+        Self::with_experiment(ep, w, max_secs, RewardExperiment::default(), 1.0)
+    }
+
+    /// [`Self::new`] with experimental terms; `scale` is the robot's
+    /// reference scale (for `speed_ref`).
+    pub fn with_experiment(ep: &Episode, w: FitnessWeights, max_secs: f32, exp: RewardExperiment, scale: f32) -> Feedback {
         Feedback {
+            exp,
+            vref: tobor_model::speed_ref(scale),
             w,
             max_secs,
             dist: ep.start_goal_distance(),
@@ -229,14 +295,36 @@ impl Feedback {
         self.skated += self.alpha * (skated - self.skated);
         self.forward += self.alpha * (dp * self.dist as f64 - self.forward);
         let mut t = FeedbackTerms::default();
+        // Experimental: progress paid only up to the speed cap.
+        let dp = match self.exp.speed_cap {
+            Some(cap) => dp.min(cap as f64 * self.vref as f64 / TICK_HZ as f64 / self.dist.max(1e-3) as f64),
+            None => dp,
+        };
+        if self.exp.flight_penalty > 0.0 && !ep.part_contacts().iter().any(|&c| c) {
+            t.flight = self.exp.flight_penalty as f64 / TICK_HZ as f64;
+        }
         if dp > 0.0 {
-            let slip = if self.forward > 0.0 { (self.skated / self.forward).min(1.0) } else { 1.0 };
-            let g = 1.0
-                + w.posture_penalty as f64 * posture
-                + w.slip_penalty as f64 * slip
-                + w.smoothness_penalty as f64 * change;
+            let slip = match self.exp.contact_slip {
+                Some(k) => (skated * TICK_HZ as f64 / (k as f64 * self.vref as f64)).min(1.0),
+                None => {
+                    if self.forward > 0.0 { (self.skated / self.forward).min(1.0) } else { 1.0 }
+                }
+            };
+            let parts = [
+                w.posture_penalty as f64 * posture,
+                w.slip_penalty as f64 * slip,
+                w.smoothness_penalty as f64 * change,
+            ];
+            let g = 1.0 + parts[0] + parts[1] + parts[2];
             t.progress = dp / g;
             t.gait_loss = dp - t.progress;
+            if g > 1.0 {
+                for (s, p) in t.gait_split.iter_mut().zip(parts) {
+                    *s = t.gait_loss * p / (g - 1.0);
+                }
+            }
+            t.raw_progress = dp;
+            t.weighted_divisor = dp * g;
         }
         let limit_ticks = if self.max_secs.is_finite() && self.max_secs > 0.0 {
             self.max_secs as f64 * TICK_HZ as f64
@@ -252,8 +340,13 @@ impl Feedback {
                 } else {
                     1.0
                 };
-                let bonus = w.finish_bonus + w.speed_bonus * (1.0 - frac);
+                let bonus = if self.exp.flat_finish {
+                    w.finish_bonus
+                } else {
+                    w.finish_bonus + w.speed_bonus * (1.0 - frac)
+                };
                 t.finish = (bonus / w.gait_divisor(&r)) as f64;
+                t.finish_raw = bonus as f64;
             }
             Some(EndReason::Fell) => t.fall = w.fall_penalty as f64,
             _ => {}
@@ -296,6 +389,8 @@ pub(crate) struct AttemptCtx<'a> {
     pub randomization: Randomization,
     pub run_seed: u32,
     pub generation: u32,
+    /// Experimental reward terms (off by default).
+    pub experiment: RewardExperiment,
 }
 
 impl AttemptCtx<'_> {
@@ -332,7 +427,7 @@ impl AttemptCtx<'_> {
         let n_out = self.ppo.policy.n_outputs();
         let s = self.state;
         let mut ep = Episode::new(self.robot, course, &opts);
-        let mut fb = Feedback::new(&ep, self.weights, max_secs);
+        let mut fb = Feedback::with_experiment(&ep, self.weights, max_secs, self.experiment, self.robot.scale());
         let mut a = Attempt {
             obs: Vec::new(),
             actions: Vec::new(),
@@ -568,5 +663,10 @@ pub(crate) fn mean_terms(attempts: &[Attempt]) -> FeedbackTerms {
         effort: t.effort / n,
         finish: t.finish / n,
         fall: t.fall / n,
+        gait_split: t.gait_split.map(|x| x / n),
+        finish_raw: t.finish_raw / n,
+        raw_progress: t.raw_progress / n,
+        weighted_divisor: t.weighted_divisor / n,
+        flight: t.flight / n,
     }
 }

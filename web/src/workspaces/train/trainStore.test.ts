@@ -41,6 +41,7 @@ const summary = (p: Partial<RunSummary> = {}): RunSummary => ({
   robot_current: true,
   tunes_body: false,
   search: null,
+  benchmark: null,
   learner: "evolution",
   ...p,
 });
@@ -134,7 +135,7 @@ describe("train sync", () => {
     expect(t.store.getState().runLoading).toBe(false);
     // Then live messages apply directly.
     t.sock.push({ type: "gen", stats: gen(4) });
-    t.sock.push({ type: "eval", stats: { run_id: "r1", generation: 4, validation: { n: 5, completion: 0.4, progress: 0.6, tries: 0, always: 0, ever: 0 }, validation_trained: { n: 4, completion: 0.5, progress: 0.7, tries: 0, always: 0, ever: 0 }, validation_bins: [], practice_courses: [], test: null, test_courses: [], body: null } });
+    t.sock.push({ type: "eval", stats: { run_id: "r1", generation: 4, validation: { n: 5, completion: 0.4, progress: 0.6, tries: 0, always: 0, ever: 0 }, validation_trained: { n: 4, completion: 0.5, progress: 0.7, tries: 0, always: 0, ever: 0 }, validation_bins: [], practice_courses: [], test: null, test_courses: [], body: null, benchmark: null } });
     t.sock.push({ type: "run_update", run: summary({ generation: 5, last_checkpoint: 4, status: "paused" }) });
     const s = t.store.getState();
     expect(s.run!.detail.gens).toHaveLength(5);

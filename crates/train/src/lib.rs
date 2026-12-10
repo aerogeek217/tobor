@@ -115,8 +115,9 @@ mod trainer;
 pub use curriculum::Curriculum;
 pub use replay::{MAX_SWARM, ReplayBody, ReplayData, ReplayRequest, replay};
 pub use trainer::{
-    BODY_STEP, Checkpoint, EvalTries, LIBRARY_COURSES_PER_GEN, NON_FINITE_FITNESS_FLOOR, Trainer, VALIDATION_BINS,
-    VALIDATION_COURSES, difficulty_bin, eval_try_options, set_score, trained_validation_indices, validation_params, validation_params_at,
+    BODY_STEP, Checkpoint, EvalTries, LIBRARY_COURSES_PER_GEN, NON_FINITE_FITNESS_FLOOR, Trainer, TryCourse,
+    VALIDATION_BINS, VALIDATION_COURSES, benchmark_params, difficulty_bin, eval_try_options, set_score,
+    trained_validation_indices, validation_is_benchmark, validation_params, validation_params_at,
 };
 
 use std::fmt;

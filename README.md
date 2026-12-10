@@ -150,6 +150,16 @@ cargo run --release -p tobor-train -- score --checkpoint target/train-runs/walke
 
 `--every` scores every saved generation instead of the newest brain.
 
+Every evaluation also reports the standard test: 32 courses with fixed
+seeds and the standard terrain settings, sized to the robot, 5 tries each,
+the same for every run of every robot, so it is the one score to compare
+any two brains by. A new run's test courses are those same fixed courses
+(`fixed_test_courses`), so with the default settings the standard test is
+its validation set and the `EVAL` line shows it only when the two differ
+(`| standard test 20.6/32 = 64.4% always 17 ever 23 ...`). `score` prints it
+as a `STANDARD` line for any saved run, including runs from before it
+existed.
+
 To search over body structures (evolving bodies, stage 2): a few bodies
 live at once, each with its own brain; every round each trains some
 generations, all are compared on the new-terrain courses with several tries

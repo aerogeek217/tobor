@@ -36,6 +36,26 @@ pub fn validation_course_seed(run_seed: u32, index: u32) -> u32 {
     (derive_key(&[VALIDATION_COURSE, run_seed as u64, index as u64]) as u32) | VALIDATION_BIT
 }
 
+// Fixed test streams: no run seed in them.
+const FIXED_COURSE: u64 = 0x6669_7864; // "fixd"
+const FIXED_EVAL_TRY: u64 = 0x6674_7279; // "ftry"
+
+/// Seed of fixed test course `index`: validation course `index` of every run
+/// with `TrainConfig::fixed_test_courses`, and course `index` of the standard
+/// test (`EvalStats::benchmark`). It depends on nothing but `index`. Top bit
+/// always set, so no training course can be generated from it, whatever the
+/// run's seed (training seeds always have it clear).
+pub fn fixed_test_course_seed(index: u32) -> u32 {
+    (derive_key(&[FIXED_COURSE, index as u64]) as u32) | VALIDATION_BIT
+}
+
+/// Randomisation seed of try `try_index` (≥ 1) on fixed test course `index`
+/// ([`fixed_test_course_seed`]): the same for every run. A stream of its own,
+/// independent of every seed training uses and of [`eval_try_seed`].
+pub fn fixed_eval_try_seed(index: u32, try_index: u32) -> u64 {
+    derive_key(&[FIXED_EVAL_TRY, index as u64, try_index as u64])
+}
+
 /// Episode (randomization) seed of course slot `slot` in generation
 /// `generation`. Shared by every individual of that generation (common
 /// random numbers).

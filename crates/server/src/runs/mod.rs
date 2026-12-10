@@ -23,7 +23,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex, MutexGuard};
-use storage::{RunDir, RunMeta, latest_champion_completion, latest_completions};
+use storage::{RunDir, RunMeta, latest_benchmark, latest_champion_completion, latest_completions};
 use tobor_model::{
     BrainSnapshot, CourseSpec, Issue, RobotSpec, RunDetail, RunStatus, RunSummary, Severity,
     ServerMsg, TrainConfig,
@@ -431,6 +431,7 @@ impl RunManager {
                 robot_current: true,
                 tunes_body: config.body.is_some(),
                 search: None,
+                benchmark: None,
             };
             let meta = RunMeta {
                 summary,
@@ -486,6 +487,7 @@ impl RunManager {
             s.last_checkpoint = Some(generation);
             s.validation_completion = v;
             s.test_completion = t;
+            s.benchmark = latest_benchmark(&evals, s.benchmark);
             dir.write_meta(&meta)?;
             Ok((trainer, dir, meta))
         })
@@ -714,6 +716,45 @@ impl RunManager {
         Ok(true)
     }
 
+    /// `POST /runs/{id}/benchmark`: scores the run's newest saved brain on
+    /// the standard test and keeps the completion in its summary
+    /// (`RunSummary::benchmark`); the history is left alone. Works for a
+    /// stopped run and for a body of a body search that is not training
+    /// right now. `Ok(None)` if the run is unknown; `Err((true, _))` while
+    /// the run trains (its next evaluation measures it), `Err((false, _))`
+    /// for anything else.
+    pub async fn benchmark(self: &Arc<Self>, id: &str) -> Result<Option<RunSummary>, (bool, OpError)> {
+        let _l = self.lifecycle.lock().await;
+        if self.active_summary().is_some_and(|s| s.id == id) {
+            return Err((
+                true,
+                OpError::new(format!(
+                    "Run {id} is training; its next evaluation measures it on the standard test."
+                )),
+            ));
+        }
+        let dir = self.dir(id);
+        if !check_id(id) || !dir.dir.is_dir() {
+            return Ok(None);
+        }
+        let me = self.clone();
+        blocking(move || {
+            let mut meta = dir.read_meta()?;
+            let cp = dir
+                .latest_checkpoint()?
+                .ok_or_else(|| OpError::new("This run has no saved brain to score yet."))?;
+            let library = me.library.courses.list()?;
+            let mut trainer = Trainer::restore(cp, library).map_err(train_error)?;
+            let score = trainer.benchmark();
+            let mut summary = meta.summary.clone();
+            summary.benchmark = Some(score.completion);
+            me.publish(&dir, &mut meta, summary);
+            Ok(Some(meta.summary.clone()))
+        })
+        .await
+        .map_err(|e| (false, e))
+    }
+
     /// A checkpoint of a stored run (any status); `Ok(None)` if the run or
     /// the generation is unknown.
     pub fn checkpoint(&self, id: &str, generation: Option<u32>) -> Result<Checkpoint, OpError> {
@@ -765,6 +806,7 @@ fn recover(dir: &RunDir) -> io::Result<()> {
     }
     s.validation_completion = v;
     s.test_completion = t;
+    s.benchmark = latest_benchmark(&evals, s.benchmark);
     dir.write_meta(&meta)
 }
 

@@ -62,6 +62,9 @@ OPTIONS:
   --quiet-evals         print evaluations without per-course detail
   --warm-start FILE     start from this checkpoint's champion instead of an untrained brain
                         (same robot and brain shape; for experiments)
+  --exp-reward KEY=JSON experimental reward terms of the reinforcement learner (repeatable;
+                        not part of the contract): speed_cap=0.2, flat_finish=true,
+                        contact_slip=0.1, flight_penalty=0.05 (kept in its checkpoints)
   --until-practised K   stop once the champion has finished every course it practises on
                         at K evaluations in a row
 
@@ -86,6 +89,7 @@ struct Args {
     quiet_evals: bool,
     until_practised: Option<u32>,
     warm_start: Option<PathBuf>,
+    exp_reward: Vec<(String, String)>,
 }
 
 fn die(msg: impl AsRef<str>) -> ! {
@@ -108,6 +112,7 @@ fn parse_args() -> Args {
         quiet_evals: false,
         until_practised: None,
         warm_start: None,
+        exp_reward: Vec::new(),
     };
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -169,6 +174,11 @@ fn parse_args() -> Args {
             "--quiet-evals" => a.quiet_evals = true,
             "--until-practised" => a.until_practised = Some(num(val()) as u32),
             "--warm-start" => a.warm_start = Some(val().into()),
+            "--exp-reward" => {
+                let s = val();
+                let (k, v) = s.split_once('=').unwrap_or_else(|| die("--exp-reward needs KEY=JSON"));
+                a.exp_reward.push((k.to_string(), v.to_string()));
+            }
             other => die(format!("unknown option {other} (see --help)")),
         }
     }
@@ -353,6 +363,24 @@ fn reinforcement_line(d: &tobor_train::reinforce::RoundDiagnostics) -> String {
 /// `P` the same in percent, and `A` / `E` the courses finished at every try
 /// and at one try or more; `test`, `practice` and each bin the same way; and
 /// `plain ends` the end reasons of the plain try on each validation course.
+/// The standard test (`EvalStats::benchmark`) for an `EVAL` line, when it is
+/// not the validation set itself: share of tries finished, courses finished
+/// every time and at least once.
+fn benchmark_part(e: &EvalStats) -> String {
+    match &e.benchmark {
+        Some(b) if *b != e.validation => format!(
+            " | standard test {:.1}/{} = {:>5.1}% always {} ever {} progress {:.3}",
+            b.completion * b.n as f32,
+            b.n,
+            100.0 * b.completion,
+            (b.always * b.n as f32).round() as u32,
+            (b.ever * b.n as f32).round() as u32,
+            b.progress
+        ),
+        _ => String::new(),
+    }
+}
+
 fn eval_lines(e: &EvalStats, t: &Trainer, quiet: bool) -> String {
     let tries = e.validation.tries.max(1);
     if tries <= 1 {
@@ -380,6 +408,7 @@ fn eval_lines(e: &EvalStats, t: &Trainer, quiet: bool) -> String {
         split(&v),
         v.progress,
     );
+    s += &benchmark_part(e);
     if let Some(ts) = e.test {
         s += &format!(
             " | test {} = {:>5.1}% {} progress {:.3}",
@@ -451,6 +480,7 @@ fn eval_lines_one(e: &EvalStats, t: &Trainer, quiet: bool) -> String {
         100.0 * v.completion,
         v.progress,
     );
+    s += &benchmark_part(e);
     if let Some(ts) = e.test {
         s += &format!(" | test {} = {:>5.1}% progress {:.3}", frac(&ts), 100.0 * ts.completion, ts.progress);
     } else {
@@ -842,7 +872,9 @@ OPTIONS:
                         library.json)
   --detail              also list each held-out and practised course
 
-Prints one EVAL line per brain, in the same format as training, then the seconds it took.
+Prints one EVAL line per brain, in the same format as training, then a STANDARD line: the
+brain on the standard test (32 fixed courses with the standard terrain settings, sized to the
+robot, 5 tries each; the same for every run, old ones included), then the seconds it took.
 ";
 
 fn score_main(argv: Vec<String>) {
@@ -910,6 +942,20 @@ fn score_main(argv: Vec<String>) {
         let e = t.evaluate();
         let secs = started.elapsed().as_secs_f64();
         println!("{}", eval_lines(&e, &t, !detail));
+        if let Some(b) = &e.benchmark {
+            println!(
+                "STANDARD {:>4} | tries {} | all {:.1}/{} = {:>5.1}% always {} ever {} progress {:.3}{}",
+                e.generation,
+                b.tries,
+                b.completion * b.n as f32,
+                b.n,
+                100.0 * b.completion,
+                (b.always * b.n as f32).round() as u32,
+                (b.ever * b.n as f32).round() as u32,
+                b.progress,
+                if *b == e.validation { " (the validation set itself)" } else { "" }
+            );
+        }
         println!("score | generation {} | {} tries | {:.1}s", e.generation, t.eval_tries(), secs);
     }
 }
@@ -1288,6 +1334,23 @@ fn main() {
         }
         (t, out, true)
     };
+    if !args.exp_reward.is_empty() {
+        let mut v = serde_json::to_value(trainer.reward_experiment()).expect("serialisable");
+        for (k, j) in &args.exp_reward {
+            let x: serde_json::Value = serde_json::from_str(j).unwrap_or_else(|e| die(format!("--exp-reward {k}: {e}")));
+            if v.get(k).is_none() {
+                die(format!("unknown --exp-reward key {k} (speed_cap, flat_finish, contact_slip, flight_penalty)"));
+            }
+            v[k] = x;
+        }
+        let e: tobor_train::reinforce::RewardExperiment =
+            serde_json::from_value(v).unwrap_or_else(|e| die(format!("--exp-reward: {e}")));
+        trainer.set_reward_experiment(e);
+    }
+    if !trainer.reward_experiment().is_off() {
+        eprintln!("experimental reward: {:?}", trainer.reward_experiment());
+        write_json(&out.join("experiment.json"), &trainer.reward_experiment());
+    }
 
     let history = out.join("history.jsonl");
     let cfg = trainer.config().clone();
