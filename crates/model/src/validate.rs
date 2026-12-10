@@ -4,6 +4,7 @@
 use crate::course::{CourseSpec, Motion, MoverShape};
 use crate::limits::*;
 use crate::robot::{MotorSpec, PartShape, RobotSpec, SensorSpec};
+use crate::search::{BodySearchConfig, MAX_SEARCH_GRACE, MAX_SEARCH_VARIANTS, MAX_STAGE_GENERATIONS};
 use crate::train::{Learner, MAX_ATTEMPTS, MAX_BODY_BUDGET, MAX_BODY_RANGE, MAX_EVAL_TRIES, MIN_ATTEMPTS, TrainConfig};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -609,5 +610,42 @@ pub fn validate_train_config(c: &TrainConfig) -> Vec<Issue> {
         }
     }
 
+    r.0
+}
+
+/// Checks the settings of a body search (`BodySearchConfig`). The run's
+/// `TrainConfig` is checked separately by [`validate_train_config`]; a
+/// search cannot be combined with body tuning (`TrainConfig::body`).
+pub fn validate_body_search(c: &BodySearchConfig, train: &TrainConfig) -> Vec<Issue> {
+    let mut r = Report(Vec::new());
+    let t = IssueTarget::Config;
+    if c.variants < 2 || c.variants > MAX_SEARCH_VARIANTS {
+        r.error(t, format!("A body search keeps from 2 to {MAX_SEARCH_VARIANTS} bodies."));
+    }
+    if c.stage_generations == 0 || c.stage_generations > MAX_STAGE_GENERATIONS {
+        r.error(
+            t,
+            format!("Generations per round must be between 1 and {MAX_STAGE_GENERATIONS}."),
+        );
+    }
+    if c.grace > MAX_SEARCH_GRACE {
+        r.error(t, format!("A new body can be protected for at most {MAX_SEARCH_GRACE} comparisons."));
+    }
+    if c.tries == 0 || c.tries > MAX_EVAL_TRIES {
+        r.error(t, format!("Tries per test course must be between 1 and {MAX_EVAL_TRIES}."));
+    }
+    if !c.changes.any() {
+        r.error(t, "A body search needs at least one kind of change switched on.");
+    }
+    let b = c.budget;
+    if ![b.size, b.mass, b.power].iter().all(|v| in_range(*v, 1.0, MAX_BODY_BUDGET)) {
+        r.error(t, format!("Body budgets must be between 1 and {MAX_BODY_BUDGET} times the design."));
+    }
+    if c.max_new_parts as usize > MAX_PARTS {
+        r.error(t, format!("A body can gain at most {MAX_PARTS} parts."));
+    }
+    if train.body.is_some() {
+        r.error(t, "A body search cannot also tune the body: switch body tuning off.");
+    }
     r.0
 }

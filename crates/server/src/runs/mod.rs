@@ -98,6 +98,8 @@ pub struct LiveChampion {
     /// For a reinforcement run, the spread of its random nudges per output
     /// (`Trainer::nudges`): a swarm replay is the champion with nudges.
     pub nudges: Option<Vec<f32>>,
+    /// The scale the run is pinned to (`Trainer::reference_scale`).
+    pub reference_scale: Option<f32>,
 }
 
 /// State of the active run shared between its thread and the server.

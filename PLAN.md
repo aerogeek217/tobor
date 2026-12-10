@@ -512,6 +512,134 @@ generations per minute, dog 17.7 against 19.0 (physics steps per second
 same log, line for line (timing fields aside), as before this stage
 (rover 20 and Walker 15 generations, seed 3).
 
+### Stage 2: changing structure
+
+The contract is `crates/model/src/search.rs`; its module documentation is
+authoritative for a round (train, compare, retire, breed) and for the rules
+that keep the comparison honest.
+
+A body search keeps a few bodies alive (6 by default), each with its own
+brain. Every round each living body trains a fixed number of generations as
+an ordinary run would, all are compared on the same validation set with
+several tries per course (the sturdier score), the worst are retired, and
+changed copies of the better ones take their places. A new body inherits its
+parent's brain matched by joint and sensor id, with zero weights for
+anything new, so it starts by moving as its parent did; it also inherits the
+parent's training age and difficulty level, and it cannot be retired during
+its first comparisons.
+
+Decisions:
+
+- **One brain per body, trained by either learner.** Stage 1 needs evolution
+  because the body values ride in the evolution vector. A search only needs
+  "train this body some more", so it works with both learners. It is not
+  combined with body tuning; proportions change through the search's own
+  "resize" change.
+- **The design is the control.** Body 0 is the design, trained like the rest
+  and never retired, so every round shows the best body against the design
+  at the same training.
+- **Terrain is pinned to the design**, as in stage 1: one scale for obstacle
+  sizes, time limits and observations, and the same courses for every body.
+- **Changes** (`BodyChange`): grow a bone on a new servo, remove a part that
+  hangs by one hinge, split a bone with a new servo, copy a limb, add a
+  wheel (off by default), add or remove a sensor, resize a part. With
+  mirroring on, a change to one half of a pair is made to both. Budgets on
+  size, mass and motor power are multiples of the design's, and a change
+  that would break one is not made.
+- **A body is an ordinary run.** Each body lives in its own run folder with
+  its own robot, checkpoints and history, so the existing tools (`gait`,
+  `score`, replays) work on it unchanged; the search adds a record of the
+  family tree and the comparisons (`BodySearchSummary`).
+
+Build order:
+
+1. `crates/morph::structure::mutate`: the changes, with mirror pairs,
+   locks, budgets and limits; every result passes `validate_robot`.
+2. `crates/train`: brain inheritance by id (both learners' state), runs
+   pinned to a reference scale, the search loop with its record, resumable
+   and deterministic, and `tobor-train search` with a page that draws the
+   family tree.
+3. Measure before building any screens (exit check below).
+4. Server and interface: a search as a kind of session, the family tree,
+   racing bodies, adopting a body into the library as a normal robot with
+   its brain.
+
+Exit check for steps 1 to 3: on the Walker and one other starter robot, two
+seeds each, report at every round the best body's score against the
+design's at the same training age, the family tree, and what the leading
+bodies look like. A search with a single body must equal an ordinary run of
+the design, and ordinary runs must be unchanged.
+**First measurement (default search settings: 6 bodies, 50 generations per
+round, grace 2, 9 tries; reinforcement learner; seed 1; the Walker and the
+dog side by side on 8 threads each, the machine otherwise shared).** Scores
+are the share of tries finished times 32 (courses finished every time / at
+least once in brackets).
+
+- *Dog, 6 rounds (300 generations).* A changed body led from round 2 on:
+  best against the design 21.1 (18/27) vs 20.1 (14/26) at 100
+  generations, 22.8 vs 20.0, 24.4 (21/28) vs 19.6 (14/25), 24.4 vs 22.3,
+  25.1 (22/27) vs 22.3 (15/27) at 300. The lead, 2.1–4.9 courses from
+  round 3, is several times the design's own swing between rounds (mean
+  0.71, range 19.6–22.3). The leading line is body 5, made before the
+  first round: a short toe (0.10 m, about 40 % of the shin) on a weak new
+  servo at the tip of one front and one hind shin, the mirror pair, which
+  makes the dog 15 % taller; then body 9, the same with toes 10 % thinner.
+  Mass 19.1 kg against 18.2 (budget 21.8), height 0.71 m against 0.62
+  (budget 0.74), motor power 4400 (at its budget of 1.0: the other motors
+  gave up 2.4 % of their torque).
+- *Walker, 10 rounds (500 generations).* The design led in 9 rounds of 10
+  (12.9 at 50 generations rising to 15.6–16.2 from 350); the one exception
+  was a body with a copied foot at round 4, 14.4 against 14.0, within the
+  design's own swing (mean 0.58). At round 10 the best changed bodies
+  were 15.7 (toes grown on both shins, 9 % taller) and 15.3 (a copied
+  limb), against the design's 15.9.
+- *Family.* Every place was filled (17 Walker children, 11 dog
+  children). Most children were retired at their first unprotected
+  comparison: 9 of the Walker's 16 compared children and 4 of the dog's 9.
+  Removing parts did worst in both (a foot on the Walker: 10.1 against
+  12.9 after 50 generations; two lower legs on the dog: 15.6 against 19.9
+  and, made later, 18.3 against 22.3). On the dog, grown toes survived;
+  copied limbs did not.
+- *A child's start.* At its first comparison (50 generations after it
+  was made) a child bred later in the run scored close to its parent at
+  the same round: Walker −1.5 to +0.8 courses, dog −0.9 to +0.3, except
+  removals; children bred before the first round, from the untrained
+  design, trailed it by 0.8–2.8 (Walker) and 2.7–4.3 (dog) after the same 50 generations. Inheritance
+  gives a working start; it does not collapse and relearn.
+- *Cost.* 4–14 minutes per round per search (6 × 50 generations of
+  training; the comparisons, 6 × 32 courses × 9 tries, take seconds), the
+  longer rounds while both ran together; 40 minutes for the dog, 64 for
+  the Walker.
+
+**Second seeds (same settings, seed 2; checked from the searches' own
+records).**
+
+- *Dog, 6 rounds.* A changed body led in every round, by less: best against
+  the design 18.3 vs 17.2, 19.6 vs 18.3, 20.9 vs 19.1, 20.8 vs 19.1, 21.4 vs
+  20.8, 21.8 (14/25) vs 19.9 (13/28). The leader changed from round to round
+  (added sensors, a thinner body, then bones grown on it); at round 6 it was
+  again a body with toes that make it taller (0.71 m against 0.61).
+- *Walker, 10 rounds.* A changed body led from round 2 on, by 1.9–4.3
+  courses: 15.6 vs 13.7 at 100 generations, 17.3 vs 14.2 at 200, 17.8 vs
+  14.6 at 300, 18.8 vs 14.4 at 400, 19.1 (11/22) vs 15.1 (10/19) at 500. The
+  leading line is the Walker without its rear foot (part 6), made before the
+  first round, and its descendants (a sensor removed, a resize, a bone grown
+  and removed again): four or five related bodies at 17.7–19.1 while the
+  design stayed at 14.2–15.3. It is lighter (24.7 kg against 27.3) and no
+  taller. Removing the front foot instead did worst in both seeds (about 10).
+  On seed 1 the rear foot was only removed late and on other lines.
+
+Reading the four searches together: the best of five changed bodies is
+flattered by the choice itself, by roughly one course at this noise (the
+design's own score moves by 0.6–0.7 between rounds). Beyond that, the dog on
+seed 1 (2–5 courses) and the Walker on seed 2 (2–4 courses) are real leads,
+the dog on seed 2 (1–2) is small, and the Walker on seed 1 is none. So the
+search finds better bodies some of the time at this budget, where tuning
+proportions (stage 1) found none. Part of the dog's gain is height inside
+the size budget: terrain stays sized to the design. Which change helps is
+not found reliably in 10 rounds: the Walker's rear foot was tried early on
+one seed and late on the other.
+
 ## Moving course parts
 
 A course may hold moving parts besides its static terrain: things a robot

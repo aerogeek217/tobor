@@ -160,6 +160,7 @@ fn resolve_course(
     course: CourseRef,
     robot: &RobotSpec,
     config: &TrainConfig,
+    reference_scale: Option<f32>,
 ) -> Result<CourseSpec, OpError> {
     match course {
         // Same arithmetic as the trainer's own course generation.
@@ -167,7 +168,7 @@ fn resolve_course(
             if !difficulty.is_finite() {
                 return Err(OpError::new("Difficulty must be a finite number."));
             }
-            let scale = robot.scale();
+            let scale = reference_scale.unwrap_or_else(|| robot.scale());
             Ok(tobor_terrain::generate(&tobor_model::GenParams {
                 seed,
                 difficulty,
@@ -225,6 +226,7 @@ fn compute(
         body_values: Option<Vec<f32>>,
         body_step: f32,
         nudges: Option<Vec<f32>>,
+        reference_scale: Option<f32>,
     }
     // `None` on an active run = its live champion; otherwise a checkpoint.
     let live = if generation.is_none() {
@@ -242,6 +244,7 @@ fn compute(
             body_values: champ.body_values.clone(),
             body_step: champ.body_step,
             nudges: champ.nudges.clone(),
+            reference_scale: champ.reference_scale,
         },
         _ => {
             let cp = state.runs.checkpoint(run_id, generation)?;
@@ -252,12 +255,13 @@ fn compute(
                 body_values: cp.body_values(),
                 body_step: cp.body_step(),
                 nudges: cp.nudges(),
+                reference_scale: cp.reference_scale(),
                 robot: cp.robot().clone(),
                 config: cp.config().clone(),
             }
         }
     };
-    let course = resolve_course(state, course, &src.robot, &src.config)?;
+    let course = resolve_course(state, course, &src.robot, &src.config, src.reference_scale)?;
     let who = match who {
         ReplayWho::Swarm { count } => ReplayWho::Swarm {
             count: count.min(MAX_SWARM),
@@ -273,6 +277,7 @@ fn compute(
         config: &src.config,
         sigma: src.sigma,
         nudges: src.nudges.as_deref(),
+        reference_scale: src.reference_scale,
         course: &course,
         who,
         body: src.body_values.as_deref().map(|values| tobor_train::ReplayBody {

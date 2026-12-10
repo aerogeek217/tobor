@@ -111,6 +111,8 @@
 //! Steps whose factor is exactly 1 (or turn exactly 0) are skipped, so the
 //! all-zero vector gives back the design exactly.
 
+pub mod structure;
+
 use std::collections::{HashMap, VecDeque};
 use std::f32::consts::{PI, TAU};
 use tobor_model::limits::{
@@ -203,9 +205,9 @@ pub struct Morph {
     pairs: Vec<[PartId; 2]>,
     loop_parts: Vec<PartId>,
     /// Bridge-tree components in processing order (core's first).
-    comps: Vec<Comp>,
+    pub(crate) comps: Vec<Comp>,
     /// Per part: its component (index into `comps`).
-    comp_of: Vec<usize>,
+    pub(crate) comp_of: Vec<usize>,
     /// Per part: the design-space pivot of its length stretch (single-part
     /// components only).
     pivot: Vec<Option<Vec2>>,
@@ -215,18 +217,18 @@ pub struct Morph {
 }
 
 #[derive(Debug, Clone)]
-struct Comp {
-    parts: Vec<usize>,
+pub(crate) struct Comp {
+    pub(crate) parts: Vec<usize>,
     /// Index of the joint joining it to its parent component (`None` for
     /// roots).
-    parent_joint: Option<usize>,
+    pub(crate) parent_joint: Option<usize>,
 }
 
-fn reflect(p: Vec2, xc: f32) -> Vec2 {
+pub(crate) fn reflect(p: Vec2, xc: f32) -> Vec2 {
     Vec2::new(2.0 * xc - p.x, p.y)
 }
 
-fn near(a: Vec2, b: Vec2) -> bool {
+pub(crate) fn near(a: Vec2, b: Vec2) -> bool {
     (a.x - b.x).abs() <= MIRROR_TOLERANCE && (a.y - b.y).abs() <= MIRROR_TOLERANCE
 }
 
@@ -235,7 +237,7 @@ fn close(a: f32, b: f32) -> bool {
 }
 
 /// Angle difference wrapped to (−π, π].
-fn wrap(a: f32) -> f32 {
+pub(crate) fn wrap(a: f32) -> f32 {
     let mut d = a % TAU;
     if d > PI {
         d -= TAU;
@@ -245,7 +247,7 @@ fn wrap(a: f32) -> f32 {
     d
 }
 
-fn shape_mirrors(a: &PartShape, b: &PartShape, xc: f32) -> bool {
+pub(crate) fn shape_mirrors(a: &PartShape, b: &PartShape, xc: f32) -> bool {
     match (*a, *b) {
         (
             PartShape::Capsule { a: a1, b: b1, radius: r1 },
@@ -262,7 +264,7 @@ fn shape_mirrors(a: &PartShape, b: &PartShape, xc: f32) -> bool {
 }
 
 /// Distance from `p` to a part's axis segment (capsule) or centre (circle).
-fn axis_distance(shape: &PartShape, p: Vec2) -> f32 {
+pub(crate) fn axis_distance(shape: &PartShape, p: Vec2) -> f32 {
     match *shape {
         PartShape::Capsule { a, b, .. } => {
             let ab = b - a;

@@ -157,11 +157,27 @@ pub struct Checkpoint {
     /// tuning existed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     body_step: Option<f32>,
+    /// The scale the run is pinned to (see [`Trainer::new_pinned`]); absent
+    /// for a run on its own robot's scale.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reference_scale: Option<f32>,
 }
 
 impl Checkpoint {
     pub fn run_id(&self) -> &str {
         &self.run_id
+    }
+
+    /// The scale this run is pinned to, if any (see
+    /// [`Trainer::new_pinned`]).
+    pub fn reference_scale(&self) -> Option<f32> {
+        self.reference_scale
+    }
+
+    /// The scale terrain, time limits, observations and the validation set
+    /// use: the pinned scale, or the robot's own.
+    pub fn scale(&self) -> f32 {
+        self.reference_scale.unwrap_or_else(|| self.robot.scale())
     }
 
     /// Generations completed when the checkpoint was taken.
@@ -346,14 +362,21 @@ pub struct Trainer {
     validation: Vec<(f32, CourseBlueprint)>,
     /// [`Trainer::set_eval_tries`]; `None` = `config.eval_tries`.
     eval_tries_override: Option<u32>,
+    /// [`Trainer::new_pinned`]; `None` = the robot's own scale.
+    reference_scale: Option<f32>,
 }
 
 /// The run's fixed validation courses: [`VALIDATION_COURSES`] seeds from the
 /// validation stream (top bit set, see [`crate::seeds`]), difficulties evenly
 /// spread over `[0, max_difficulty]`, same length and features as training.
 pub fn validation_params(robot: &RobotSpec, config: &TrainConfig) -> Vec<GenParams> {
+    validation_params_at(robot.scale(), config)
+}
+
+/// [`validation_params`] for a run pinned to `scale` (see
+/// [`Trainer::new_pinned`]).
+pub fn validation_params_at(scale: f32, config: &TrainConfig) -> Vec<GenParams> {
     let n = VALIDATION_COURSES;
-    let scale = robot.scale();
     (0..n)
         .map(|i| GenParams {
             seed: seeds::validation_course_seed(config.seed, i),
@@ -385,7 +408,12 @@ fn optimiser_dim(parts: &Parts, body: &Option<BodyTuner>) -> usize {
     parts.mlp.param_count() + body.as_ref().map_or(0, BodyTuner::n_values)
 }
 
-fn build_parts(robot: &RobotSpec, config: &TrainConfig) -> Result<Parts, TrainError> {
+fn build_parts(robot: &RobotSpec, config: &TrainConfig, reference: Option<f32>) -> Result<Parts, TrainError> {
+    if let Some(s) = reference
+        && !(s.is_finite() && s > 0.0)
+    {
+        return Err(config_issue("The reference scale must be a positive number.".into()));
+    }
     let issues = validate_robot(robot);
     if has_errors(&issues) {
         return Err(TrainError::InvalidRobot(issues));
@@ -406,10 +434,13 @@ fn build_parts(robot: &RobotSpec, config: &TrainConfig) -> Result<Parts, TrainEr
             message: "The optimiser settings are unusable.".into(),
         }]));
     }
-    let robot_bp = RobotBlueprint::new(robot, &config.brain)?;
+    let robot_bp = match reference {
+        None => RobotBlueprint::new(robot, &config.brain)?,
+        Some(s) => RobotBlueprint::with_reference_scale(robot, &config.brain, s)?,
+    };
     let layout = io_layout(robot, &config.brain);
     let mlp = Mlp::new(&config.brain, layout.n_inputs(), layout.n_outputs());
-    let validation = validation_params(robot, config)
+    let validation = validation_params_at(reference.unwrap_or_else(|| robot.scale()), config)
         .par_iter()
         .map(|p| {
             CourseBlueprint::new(&tobor_terrain::generate(p)).map(|bp| (p.difficulty, bp))
@@ -437,7 +468,24 @@ impl Trainer {
         config: TrainConfig,
         library: Vec<CourseSpec>,
     ) -> Result<Self, TrainError> {
-        let parts = build_parts(&robot, &config)?;
+        Self::new_pinned(run_id, robot, config, library, None)
+    }
+
+    /// A new run pinned to `reference_scale` (metres) instead of its robot's
+    /// own scale: obstacle sizes, course lengths, time limits, observation
+    /// scales and the validation set all use it, so a changed body is trained
+    /// and tested on its design's terms (as a tuned body is, see
+    /// `RobotBlueprint::with_reference_scale`). The scale is kept in the
+    /// checkpoint, so resume, replays, `gait` and `score` use it too.
+    /// `None` is [`Trainer::new`].
+    pub fn new_pinned(
+        run_id: &str,
+        robot: RobotSpec,
+        config: TrainConfig,
+        library: Vec<CourseSpec>,
+        reference_scale: Option<f32>,
+    ) -> Result<Self, TrainError> {
+        let parts = build_parts(&robot, &config, reference_scale)?;
         let (body, engine) = match &config.learner {
             Learner::Evolution => {
                 let body = BodyTuner::new(&robot, &config, parts.mlp.param_count(), BODY_STEP);
@@ -466,7 +514,7 @@ impl Trainer {
             }
         };
         let curriculum = Curriculum::new(&config.terrain);
-        let t = Self::assemble(
+        let mut t = Self::assemble(
             run_id.to_string(),
             robot,
             config,
@@ -478,8 +526,101 @@ impl Trainer {
             0,
             0.0,
         );
+        t.reference_scale = reference_scale;
+        let s = t.scale();
+        if let Some(b) = &mut t.body {
+            b.scale = s;
+        }
         t.check_has_courses(false)?;
         Ok(t)
+    }
+
+    /// A changed body's run, started from `parent` (evolving bodies, stage
+    /// 2): the parent's brain inherited by id
+    /// ([`tobor_brain::inherit`]), the same config and reference scale (the
+    /// parent's own scale if it has none), the parent's curriculum state
+    /// and generation count, so its generations continue the parent's
+    /// numbering and it trains on the same courses, generation for
+    /// generation, as every other body with the same run seed.
+    ///
+    /// The learner's state comes along: for reinforcement the value
+    /// network's inputs are matched the same way, each surviving output
+    /// keeps its nudge size (a new one gets `action_noise`), the step size
+    /// is kept, and the optimiser moments start fresh; for evolution the
+    /// optimiser restarts around the inherited brain (σ, learning rate and
+    /// the generation counter carried over), as [`Trainer::warm_start`] does.
+    pub fn inherit(run_id: &str, robot: RobotSpec, parent: &Trainer, library: Vec<CourseSpec>) -> Result<Self, TrainError> {
+        if parent.body.is_some() || parent.config.body.is_some() {
+            return Err(config_issue("A run that tunes its body cannot be a parent.".into()));
+        }
+        let config = parent.config.clone();
+        let mut t = Self::new_pinned(run_id, robot, config, library, Some(parent.scale()))?;
+        let in_map = tobor_brain::inherit::match_labels(&parent.layout.inputs, &t.layout.inputs);
+        let out_map = tobor_brain::inherit::match_labels(&parent.layout.outputs, &t.layout.outputs);
+        let generation = parent.generation;
+        let engine = match (&parent.engine, &t.engine) {
+            (Engine::Evolution(pes), Engine::Evolution(_)) => {
+                let params = tobor_brain::inherit::inherit_params(&parent.mlp, pes.mean(), &t.mlp, &in_map, &out_map);
+                let mut s = match OpenAiEs::new(params, EsConfig::from(&t.config), seeds::es_seed(t.config.seed)).save() {
+                    OptimizerState::OpenAiEs(s) => s,
+                    _ => unreachable!("an OpenAiEs saves its own state"),
+                };
+                s.generation = generation;
+                s.sigma = pes.sigma();
+                s.learning_rate = pes.learning_rate();
+                Engine::Evolution(OpenAiEs::restore_state(s).map_err(|e| config_issue(e.to_string()))?)
+            }
+            (Engine::Reinforcement(pr), Engine::Reinforcement(cr)) => {
+                let ppo = cr.ppo.clone();
+                let policy = tobor_brain::inherit::inherit_params(&pr.ppo.policy, &pr.state.policy, &ppo.policy, &in_map, &out_map);
+                let value =
+                    tobor_brain::inherit::inherit_params(&pr.ppo.value, &pr.state.value, &ppo.value, &in_map, &[Some(0)]);
+                let fresh = cr.state.log_std[0];
+                let log_std: Vec<f32> = out_map.iter().map(|o| o.map_or(fresh, |p| pr.state.log_std[p])).collect();
+                let mut state = ppo.init_state(policy, value, 1.0, pr.state.seed);
+                state.log_std = log_std;
+                state.learning_rate = pr.state.learning_rate;
+                state.updates = generation;
+                Engine::Reinforcement(Box::new(Reinforce {
+                    ppo,
+                    state,
+                    settings: cr.settings.clone(),
+                    last: None,
+                }))
+            }
+            _ => unreachable!("parent and child share one config"),
+        };
+        t.engine = engine;
+        t.generation = generation;
+        t.curriculum = parent.curriculum.clone();
+        t.elapsed = parent.elapsed;
+        Ok(t)
+    }
+
+    /// The scale this run is pinned to, if any (see [`Trainer::new_pinned`]).
+    pub fn reference_scale(&self) -> Option<f32> {
+        self.reference_scale
+    }
+
+    /// The scale terrain, time limits, observations and the validation set
+    /// use: the pinned scale, or the robot's own.
+    pub fn scale(&self) -> f32 {
+        self.reference_scale.unwrap_or_else(|| self.robot.scale())
+    }
+
+    /// The champion's score on the whole validation set, `tries` tries per
+    /// course (as an evaluation tries them), without the held-out and
+    /// practised courses. Not counted in `elapsed_secs`.
+    pub fn validation_score(&self, tries: u32) -> SetScore {
+        let courses: Vec<(&CourseBlueprint, u64)> = self
+            .validation
+            .iter()
+            .enumerate()
+            .map(|(i, (_, bp))| (bp, seeds::validation_course_key(i as u32)))
+            .collect();
+        let r = self.run_tries(&courses, tries.clamp(1, tobor_model::MAX_EVAL_TRIES));
+        let refs: Vec<&Vec<EpisodeResult>> = r.iter().collect();
+        set_score(&refs)
     }
 
     /// For experiments: before the first generation, replace the untrained
@@ -560,9 +701,10 @@ impl Trainer {
             reinforcement,
             elapsed_secs,
             body_step,
+            reference_scale,
             ..
         } = checkpoint;
-        let parts = build_parts(&robot, &config)?;
+        let parts = build_parts(&robot, &config, reference_scale)?;
         let step = body_step.unwrap_or(BODY_STEP);
         if !(step.is_finite() && step > 0.0) {
             return bad("body step is invalid".into());
@@ -633,7 +775,7 @@ impl Trainer {
         if !(elapsed_secs.is_finite() && elapsed_secs >= 0.0) {
             return bad("elapsed time is invalid".into());
         }
-        let t = Self::assemble(
+        let mut t = Self::assemble(
             run_id,
             robot,
             config,
@@ -645,6 +787,11 @@ impl Trainer {
             generation,
             elapsed_secs,
         );
+        t.reference_scale = reference_scale;
+        let s = t.scale();
+        if let Some(b) = &mut t.body {
+            b.scale = s;
+        }
         t.check_has_courses(true)?;
         Ok(t)
     }
@@ -679,6 +826,7 @@ impl Trainer {
             practised: BTreeMap::new(),
             validation: parts.validation,
             eval_tries_override: None,
+            reference_scale: None,
         };
         t.remember_practised();
         t
@@ -874,12 +1022,13 @@ impl Trainer {
             reinforcement,
             elapsed_secs: self.elapsed,
             body_step: self.body.as_ref().map(|b| b.step),
+            reference_scale: self.reference_scale,
         }
     }
 
     /// Generator params of the fresh courses the *next* generation will run.
     pub fn generation_course_params(&self) -> Vec<GenParams> {
-        let scale = self.robot.scale();
+        let scale = self.scale();
         let length = self.config.terrain.course_length_scales * scale;
         self.curriculum
             .course_difficulties(self.config.courses_per_gen as usize)
@@ -1087,7 +1236,7 @@ impl Trainer {
                 courses.push(((k + j) as u32, bp));
             }
         }
-        let scale = self.robot.scale();
+        let scale = self.scale();
         let opts: Vec<EpisodeOptions> = courses
             .iter()
             .map(|(slot, bp)| EpisodeOptions {
@@ -1247,7 +1396,7 @@ impl Trainer {
                 courses.push(((k + j) as u32, bp));
             }
         }
-        let scale = self.robot.scale();
+        let scale = self.scale();
         let opts: Vec<EpisodeOptions> = courses
             .iter()
             .map(|(slot, bp)| EpisodeOptions {
@@ -1492,7 +1641,7 @@ impl Trainer {
         let champion_bp = self.champion_blueprint();
         let robot = &champion_bp;
         let extra = self.body_value_count();
-        let scale = self.robot.scale();
+        let scale = self.scale();
         let config = &self.config;
         let t = tries.max(1) as usize;
         let flat: Vec<EpisodeResult> = (0..courses.len() * t)

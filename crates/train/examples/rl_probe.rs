@@ -43,6 +43,7 @@ fn main() {
                 config: &config,
                 sigma: 0.0,
                 nudges: Some(&scaled),
+                reference_scale: None,
                 course: &course,
                 body: None,
                 who: ReplayWho::Swarm { count: n + 1 },

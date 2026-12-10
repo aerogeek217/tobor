@@ -581,6 +581,33 @@ fn pose_svg(
     out.push_str("</g>");
 }
 
+/// A self-contained `<svg>` of `robot` in its rest pose, `px` pixels
+/// square, with a ground line under it (the drawing of the filmstrip).
+pub fn robot_svg(robot: &RobotSpec, px: f32) -> String {
+    let (mut lo, mut hi) = (Vec2::new(f32::INFINITY, f32::INFINITY), Vec2::new(f32::NEG_INFINITY, f32::NEG_INFINITY));
+    for p in &robot.parts {
+        let (a, b, r) = match p.shape {
+            PartShape::Capsule { a, b, radius } => (a, b, radius),
+            PartShape::Circle { center, radius } => (center, center, radius),
+        };
+        lo = Vec2::new(lo.x.min(a.x.min(b.x) - r), lo.y.min(a.y.min(b.y) - r));
+        hi = Vec2::new(hi.x.max(a.x.max(b.x) + r), hi.y.max(a.y.max(b.y) + r));
+    }
+    let span = (hi.x - lo.x).max(hi.y - lo.y).max(1e-3);
+    let margin = 0.08 * px;
+    let k = (px - 2.0 * margin) / span;
+    let cx = 0.5 * (lo.x + hi.x);
+    let map = move |p: Vec2| (0.5 * px + (p.x - cx) * k, px - margin - (p.y - lo.y) * k);
+    let core = robot.parts.iter().position(|p| p.id == robot.core).unwrap_or(0);
+    let tf = vec![0.0f32; 3 * robot.parts.len()];
+    let mut out = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{px:.0}\" height=\"{px:.0}\" viewBox=\"0 0 {px:.0} {px:.0}\">");
+    let gy = px - margin;
+    let _ = write!(out, "<line x1=\"0\" y1=\"{gy:.1}\" x2=\"{px:.0}\" y2=\"{gy:.1}\" stroke=\"#999\" stroke-width=\"1\"/>");
+    pose_svg(&mut out, robot, &tf, &map, k, 1.0, core);
+    out.push_str("</svg>");
+    out
+}
+
 /// SVG elements for the course's moving parts at one frame (`tf` = `x, y,
 /// angle` per moving part).
 fn movers_svg(out: &mut String, course: &CourseSpec, tf: &[f32], map: &dyn Fn(Vec2) -> (f32, f32), k: f32, opacity: f32) {

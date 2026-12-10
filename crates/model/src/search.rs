@@ -1,0 +1,248 @@
+//! Evolving bodies, stage 2: a search over body structures.
+//!
+//! Stage 1 (`BodyTuning`) changes a body's proportions and keeps its parts.
+//! A body search changes the parts themselves. It keeps a few bodies alive at
+//! once, each with a brain of its own, and repeats one *round*:
+//!
+//! 1. **Train.** Every living body trains `stage_generations` more
+//!    generations with the run's `TrainConfig` (either learner), exactly as
+//!    an ordinary run of that body would.
+//! 2. **Compare.** Every living body is scored on the same test: the run's
+//!    validation set over its whole difficulty range, each course tried
+//!    `tries` times (see `TrainConfig::eval_tries` for what a try is). Bodies
+//!    are ranked by `SetScore::completion`, then `SetScore::progress`, then
+//!    lower id.
+//! 3. **Retire.** Bodies ranked below the best `ceil(variants / 2)` are
+//!    retired, except the design itself (body 0) and a body during its first
+//!    `grace` comparisons. A body ranked in the best half is never retired,
+//!    so protected bodies below the line can leave more than half alive.
+//! 4. **Breed.** New bodies fill the places up to `variants`. Each is one
+//!    change ([`BodyChange`]; two when a mirror pair changes together) of a
+//!    better-ranked living body. It inherits its parent's brain, matched by
+//!    joint and sensor id: inputs and outputs that are new start with zero
+//!    weights, so the new body first moves as its parent did with any new
+//!    motor at rest. It also inherits its parent's training age and
+//!    difficulty level.
+//!
+//! Rules that keep the comparison honest:
+//!
+//! - **Terrain is pinned to the design.** Obstacle sizes, time limits and
+//!   observation scales use the design's scale for every body, and every
+//!   body gets the same courses (in training, generation for generation, and
+//!   in the test). A longer leg can therefore pay off.
+//! - **Budgets** ([`BodySearchConfig::budget`]) are multiples of the
+//!   design's size, mass and motor power, as in stage 1. A change that would
+//!   break one is not made.
+//! - **The design is the control.** Body 0 is the design, trained like every
+//!   other body and never retired, so "the best body against the design at
+//!   the same training" can be read off at every round.
+//! - Every body passes the same validation and limits as a hand-built robot.
+//!
+//! Everything is a function of the run's seed: the same search gives the
+//! same bodies and scores whatever the number of threads.
+
+use crate::robot::{JointId, PartId, RobotSpec, SensorId};
+use crate::train::{BodyBudget, BodyStats, SetScore};
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+/// Most bodies a search keeps alive at once.
+pub const MAX_SEARCH_VARIANTS: u32 = 16;
+/// Largest [`BodySearchConfig::stage_generations`].
+pub const MAX_STAGE_GENERATIONS: u32 = 10_000;
+/// Largest [`BodySearchConfig::grace`].
+pub const MAX_SEARCH_GRACE: u32 = 20;
+
+/// The kinds of change a body search may make. Each kind can be switched
+/// off. With [`BodySearchConfig::mirror`], a change to one half of a mirror
+/// pair is made to the other half too, reflected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct StructureChanges {
+    /// Add a bone on a new motorised hinge (a servo) to an existing part.
+    pub grow: bool,
+    /// Remove a part that hangs from the rest of the body by a single hinge,
+    /// with that hinge and the sensors on the part. Never the core.
+    pub remove: bool,
+    /// Cut a bone in two with a new motorised hinge between the halves.
+    pub split: bool,
+    /// Copy a limb (a part and everything that hangs beyond its hinge) to
+    /// another place on the part it hangs from.
+    pub copy_limb: bool,
+    /// Add a wheel: a circle on a new spinning motor.
+    pub wheels: bool,
+    /// Add or remove a sensor (never the last rangefinder). A new
+    /// rangefinder goes on one side only, even with mirroring: a robot
+    /// looks the way it travels.
+    pub sensors: bool,
+    /// Change one part's length or thickness.
+    pub resize: bool,
+}
+
+impl Default for StructureChanges {
+    /// Everything but wheels: adding wheels to a legged design changes what
+    /// kind of robot it is, so that is the user's choice.
+    fn default() -> Self {
+        Self {
+            grow: true,
+            remove: true,
+            split: true,
+            copy_limb: true,
+            wheels: false,
+            sensors: true,
+            resize: true,
+        }
+    }
+}
+
+impl StructureChanges {
+    /// True if at least one kind is switched on.
+    pub fn any(&self) -> bool {
+        self.grow || self.remove || self.split || self.copy_limb || self.wheels || self.sensors || self.resize
+    }
+}
+
+/// Settings of a body search (see the module documentation for the rounds).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BodySearchConfig {
+    /// Bodies kept alive at once, the design included,
+    /// `2..=MAX_SEARCH_VARIANTS`.
+    pub variants: u32,
+    /// Generations every living body trains in a round,
+    /// `1..=MAX_STAGE_GENERATIONS`.
+    pub stage_generations: u32,
+    /// Comparisons during which a new body cannot be retired,
+    /// `0..=MAX_SEARCH_GRACE`: time for its brain to adapt.
+    pub grace: u32,
+    /// Tries per test course when bodies are compared, `1..=MAX_EVAL_TRIES`.
+    pub tries: u32,
+    /// Which kinds of change may be made.
+    pub changes: StructureChanges,
+    /// Keep mirror-image pairs identical: a change to one half is made to
+    /// the other half too. Pairs are found as in `BodyTuning::mirror`.
+    pub mirror: bool,
+    /// Parts that are never changed, removed, split or copied, and that
+    /// nothing is added to. Unknown ids are ignored.
+    pub locked_parts: Vec<PartId>,
+    /// Limits on every body, as multiples of the design's size, mass and
+    /// motor power. See [`BodyBudget`].
+    pub budget: BodyBudget,
+    /// How many more parts than the design a body may have (the limit
+    /// `MAX_PARTS` applies as well). 0 = bodies never have more parts than
+    /// the design.
+    pub max_new_parts: u32,
+}
+
+impl Default for BodySearchConfig {
+    fn default() -> Self {
+        Self {
+            variants: 6,
+            stage_generations: 50,
+            grace: 2,
+            tries: 9,
+            changes: StructureChanges::default(),
+            mirror: true,
+            locked_parts: Vec::new(),
+            budget: BodyBudget {
+                size: 1.2,
+                mass: 1.2,
+                power: 1.0,
+            },
+            max_new_parts: 4,
+        }
+    }
+}
+
+/// One change that made a body from its parent. Ids refer to the new body
+/// unless they name something that was removed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[ts(export)]
+pub enum BodyChange {
+    /// New bone `part`, hinged to `onto` by the new servo `joint`.
+    Grow { part: PartId, onto: PartId, joint: JointId },
+    /// `part` was removed, with its hinge and its sensors.
+    Remove { part: PartId },
+    /// Bone `part` was cut in two: `part` is the half nearer the core,
+    /// `new_part` the other, with the new servo `joint` between them.
+    Split {
+        part: PartId,
+        new_part: PartId,
+        joint: JointId,
+    },
+    /// The limb whose first part is `from` was copied; the copy's first
+    /// part is `part`.
+    CopyLimb { from: PartId, part: PartId },
+    /// New wheel `part`, on `onto` by the new spinning `joint`.
+    Wheel { part: PartId, onto: PartId, joint: JointId },
+    /// New sensor `sensor` on `part`.
+    AddSensor { sensor: SensorId, part: PartId },
+    /// Sensor `sensor` was removed.
+    RemoveSensor { sensor: SensorId },
+    /// `part` was resized: its length and its thickness were multiplied by
+    /// these (1 = unchanged).
+    Resize { part: PartId, length: f32, radius: f32 },
+}
+
+/// One comparison of a body (step 2 of a round).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct VariantScore {
+    /// The round (the first is 1).
+    pub round: u32,
+    /// The body's training age at the comparison, generations.
+    pub generations: u32,
+    /// The whole validation set, `BodySearchConfig::tries` tries per course.
+    pub score: SetScore,
+    /// Place among the bodies compared in that round, 1 = best.
+    pub rank: u32,
+}
+
+/// One body of a search.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BodyVariant {
+    /// 0 is the design; others are numbered in the order they were made.
+    pub id: u32,
+    /// The body this one was made from; `None` for the design.
+    pub parent: Option<u32>,
+    /// The round whose breeding made it (0 = made before the first round).
+    pub born: u32,
+    /// What made it from its parent: one change, or two when a mirror pair
+    /// changed together. Empty for the design.
+    pub changes: Vec<BodyChange>,
+    /// The round at whose comparison it was retired; `None` while it lives.
+    pub retired: Option<u32>,
+    /// Training age in generations, its ancestors' training included.
+    pub generations: u32,
+    /// Its size (`BodyStats::change` is 0: it measures tuning, not
+    /// structure).
+    pub stats: BodyStats,
+    pub parts: u32,
+    pub joints: u32,
+    pub sensors: u32,
+    /// Its comparisons, oldest first.
+    pub scores: Vec<VariantScore>,
+}
+
+/// Where a body search stands.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BodySearchSummary {
+    pub config: BodySearchConfig,
+    /// Rounds completed.
+    pub round: u32,
+    /// Every body ever made, by id.
+    pub variants: Vec<BodyVariant>,
+    /// The best-ranked body of the latest comparison (0 before the first).
+    pub best: u32,
+}
+
+/// A body with the robot it is, for tools that list a search's bodies.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BodyVariantRobot {
+    pub variant: u32,
+    pub robot: RobotSpec,
+}

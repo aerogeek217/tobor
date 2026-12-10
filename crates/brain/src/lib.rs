@@ -18,6 +18,7 @@
 pub mod es;
 pub mod ga;
 pub mod grad;
+pub mod inherit;
 pub mod mlp;
 pub mod ppo;
 pub mod rng;

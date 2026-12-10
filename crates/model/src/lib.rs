@@ -18,6 +18,7 @@ pub mod layout;
 pub mod limits;
 pub mod protocol;
 pub mod robot;
+pub mod search;
 pub mod train;
 pub mod validate;
 
@@ -26,5 +27,6 @@ pub use geom::*;
 pub use layout::*;
 pub use protocol::*;
 pub use robot::*;
+pub use search::*;
 pub use train::*;
 pub use validate::*;

@@ -602,3 +602,53 @@ fn evaluation_tries_are_optional_and_validated() {
     json.as_object_mut().unwrap().remove("finished");
     assert_eq!(serde_json::from_value::<CourseScore>(json).unwrap().tally(), (1, 1));
 }
+
+#[test]
+fn body_search_settings_are_validated_and_round_trip() {
+    let train = TrainConfig::default();
+    let c = BodySearchConfig::default();
+    assert_eq!(validate_body_search(&c, &train), vec![], "the defaults are valid");
+    assert!(c.changes.any() && !c.changes.wheels, "wheels are opt-in");
+    let json = serde_json::to_value(&c).unwrap();
+    assert_eq!(serde_json::from_value::<BodySearchConfig>(json).unwrap(), c);
+
+    let bad = |f: &dyn Fn(&mut BodySearchConfig)| {
+        let mut c = BodySearchConfig::default();
+        f(&mut c);
+        !validate_body_search(&c, &train).is_empty()
+    };
+    assert!(bad(&|c| c.variants = 1));
+    assert!(bad(&|c| c.variants = MAX_SEARCH_VARIANTS + 1));
+    assert!(bad(&|c| c.stage_generations = 0));
+    assert!(bad(&|c| c.grace = MAX_SEARCH_GRACE + 1));
+    assert!(bad(&|c| c.tries = 0));
+    assert!(bad(&|c| c.tries = MAX_EVAL_TRIES + 1));
+    assert!(bad(&|c| c.budget.mass = 0.5));
+    assert!(bad(&|c| c.budget.power = f32::NAN));
+    assert!(bad(&|c| {
+        c.changes = StructureChanges {
+            grow: false,
+            remove: false,
+            split: false,
+            copy_limb: false,
+            wheels: false,
+            sensors: false,
+            resize: false,
+        }
+    }));
+    // A search changes structure; tuning proportions as well is not allowed.
+    let mut tuned = TrainConfig::default();
+    tuned.body = Some(BodyTuning::default());
+    assert!(!validate_body_search(&c, &tuned).is_empty());
+
+    // Changes are tagged like every other enum on the wire.
+    let change = BodyChange::Split {
+        part: 3,
+        new_part: 9,
+        joint: 7,
+    };
+    let json = serde_json::to_value(&change).unwrap();
+    assert_eq!(json["type"], "split");
+    assert_eq!(serde_json::from_value::<BodyChange>(json).unwrap(), change);
+    assert_eq!(serde_json::to_value(BodyChange::CopyLimb { from: 1, part: 8 }).unwrap()["type"], "copy_limb");
+}

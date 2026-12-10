@@ -60,6 +60,9 @@ pub struct ReplayRequest<'a> {
     /// champion's brain with nudges added to its commands instead of
     /// perturbed parameters, and `sigma` is not used.
     pub nudges: Option<&'a [f32]>,
+    /// The scale the run is pinned to (`Checkpoint::reference_scale`):
+    /// time limits and observation scales use it instead of `robot`'s own.
+    pub reference_scale: Option<f32>,
     pub course: &'a CourseSpec,
     pub who: ReplayWho,
     /// `Some` for a run that tunes its body (`config.body` must then be
@@ -118,11 +121,20 @@ pub fn replay(req: &ReplayRequest) -> Result<ReplayData, TrainError> {
     if params.iter().any(|v| !v.is_finite()) {
         return Err(TrainError::BadBrain("non-finite parameter".into()));
     }
-    let max_secs = req.config.episode_secs(req.robot.scale(), req.course);
+    if let Some(s) = req.reference_scale
+        && !(s.is_finite() && s > 0.0)
+    {
+        return Err(TrainError::BadRequest("reference scale must be positive".into()));
+    }
+    let design_scale = req.reference_scale.unwrap_or_else(|| req.robot.scale());
+    let max_secs = req.config.episode_secs(design_scale, req.course);
     if !(max_secs.is_finite() && max_secs > 0.0 && max_secs <= 600.0) {
         return Err(TrainError::BadRequest("episode time limit out of range".into()));
     }
-    let robot_bp = RobotBlueprint::new(req.robot, &brain.spec)?;
+    let robot_bp = match req.reference_scale {
+        None => RobotBlueprint::new(req.robot, &brain.spec)?,
+        Some(s) => RobotBlueprint::with_reference_scale(req.robot, &brain.spec, s)?,
+    };
     let course_bp = CourseBlueprint::new(req.course)?;
     let morph = match (&req.body, &req.config.body) {
         (Some(b), Some(t)) => {
@@ -136,7 +148,6 @@ pub fn replay(req: &ReplayRequest) -> Result<ReplayData, TrainError> {
         }
         (None, _) => None,
     };
-    let design_scale = req.robot.scale();
     // The body of robot `r` (0 = the champion) and its blueprint.
     let body_of = |r: u32| -> Option<RobotSpec> {
         let (m, b) = (morph.as_ref()?, req.body?);

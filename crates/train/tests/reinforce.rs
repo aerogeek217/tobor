@@ -219,6 +219,7 @@ fn swarm_replays_are_the_champion_with_nudges() {
         config: &cfg,
         sigma: 0.0,
         nudges: Some(&nudges),
+        reference_scale: None,
         course: &course,
         body: None,
         who: ReplayWho::Swarm { count: 5 },

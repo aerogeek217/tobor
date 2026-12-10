@@ -74,6 +74,15 @@
 //! each robot's own body. With `config.body == None` nothing of this runs
 //! and a run is bit-identical to one from before body tuning existed.
 //!
+//! # Changing structure (evolving bodies, stage 2)
+//!
+//! [`Trainer::new_pinned`] runs a body on a reference scale (the design's)
+//! instead of its own, kept in the checkpoint; [`Trainer::inherit`] starts a
+//! changed body from its parent (brain matched by id, see
+//! `tobor_brain::inherit`, the learner's state, the curriculum and the
+//! generation count); [`search`] is the search loop over bodies and
+//! [`search_page`] its HTML page.
+//!
 //! # Evaluation
 //!
 //! [`Trainer::evaluate`] tries every course it scores `config.eval_tries`
@@ -97,6 +106,8 @@ pub mod curriculum;
 pub mod gait;
 pub mod reinforce;
 mod replay;
+pub mod search;
+pub mod search_page;
 mod rollout;
 pub mod seeds;
 mod trainer;
@@ -105,7 +116,7 @@ pub use curriculum::Curriculum;
 pub use replay::{MAX_SWARM, ReplayBody, ReplayData, ReplayRequest, replay};
 pub use trainer::{
     BODY_STEP, Checkpoint, EvalTries, LIBRARY_COURSES_PER_GEN, NON_FINITE_FITNESS_FLOOR, Trainer, VALIDATION_BINS,
-    VALIDATION_COURSES, difficulty_bin, eval_try_options, set_score, trained_validation_indices, validation_params,
+    VALIDATION_COURSES, difficulty_bin, eval_try_options, set_score, trained_validation_indices, validation_params, validation_params_at,
 };
 
 use std::fmt;

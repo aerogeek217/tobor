@@ -147,6 +147,27 @@ cargo run --release -p tobor-train -- score --checkpoint target/train-runs/walke
 
 `--every` scores every saved generation instead of the newest brain.
 
+To search over body structures (evolving bodies, stage 2): a few bodies
+live at once, each with its own brain; every round each trains some
+generations, all are compared on the new-terrain courses with several tries
+each, the worst are retired and changed copies of the better ones take
+their places (a new bone on a motor, a part removed or split, a copied limb,
+a sensor added or removed, a part resized). The design itself is body 0 and
+stays as the control:
+
+```powershell
+cargo run --release -p tobor-train -- search --robot presets/robots/walker.json --courses-dir presets/courses --learner reinforcement --rounds 10 --out target/train-runs/walker-search
+```
+
+It prints a line per body per round and a round summary of the best body
+against the design at the same training. The output folder holds
+`search.html` (the family tree, every body drawn, the change that made it
+and its scores), `summary.json`, and one ordinary run folder per body under
+`bodies/`, so `gait`, `score` and replays work on any body. `--resume DIR
+--rounds N` continues a search; search settings are changed with
+`--search-set KEY=JSON` (or `--variants`, `--stage-generations`, `--grace`,
+`--tries`), run settings with `--set` as for a run.
+
 To let the run tune the body's proportions as well as the brain, add
 `--tune-body` (the default tuning, as in the browser); change its settings
 with `--set body.FIELD=...`:

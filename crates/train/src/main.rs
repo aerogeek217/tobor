@@ -24,6 +24,7 @@ USAGE:
   tobor-train gait --checkpoint FILE [options]     (see gait --help)
   tobor-train body --checkpoint FILE [--out FILE]  (see body --help)
   tobor-train score --checkpoint DIR [--tries N]   (see score --help)
+  tobor-train search --robot ROBOT.json --rounds N (see search --help)
 
 OPTIONS:
   --robot PATH          robot spec (RobotSpec JSON)
@@ -662,7 +663,8 @@ fn gait_main(argv: Vec<String>) {
     let design = cp.robot().clone();
     let config = cp.config().clone();
     let brain = cp.brain();
-    let scale = design.scale();
+    // A pinned run (a body of a search) is measured on its reference scale.
+    let scale = cp.scale();
     // A run that tunes its body is measured with the champion's body (and
     // the design's reference scale, as in training).
     let robot = cp.body().unwrap_or_else(|| design.clone());
@@ -670,7 +672,7 @@ fn gait_main(argv: Vec<String>) {
         .unwrap_or_else(|e| die(e.to_string()));
 
     // Validation set, then library courses.
-    let vparams = tobor_train::validation_params(&design, &config);
+    let vparams = tobor_train::validation_params_at(scale, &config);
     let mut courses: Vec<(String, Option<f32>, CourseSpec)> = vparams
         .iter()
         .enumerate()
@@ -966,8 +968,263 @@ fn body_main(argv: Vec<String>) {
     println!("body: {}", out.display());
 }
 
+const SEARCH_USAGE: &str = "\
+tobor-train search: a body search (evolving bodies, stage 2)
+
+USAGE:
+  tobor-train search --robot ROBOT.json --rounds N --out DIR [options]
+  tobor-train search --resume DIR --rounds N [--demo-changes]
+
+OPTIONS:
+  --robot PATH          the design (body 0)
+  --courses-dir DIR     saved courses (the library, as for a run)
+  --learner NAME        evolution (default) or reinforcement, as for a run
+  --set KEY=JSON        a run setting, as for a run (repeatable)
+  --search-set KEY=JSON a search setting (BodySearchConfig), e.g. --search-set changes.wheels=true
+                        or --search-set budget.power=1.5 (repeatable)
+  --variants N          shorthand for --search-set variants=N
+  --stage-generations N shorthand for --search-set stage_generations=N
+  --grace N             shorthand for --search-set grace=N
+  --tries N             shorthand for --search-set tries=N
+  --rounds N            stop when N rounds are done in total
+  --out DIR             the search's folder (default target/train-runs/<robot-id>-search-s<seed>)
+  --resume DIR          continue the search in DIR from its last completed round
+  --threads N           rayon worker threads (default: all); the result does not depend on it
+  --demo-changes        make bodies with a small stand-in change function (a sensor, a bone
+                        on a servo, a thicker part) instead of tobor_morph's; for trying the
+                        loop, not for real searches
+
+OUTPUT (in the search's folder):
+  search.json           everything needed to resume (summary, every body's robot, living trainers)
+  summary.json          the BodySearchSummary
+  search.html           the family tree, every body drawn, its change and its scores
+  design.json, config.json, library.json   the inputs
+  bodies/body-NNN/      one ordinary run folder per body (config, robot, library, history,
+                        checkpoints): gait, score and replays work on it
+";
+
+fn search_main(argv: Vec<String>) {
+    use tobor_train::search::{Search, SearchCheckpoint, demo_mutate};
+    use tobor_train::search_page::{change_words, search_html};
+    let mut robot_path: Option<PathBuf> = None;
+    let mut courses_dir: Option<PathBuf> = None;
+    let mut sets: Vec<(String, String)> = Vec::new();
+    let mut search_sets: Vec<(String, String)> = Vec::new();
+    let mut rounds: Option<u32> = None;
+    let mut out: Option<PathBuf> = None;
+    let mut resume: Option<PathBuf> = None;
+    let mut threads: Option<usize> = None;
+    let mut demo = false;
+    let mut it = argv.into_iter();
+    while let Some(flag) = it.next() {
+        let mut val = || it.next().unwrap_or_else(|| die(format!("{flag} needs a value")));
+        let kv = |s: String| -> (String, String) {
+            let (k, v) = s.split_once('=').unwrap_or_else(|| die("expected KEY=JSON"));
+            (k.to_string(), v.to_string())
+        };
+        match flag.as_str() {
+            "-h" | "--help" => {
+                print!("{SEARCH_USAGE}");
+                std::process::exit(0);
+            }
+            "--robot" => robot_path = Some(val().into()),
+            "--courses-dir" => courses_dir = Some(val().into()),
+            "--learner" => {
+                let learner = match val().as_str() {
+                    "evolution" => Learner::Evolution,
+                    "reinforcement" => Learner::Reinforcement {
+                        settings: ReinforcementConfig::default(),
+                    },
+                    other => die(format!("unknown learner {other} (evolution or reinforcement)")),
+                };
+                sets.insert(0, ("learner".into(), serde_json::to_string(&learner).expect("serialisable")));
+            }
+            "--set" => sets.push(kv(val())),
+            "--seed" => sets.push(("seed".into(), val())),
+            "--search-set" => search_sets.push(kv(val())),
+            "--variants" => search_sets.push(("variants".into(), val())),
+            "--stage-generations" => search_sets.push(("stage_generations".into(), val())),
+            "--grace" => search_sets.push(("grace".into(), val())),
+            "--tries" => search_sets.push(("tries".into(), val())),
+            "--rounds" => rounds = Some(val().parse().unwrap_or_else(|_| die("bad --rounds"))),
+            "--out" => out = Some(val().into()),
+            "--resume" => resume = Some(val().into()),
+            "--threads" => threads = Some(val().parse().unwrap_or_else(|_| die("bad --threads"))),
+            "--demo-changes" => demo = true,
+            other => die(format!("unknown option {other} (see search --help)")),
+        }
+    }
+    if let Some(n) = threads {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .build_global()
+            .unwrap_or_else(|e| die(format!("cannot start thread pool: {e}")));
+    }
+    let rounds = rounds.unwrap_or_else(|| die("--rounds is required (see search --help)"));
+    let mutate: tobor_train::search::MutateFn = if demo { demo_mutate } else { tobor_morph::structure::mutate };
+    let body_dir = |dir: &Path, id: u32| dir.join("bodies").join(format!("body-{id:03}"));
+
+    let (mut search, dir) = if let Some(dir) = resume {
+        let cp: SearchCheckpoint = read_json(&dir.join("search.json"));
+        let library: Vec<CourseSpec> = read_json(&dir.join("library.json"));
+        let s = Search::restore(cp, library, mutate).unwrap_or_else(|e| die(e.to_string()));
+        // A round that was cut short left lines past the last checkpoint.
+        for id in s.living() {
+            truncate_history(&body_dir(&dir, id).join("history.jsonl"), s.trainer(id).unwrap().generation());
+        }
+        (s, dir)
+    } else {
+        let rp = robot_path.unwrap_or_else(|| die("--robot is required (see search --help)"));
+        let design: RobotSpec = read_json(&rp);
+        let train = build_config(TrainConfig::default(), None, &sets);
+        let mut sv = serde_json::to_value(tobor_model::BodySearchConfig::default()).expect("serialisable");
+        for (key, raw) in &search_sets {
+            let mut over: serde_json::Value =
+                serde_json::from_str(raw).unwrap_or_else(|_| serde_json::Value::String(raw.clone()));
+            for part in key.rsplit('.') {
+                let mut m = serde_json::Map::new();
+                m.insert(part.to_string(), over);
+                over = serde_json::Value::Object(m);
+            }
+            merge(&mut sv, over);
+        }
+        let config: tobor_model::BodySearchConfig =
+            serde_json::from_value(sv).unwrap_or_else(|e| die(format!("invalid search settings: {e}")));
+        let library = courses_dir.as_deref().map(load_courses).unwrap_or_default();
+        let run_id = format!("{}-search-s{}", design.id, train.seed);
+        let dir = out.unwrap_or_else(|| PathBuf::from("target/train-runs").join(&run_id));
+        fs::create_dir_all(&dir).unwrap_or_else(|e| die(format!("cannot create {}: {e}", dir.display())));
+        write_json(&dir.join("design.json"), &design);
+        write_json(&dir.join("config.json"), &train);
+        write_json(&dir.join("library.json"), &library);
+        let s = Search::new(&run_id, design, train, config, library.clone(), mutate).unwrap_or_else(|e| die(e.to_string()));
+        for id in s.living() {
+            start_body(&body_dir(&dir, id), s.trainer(id).unwrap(), s.robot(id).unwrap(), &library);
+        }
+        (s, dir)
+    };
+    let library: Vec<CourseSpec> = read_json(&dir.join("library.json"));
+    let save_search = |s: &Search| {
+        write_json(&dir.join("search.json"), &s.checkpoint());
+        write_json(&dir.join("summary.json"), s.summary());
+        let title = format!("Body search of {} ({})", s.design().name, s.design().id);
+        let page = search_html(&title, s.summary(), s.robots());
+        fs::write(dir.join("search.html"), page).unwrap_or_else(|e| die(format!("cannot write search.html: {e}")));
+    };
+    save_search(&search);
+    let c = s_cfg_line(&search);
+    println!("search | {} | out {}", c, dir.display());
+
+    let cancel = AtomicBool::new(false);
+    while search.summary().round < rounds {
+        let eval_every = search.train_config().eval_every.max(1);
+        let checkpoint_every = search.train_config().checkpoint_every.max(1);
+        let dir_ref = &dir;
+        let report = search
+            .round(&cancel, &mut |id, t, stats| {
+                let bd = body_dir(dir_ref, id);
+                append_history(&bd.join("history.jsonl"), "gen", stats);
+                let g = t.generation();
+                if g % eval_every == 0 {
+                    let e = t.evaluate();
+                    append_history(&bd.join("history.jsonl"), "eval", &e);
+                }
+                if g % checkpoint_every == 0 {
+                    save_checkpoint(&bd, t);
+                }
+            })
+            .unwrap_or_else(|| die("cancelled"));
+        let summary = search.summary();
+        for (id, vs) in &report.ranked {
+            let v = &summary.variants[*id as usize];
+            let what = if v.changes.is_empty() {
+                "the design".to_string()
+            } else {
+                format!("child of {}: {}", v.parent.unwrap_or(0), v.changes.iter().map(change_words).collect::<Vec<_>>().join("; "))
+            };
+            let s = vs.score;
+            println!(
+                "round {:>3} | body {:>3} | gen {:>6} | all {:.1}/{} = {:>5.1}% always {} ever {} progress {:.3} | rank {}{} | {}",
+                report.round,
+                id,
+                vs.generations,
+                s.completion * s.n as f32,
+                s.n,
+                100.0 * s.completion,
+                (s.always * s.n as f32).round() as u32,
+                (s.ever * s.n as f32).round() as u32,
+                s.progress,
+                vs.rank,
+                if report.retired.contains(id) { " | retired" } else { "" },
+                what
+            );
+        }
+        let at = |id: u32| report.ranked.iter().find(|r| r.0 == id).map(|r| r.1);
+        let (best, d) = (at(report.ranked[0].0).unwrap(), at(0).unwrap());
+        println!(
+            "round {:>3} summary | best body {} {:.1}/{} vs design {:.1}/{} at {} generations | living {:?} | retired {:?} | born {:?}",
+            report.round,
+            report.ranked[0].0,
+            best.score.completion * best.score.n as f32,
+            best.score.n,
+            d.score.completion * d.score.n as f32,
+            d.score.n,
+            d.generations,
+            search.living(),
+            report.retired,
+            report.born
+        );
+        for id in search.living() {
+            let bd = body_dir(&dir, id);
+            if report.born.contains(&id) {
+                start_body(&bd, search.trainer(id).unwrap(), search.robot(id).unwrap(), &library);
+            } else {
+                save_checkpoint(&bd, search.trainer(id).unwrap());
+            }
+        }
+        save_search(&search);
+    }
+    println!("done | {} rounds | page {}", search.summary().round, dir.join("search.html").display());
+}
+
+/// The settings of a search in one line.
+fn s_cfg_line(s: &tobor_train::search::Search) -> String {
+    let c = &s.summary().config;
+    format!(
+        "design {} | learner {:?} | {} bodies, {} generations per round, grace {}, {} tries | round {}",
+        s.design().id,
+        s.train_config().learner.kind(),
+        c.variants,
+        c.stage_generations,
+        c.grace,
+        c.tries,
+        s.summary().round
+    )
+}
+
+/// A new body's run folder, like a fresh run's: its inputs, an evaluation
+/// and a checkpoint at the generation it starts from.
+fn start_body(dir: &Path, t: &Trainer, robot: &RobotSpec, library: &[CourseSpec]) {
+    fs::create_dir_all(dir).unwrap_or_else(|e| die(format!("cannot create {}: {e}", dir.display())));
+    write_json(&dir.join("config.json"), t.config());
+    write_json(&dir.join("robot.json"), robot);
+    write_json(&dir.join("library.json"), &library.to_vec());
+    let _ = fs::remove_file(dir.join("history.jsonl"));
+    // An evaluation of the starting brain (on a copy, so the body's own
+    // trainer is untouched: evaluation time counts in elapsed_secs).
+    let mut copy = Trainer::restore(t.checkpoint(), library.to_vec()).unwrap_or_else(|e| die(e.to_string()));
+    let e = copy.evaluate();
+    append_history(&dir.join("history.jsonl"), "eval", &e);
+    save_checkpoint(dir, t);
+}
+
 fn main() {
     let mut argv: Vec<String> = std::env::args().skip(1).collect();
+    if argv.first().is_some_and(|a| a == "search") {
+        argv.remove(0);
+        search_main(argv);
+        return;
+    }
     if argv.first().is_some_and(|a| a == "gait") {
         argv.remove(0);
         gait_main(argv);
