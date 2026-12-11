@@ -306,25 +306,34 @@ Defined in `crates/model/src/protocol.rs`; that file is authoritative.
 
 ## Front end
 
-Two tabs, Train and Race, over one shared canvas viewport (pan, zoom, y-up,
-grid), and two editors that open from the pickers. A Play / Lab switch in the
-top bar chooses between a view for watching and a view with every number.
-"Two tabs: Train and Race" below records how this replaced the first design.
+One screen over one shared canvas viewport (pan, zoom, y-up, grid), and two
+editors that open from the pickers. A Play / Lab switch in the top bar
+chooses between a view for watching and a view with every number. "Two tabs:
+Train and Race" and "One screen" below record how the design got here.
 
-- **Train** — its own robot picker and brain picker, and "New brain", a
-  dialog that chooses what the brain practises on (generated terrain on or
-  off, and which saved courses, as tiles), with advanced settings collapsed.
-  Play shows the arena, one result (new courses: every time, sometimes,
-  never) and Train more, Pause and Stop. Lab shows the rest in collapsible
-  panels: the full arena (variations overlay, generation timeline, the
-  course it is watched on), the run's figures, the latest evaluation as a
-  table, new courses over training, results by difficulty, the training
+- **The pick bar** — what is on screen: a robot, one of its brains, and a
+  course. The robot picker and the brain picker are followed by the course
+  picker: saved courses as tiles with a thumbnail and the shown brain's
+  result, a "Random terrain" tile, "New course", and "Try them all", which
+  runs the brain shown on every saved course and writes each result onto
+  its tile. A pencil beside the robot and beside the course opens its
+  editor. "New brain" opens a dialog that chooses what the brain practises
+  on (generated terrain on or off, and which saved courses, as tiles), with
+  advanced settings collapsed.
+- **The arena** always shows the chosen brain, at the chosen generation, on
+  the chosen course, and plays as soon as one of them changes. While the
+  brain trains it follows the newest generation; picking a saved generation
+  holds that one while training carries on behind it, and "Newest" goes
+  back to following.
+- **Play** shows the arena, the generation as a chip that opens the timeline
+  of saved generations, one result (new courses: every time, sometimes,
+  never) and Train more, Pause and Stop.
+- **Lab** shows the rest in collapsible panels: the full arena (variations
+  overlay, generation timeline), the run's figures, the latest evaluation as
+  a table, new courses over training, results by difficulty, the training
   charts, brain activity, the body, and the saved courses with their
-  results. Body searches open from the brain picker.
-- **Race** — its own robot, brain and course. Saved courses are tiles with a
-  thumbnail and the chosen brain's result; "Random terrain" is a tile; Go
-  plays the attempt and states the outcome; "Try them all" writes each
-  result onto its tile.
+  results. Body searches open from the brain picker and are always shown in
+  Lab.
 - **Robot editor** (the pencil beside a robot, or "New robot") — tools for
   bone, wheel, joint, sensor, select/move; inspector for motor type, torque,
   limits, fragile, core; undo/redo; snapping; live validation; "Test drive"
@@ -337,13 +346,14 @@ top bar chooses between a view for watching and a view with every number.
 
 Rules the interface keeps:
 
-- **Each tab has its own choices.** Train and Race each remember their robot
-  and brain, and Race its course; there is no app-wide current robot or
-  course. Both use saved robots and courses; an editor works on a copy and
-  asks before unsaved changes are dropped.
-- **Training and replay are separate things.** Training runs in the background
-  on the server; a top-bar indicator shows it on every tab. The arena only
-  ever shows a replay, plays once and rests on its outcome.
+- **One set of choices.** The screen remembers its robot, brain and course;
+  the course stays when the robot or the brain changes. Saved robots and
+  courses are used as they are; an editor works on a copy and asks before
+  unsaved changes are dropped.
+- **Training and watching are separate things.** Training runs in the
+  background on the server; a top-bar indicator shows it whatever is on
+  screen. The arena only ever shows one recorded attempt by a saved brain,
+  plays it once and rests on its outcome. Watching never changes training.
 - **Brains are saved automatically** and a new one never replaces another.
   Only one trains at a time; starting another offers to stop the first.
 - **Explanations live in tooltips.** Panels show titles, values, results and
@@ -358,14 +368,15 @@ Rules the interface keeps:
   columns become one below 1000 px.
 
 The robot picker shows each robot's training status: the standard-test score
-of the brain Train would pick, that brain's generation count where it has not
-been measured, or a dashed bar for a robot with no brain. A brain trained on
+of the brain the screen would show for it, that brain's generation count
+where it has not been measured, or a dashed bar for a robot with no brain. A brain trained on
 an earlier version of its body is marked (`RunSummary::robot_current`).
 
 The interface uses plain words for the trainer's terms: brain (a run and its
 champion), best brain (champion), variations (population), score (fitness),
 new terrain (validation set), saved courses it has not practised on
-(held-out library courses), not training (stopped).
+(held-out library courses), not training (stopped), attempt (a replay: the
+code says replay, the interface does not).
 
 ## Build order
 
@@ -1122,8 +1133,9 @@ equals its validation set field for field.
 
 The interface direction chosen on the ideas board (December 2026). It
 replaced the first design: four tabs (Robots, Courses, Train, Run), a library
-bar, and one app-wide current robot and course. "Front end" above describes
-the result.
+bar, and one app-wide current robot and course. It was built as described
+here and then folded into one screen ("One screen" below); the pickers, the
+editors, Play and Lab, and the look all carry over.
 
 - **Two tabs, Train and Race.** No Robots tab, no Courses tab and no library
   bar. Each tab has its own robot picker and brain picker, and Race its own
@@ -1162,6 +1174,33 @@ tiles and the look; (2) Play and Lab; (3) the arena's drawing. No change
 to the contract. A later option: carry the standard test's "every time" and
 "at least once" counts in `RunSummary`, so the picker's bar can show three
 parts.
+
+## One screen
+
+Seen built, the two tabs and the two views showed the same thing three
+times: Train's arena, Race's arena and Play are each one recorded attempt by
+a saved brain on a course. Train and Race are folded into one screen
+(December 2026). Play and Lab stay as its two views. "Front end" above
+describes the result.
+
+- **What moves.** Race's course tiles become the course picker in the pick
+  bar and replace Train's "watched on" list; "Try them all", "New course"
+  and the course pencil move with them. In Play the generation chip opens
+  the timeline of saved generations, so any generation can be watched from
+  either view while the brain trains.
+- **What goes.** The tab bar; Race's side card with Go and Again (the arena
+  plays as soon as a choice changes); "Race it" and "Train it"; Race's
+  second arena; the word "Replay" as a label.
+- **What is given up.** Two setups kept open at once (a brain training in
+  one tab, another brain on another course in the other); the tile grid as
+  a full page; and a ready home for a real race between two brains or two
+  robots, which would need a view of its own.
+- **Results on the tiles are for the brain as shown**: the "Try them all"
+  result when it was run for the generation on screen, else the evaluation
+  Lab's course tables show. "Try them all" uses the generation on screen.
+- **Remembered choices carry over**: Train's robot and brain, Race's course.
+
+No change to the contract or the server.
 
 ## One learner
 
