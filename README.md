@@ -10,9 +10,9 @@ The design and the reasoning behind it are in [PLAN.md](PLAN.md).
 
 Needs Rust (stable) and Node 22.
 
-On Windows, double-click `tobor.bat`: it builds whatever is missing, starts
-the server and opens the browser. (`tobor.bat rebuild` rebuilds the web
-front end first — use it after changing anything under `web/`.)
+On Windows, double-click `tobor.bat`: it builds whatever is missing or out of
+date, starts the server and opens the browser. (`tobor.bat rebuild` forces a
+fresh build of the web front end.)
 
 By hand:
 

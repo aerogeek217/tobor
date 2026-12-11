@@ -2,8 +2,9 @@
 rem Launches Tobor: builds whatever is missing, starts the server and opens
 rem the browser.
 rem
-rem   tobor.bat            start (builds the web front end only if missing)
-rem   tobor.bat rebuild    rebuild the web front end first, then start
+rem   tobor.bat            start (rebuilds the web front end when it is missing
+rem                        or older than its sources)
+rem   tobor.bat rebuild    always rebuild the web front end first, then start
 setlocal
 cd /d "%~dp0"
 set PORT=7717
@@ -16,7 +17,12 @@ if errorlevel 1 (
 )
 
 if /i "%~1"=="rebuild" goto build_web
-if exist "web\dist\index.html" goto build_server
+if not exist "web\dist\index.html" goto build_web
+rem Rebuild when any front-end source is newer than the built copy, so the
+rem app never opens with an old look after the code has changed.
+powershell -NoProfile -Command "$built = (Get-Item 'web\dist\index.html').LastWriteTimeUtc; $newer = Get-ChildItem 'web\src','web\index.html','web\package.json','web\vite.config.ts','web\tsconfig.json' -Recurse -File | Where-Object { $_.LastWriteTimeUtc -gt $built } | Select-Object -First 1; if ($newer) { exit 1 }"
+if errorlevel 1 goto build_web
+goto build_server
 
 :build_web
 where npm >nul 2>nul
