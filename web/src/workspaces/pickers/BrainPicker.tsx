@@ -1,5 +1,5 @@
-// The brain picker: a robot's brains, newest first (date, generations, the
-// learner when it is not evolution, the standard-test score or "measure", and
+// The brain picker: a robot's brains, newest first (date, generations, an
+// "evolution" tag for a brain trained the earlier way, the standard-test score or "measure", and
 // the training, paused and earlier-body states), with delete for a stopped
 // one. On Train, the robot's body searches follow, and "all robots" lists
 // every brain, including those of robots no longer in the library.
@@ -76,7 +76,7 @@ function BrainRowItem({ r, on, showRobot, sync, onPick }: { r: RunSummary; on: b
   const toast = useApp((s) => s.toast);
   const b = brainRow(r);
   const learned = learnerTag(r.learner);
-  const facts = [b.generations, learned?.text ?? null, b.tunedBody ? "tuned body" : null].filter(Boolean).join(" · ");
+  const facts = [b.generations, b.tunedBody ? "tuned body" : null].filter(Boolean).join(" · ");
   return (
     <div className={`pk-row brain${on ? " on" : ""}`}>
       <button type="button" {...PICK_ATTR} className="pk-main" aria-current={on} onClick={onPick}>
@@ -88,6 +88,11 @@ function BrainRowItem({ r, on, showRobot, sync, onPick }: { r: RunSummary; on: b
           </span>
           <span className="pk-row-sub">
             {facts}
+            {learned && (
+              <Tip text={learned.tip}>
+                <span className="learner-tag">{learned.text}</span>
+              </Tip>
+            )}
             {b.earlierBody && <span className="earlier-tag"> · earlier body</span>}
           </span>
         </span>

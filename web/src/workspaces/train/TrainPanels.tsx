@@ -25,7 +25,7 @@ export function StatusChip({ status }: { status: RunSummary["status"] }) {
     </span>
   );
 }
-/** How a brain learned, as a small tag; nothing for evolution. */
+/** How a brain learned, as a small tag: "evolution" for one trained the earlier way; nothing for step by step. */
 export function LearnerTag({ kind }: { kind: RunSummary["learner"] | undefined }) {
   const t = learnerTag(kind);
   if (!t) return null;

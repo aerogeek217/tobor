@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ReplayHeader, RobotSpec, RunDetail } from "../../api/types";
 import { presetRobots } from "../../api/presets";
 import { bodyForRobot, replayBodies, shownBody } from "./bodies";
-import { FALLBACK_TRAIN_DEFAULTS, fromForm, isLocked, toForm, toggleLock, validateForm } from "./configForm";
+import { FALLBACK_TRAIN_DEFAULTS, fromForm, toForm } from "./configForm";
 import { FALLBACK_BODY_DEFAULTS } from "../../model/body";
 
 const rover = presetRobots().find((r) => r.id === "rover")!;
@@ -50,41 +50,11 @@ describe("the body the summary shows", () => {
   });
 });
 
-describe("Tune the body in the new-brain form", () => {
-  it("is off by default and sends no body", () => {
+describe("the body in the new-brain form", () => {
+  it("never tunes it, whatever the defaults say", () => {
     const f = toForm(FALLBACK_TRAIN_DEFAULTS);
-    expect(f.tuneBody).toBe(false);
-    expect(f.body).toEqual(FALLBACK_BODY_DEFAULTS);
     expect(fromForm(f, FALLBACK_TRAIN_DEFAULTS).body).toBeNull();
-  });
-  it("sends the tuning when on, and reads it back", () => {
-    const f = toForm(FALLBACK_TRAIN_DEFAULTS);
-    const on = { ...f, tuneBody: true, body: { ...f.body, range: 0.5, sensors: false, budget: { size: 1.5, mass: 1.1, power: 1 } } };
-    const c = fromForm(on, FALLBACK_TRAIN_DEFAULTS);
-    expect(c.body).toEqual(on.body);
-    expect(c.body).not.toBe(on.body);
-    const back = toForm(c);
-    expect(back.tuneBody).toBe(true);
-    expect(back.body).toEqual(on.body);
-  });
-  it("starts from the server's body defaults", () => {
-    const d = { ...FALLBACK_BODY_DEFAULTS, range: 0.2 };
-    expect(toForm(FALLBACK_TRAIN_DEFAULTS, [], d).body.range).toBe(0.2);
-  });
-  it("locks and unlocks, a mirror pair together", () => {
-    let t = toggleLock(FALLBACK_BODY_DEFAULTS, "part", 4, 2);
-    expect(t.locked_parts).toEqual([2, 4]);
-    expect(isLocked(t, "part", 2)).toBe(true);
-    t = toggleLock(t, "joint", 3);
-    expect(t.locked_joints).toEqual([3]);
-    t = toggleLock(t, "part", 2, 4);
-    expect(t.locked_parts).toEqual([]);
-    expect(FALLBACK_BODY_DEFAULTS.locked_parts).toEqual([]);
-  });
-  it("checks the range and the limits only when on", () => {
-    const f = toForm(FALLBACK_TRAIN_DEFAULTS);
-    const bad = { ...f, body: { ...f.body, range: 0, budget: { size: 0.5, mass: 1, power: 1 } } };
-    expect(validateForm(bad)).toEqual([]);
-    expect(validateForm({ ...bad, tuneBody: true }).map((p) => p.field)).toEqual(["body.range", "body.budget"]);
+    const old = { ...FALLBACK_TRAIN_DEFAULTS, body: FALLBACK_BODY_DEFAULTS };
+    expect(fromForm(toForm(old), old).body).toBeNull();
   });
 });

@@ -42,8 +42,8 @@ export function robotTraining(robotId: string, runs: RunSummary[]): RobotTrainin
 
 const pctText = (v: number) => `${Math.round(v * 100)}%`;
 
-/** " step by step" after the verb when a brain did not learn by evolution (the default is not called out). */
-const how = (r: RunSummary) => (r.learner === "reinforcement" ? " step by step" : "");
+/** " by evolution" after the verb for a brain trained the earlier way (step by step is not called out). */
+const how = (r: RunSummary) => (r.learner === "evolution" ? " by evolution" : "");
 
 /** Full sentence, e.g. "Trained · 120 generations · reaches the goal in 84% of tries on new terrain". */
 export function trainingText(t: RobotTraining): string {
@@ -103,7 +103,7 @@ export function brainRow(r: RunSummary): {
   state: string | null;
   earlierBody: boolean;
   tunedBody: boolean;
-  /** How it learned, when not by evolution ("step by step"); null for evolution. */
+  /** How it learned, for a brain trained by evolution ("evolution"); null for step by step. */
   learned: string | null;
 } {
   const when = new Date(r.created_at * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -116,7 +116,7 @@ export function brainRow(r: RunSummary): {
     earlierBody: r.robot_current === false,
     /** Training also tuned the body's proportions. */
     tunedBody: r.tunes_body === true,
-    learned: r.learner === "reinforcement" ? "step by step" : null,
+    learned: r.learner === "evolution" ? "evolution" : null,
   };
 }
 

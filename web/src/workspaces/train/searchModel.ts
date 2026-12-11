@@ -302,6 +302,16 @@ export const CHANGE_SWITCHES: Array<{ key: keyof StructureChanges; label: string
   { key: "resize", label: "Resize a part", help: "Make one part longer or shorter, or thicker or thinner." },
 ];
 
+/** "Proportions only": every kind of change off but resizing a part. */
+export function proportionsOnly(): StructureChanges {
+  return { grow: false, remove: false, split: false, copy_limb: false, wheels: false, sensors: false, resize: true };
+}
+
+/** Whether the changes are exactly "Proportions only". */
+export function isProportionsOnly(c: StructureChanges): boolean {
+  return (Object.keys(c) as Array<keyof StructureChanges>).every((k) => c[k] === (k === "resize"));
+}
+
 export interface SearchProblem {
   field: string;
   message: string;

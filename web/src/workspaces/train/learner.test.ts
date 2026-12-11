@@ -1,46 +1,53 @@
-// The second learner ("step by step") in the interface: form <-> config for
-// both learners, the limits of validate.rs, and the words each learner uses.
+// The learners in the interface: a new brain always learns step by step
+// (form <-> config), the limits of validate.rs, the words each learner uses,
+// and the "evolution" tag on brains trained the earlier way.
 import { describe, expect, it } from "vitest";
 import type { RunSummary, TrainConfig } from "../../api/types";
 import { FALLBACK_BODY_DEFAULTS } from "../../model/body";
 import { FALLBACK_REINFORCEMENT_DEFAULTS, MAX_ATTEMPTS, MIN_ATTEMPTS, validateReinforcement } from "../../model/learner";
 import { LocalBackend, type KeyValueStore } from "../../api/backend";
-import { advancedFieldsFor, FALLBACK_TRAIN_DEFAULTS, fromForm, REINFORCEMENT_FIELDS, toForm, validateForm } from "./configForm";
-import { LEARNER_CHOICES, learnerTag, learnerWords } from "./learnerWords";
+import { ADVANCED_FIELDS, FALLBACK_TRAIN_DEFAULTS, fromForm, REINFORCEMENT_FIELDS, toForm, validateForm } from "./configForm";
+import { learnerTag, learnerWords } from "./learnerWords";
 import { brainRow, brainRowText, robotTraining, trainingShort, trainingText } from "./robotStatus";
 
 const base = (): TrainConfig => JSON.parse(JSON.stringify(FALLBACK_TRAIN_DEFAULTS)) as TrainConfig;
 const steps = (): TrainConfig => ({ ...base(), learner: { type: "reinforcement", settings: { ...FALLBACK_REINFORCEMENT_DEFAULTS, attempts: 256, value_hidden: [32] } } });
+/** The server's own defaults: `TrainConfig::default()` still learns by evolution. */
+const serverDefaults = (): TrainConfig => ({ ...base(), learner: { type: "evolution" } });
 
-describe("form <-> config, by evolution", () => {
-  it("is the default and sends evolution with no settings", () => {
-    const f = toForm(base());
-    expect(f.learner).toBe("evolution");
-    expect(fromForm(f, base()).learner).toEqual({ type: "evolution" });
+describe("a new brain always learns step by step", () => {
+  it("from the fallback defaults", () => {
+    expect(FALLBACK_TRAIN_DEFAULTS.learner).toEqual({ type: "reinforcement", settings: FALLBACK_REINFORCEMENT_DEFAULTS });
+    expect(fromForm(toForm(base()), base()).learner).toEqual({ type: "reinforcement", settings: FALLBACK_REINFORCEMENT_DEFAULTS });
   });
-  it("keeps body tuning", () => {
-    const f = { ...toForm(base()), tuneBody: true };
-    expect(fromForm(f, base()).body).toEqual(FALLBACK_BODY_DEFAULTS);
+  it("even when the server's defaults say evolution", () => {
+    const d = serverDefaults();
+    const c = fromForm(toForm(d), d);
+    expect(c.learner).toEqual({ type: "reinforcement", settings: FALLBACK_REINFORCEMENT_DEFAULTS });
+    expect(c.body).toBeNull();
   });
-  it("starts the step-by-step settings from the given defaults, so switching shows them", () => {
+  it("even from a config that learned by evolution and tuned its body", () => {
+    const d = { ...serverDefaults(), body: FALLBACK_BODY_DEFAULTS };
+    const c = fromForm(toForm(d), d);
+    expect(c.learner.type).toBe("reinforcement");
+    expect(c.body).toBeNull();
+  });
+  it("starts its settings from the given defaults when the config has none", () => {
     const d = { ...FALLBACK_REINFORCEMENT_DEFAULTS, attempts: 64 };
-    const f = toForm(base(), [], FALLBACK_BODY_DEFAULTS, d);
+    const f = toForm(serverDefaults(), [], d);
     expect(f.reinforcement.attempts).toBe(64);
     expect(f.valueHidden).toBe("64, 64");
+    const l = fromForm(f, serverDefaults()).learner;
+    expect(l.type === "reinforcement" && l.settings.attempts).toBe(64);
   });
-});
-
-describe("form <-> config, step by step", () => {
   it("round-trips its settings", () => {
     const c = steps();
     const f = toForm(c);
-    expect(f.learner).toBe("reinforcement");
     expect(f.valueHidden).toBe("32");
     expect(fromForm(f, base()).learner).toEqual(c.learner);
   });
   it("sends what was edited, rounding whole numbers", () => {
     const f = toForm(base());
-    f.learner = "reinforcement";
     f.reinforcement = { ...f.reinforcement, attempts: 99.6, action_noise: 0.3, learning_rate: 0.001, epochs: 3.2 };
     f.valueHidden = "128 64";
     const l = fromForm(f, base()).learner;
@@ -48,28 +55,12 @@ describe("form <-> config, step by step", () => {
     if (l.type !== "reinforcement") return;
     expect(l.settings).toMatchObject({ attempts: 100, action_noise: 0.3, learning_rate: 0.001, epochs: 3, value_hidden: [128, 64] });
   });
-  it("never sends body tuning, and switching back to evolution restores it", () => {
-    const f = { ...toForm(base()), tuneBody: true, learner: "reinforcement" as const };
-    expect(fromForm(f, base()).body).toBeNull();
-    expect(validateForm(f).some((p) => p.field.startsWith("body"))).toBe(false);
-    expect(fromForm({ ...f, learner: "evolution" }, base()).body).not.toBeNull();
-  });
-  it("reads a step-by-step config with body tuning as body tuning off", () => {
-    const c = { ...steps(), body: FALLBACK_BODY_DEFAULTS };
-    expect(toForm(c).tuneBody).toBe(false);
-  });
-  it("does not check the population, which it does not use", () => {
-    const f = { ...toForm(steps()), population: 33 };
-    expect(validateForm(f)).toEqual([]);
-    expect(validateForm({ ...f, learner: "evolution" }).map((p) => p.field)).toContain("population");
-  });
-  it("hides the settings only evolution uses", () => {
-    const keys = advancedFieldsFor("reinforcement").map((d) => d.key);
-    expect(keys).not.toContain("sigma");
-    expect(keys).not.toContain("weight_decay");
-    expect(keys).not.toContain("learning_rate");
+  it("keeps the evolution-only settings of the base as they are, without showing them", () => {
+    const d = { ...serverDefaults(), population: 64, sigma: 0.1, learning_rate: 0.03, weight_decay: 0.004 };
+    expect(fromForm(toForm(d), d)).toMatchObject({ population: 64, sigma: 0.1, learning_rate: 0.03, weight_decay: 0.004 });
+    const keys: string[] = ADVANCED_FIELDS.map((d) => d.key);
+    for (const k of ["sigma", "learning_rate", "weight_decay"]) expect(keys).not.toContain(k);
     expect(keys).toContain("clock_hz");
-    expect(advancedFieldsFor("evolution").map((d) => d.key)).toContain("sigma");
   });
   it("shows attempts, nudges and learning rate first, the rest under Advanced", () => {
     expect(REINFORCEMENT_FIELDS.filter((d) => d.main).map((d) => d.key)).toEqual(["attempts", "action_noise", "learning_rate"]);
@@ -107,7 +98,7 @@ describe("limits of the step-by-step settings (validate.rs)", () => {
     expect(fields({ ...ok, value_hidden: [] })).toEqual([]);
     expect(fields({ ...ok, horizon_secs: Number.NaN })).toEqual(["horizon_secs"]);
   });
-  it("says body tuning needs evolution", () => {
+  it("says body tuning needs evolution (the mock server's check)", () => {
     expect(validateReinforcement(ok, true)[0].message).toMatch(/needs evolution/);
   });
   it("reports them in the form, in plain words", () => {
@@ -124,21 +115,14 @@ describe("limits of the step-by-step settings (validate.rs)", () => {
 });
 
 describe("words", () => {
-  it("offers evolution first, as the default, then step by step", () => {
-    expect(LEARNER_CHOICES.map((c) => [c.kind, c.label])).toEqual([
-      ["evolution", "By evolution"],
-      ["reinforcement", "Step by step"],
-    ]);
-  });
   it("uses no technical names of algorithms", () => {
     const shown = (o: object) => Object.values(o).filter((v): v is string => typeof v === "string");
     const texts = [
-      ...LEARNER_CHOICES.flatMap((c) => [c.label, c.line, c.tip]),
       ...REINFORCEMENT_FIELDS.flatMap((d) => [d.label, d.help]),
       ...shown(learnerWords("evolution")),
       ...shown(learnerWords("reinforcement")),
-      learnerTag("reinforcement")!.text,
-      learnerTag("reinforcement")!.tip,
+      learnerTag("evolution")!.text,
+      learnerTag("evolution")!.tip,
     ];
     const all = texts.join(" ").toLowerCase();
     for (const w of ["reinforcement", "proximal", "policy", "ppo", "gae", "lambda", "gradient", "epoch", "minibatch", "advantage"]) expect(all).not.toContain(w);
@@ -159,10 +143,11 @@ describe("words", () => {
     expect(w.many(1)).toBe("1 variation");
     expect(learnerWords(undefined)).toBe(w);
   });
-  it("tags only brains that did not learn by evolution", () => {
-    expect(learnerTag("evolution")).toBeNull();
+  it("tags only brains trained by evolution", () => {
+    expect(learnerTag("reinforcement")).toBeNull();
     expect(learnerTag(undefined)).toBeNull();
-    expect(learnerTag("reinforcement")?.text).toBe("step by step");
+    expect(learnerTag("evolution")?.text).toBe("evolution");
+    expect(learnerTag("evolution")?.tip).toMatch(/earlier way, by evolution/);
   });
 });
 
@@ -187,19 +172,21 @@ describe("brains are described with how they learned", () => {
     learner: "reinforcement",
     ...p,
   });
-  it("in status lines", () => {
-    expect(trainingText(robotTraining("walker", [run({})]))).toBe("Trained step by step · 120 generations · reaches the goal in 50% of tries on new terrain");
-    expect(trainingShort(robotTraining("walker", [run({})]))).toBe("trained step by step · 50% new terrain");
-    expect(trainingText(robotTraining("walker", [run({ status: "running" })]))).toBe("Training now step by step · generation 120");
-    expect(trainingShort(robotTraining("walker", [run({ status: "paused", validation_completion: null })]))).toBe("training step by step · gen 120");
+  const evo = (p: Partial<RunSummary> = {}) => run({ learner: "evolution", ...p });
+  it("in status lines, when it learned by evolution", () => {
+    expect(trainingText(robotTraining("walker", [evo()]))).toBe("Trained by evolution · 120 generations · reaches the goal in 50% of tries on new terrain");
+    expect(trainingShort(robotTraining("walker", [evo()]))).toBe("trained by evolution · 50% new terrain");
+    expect(trainingText(robotTraining("walker", [evo({ status: "running" })]))).toBe("Training now by evolution · generation 120");
+    expect(trainingShort(robotTraining("walker", [evo({ status: "paused", validation_completion: null })]))).toBe("training by evolution · gen 120");
   });
-  it("but not for evolution", () => {
-    expect(trainingText(robotTraining("walker", [run({ learner: "evolution" })]))).toBe("Trained · 120 generations · reaches the goal in 50% of tries on new terrain");
-    expect(brainRow(run({ learner: "evolution" })).learned).toBeNull();
+  it("but not for step by step", () => {
+    expect(trainingText(robotTraining("walker", [run({})]))).toBe("Trained · 120 generations · reaches the goal in 50% of tries on new terrain");
+    expect(brainRow(run({})).learned).toBeNull();
+    expect(brainRowText(run({}))).not.toContain("step by step");
   });
-  it("in brain rows (Train and Run)", () => {
-    expect(brainRow(run({})).learned).toBe("step by step");
-    expect(brainRowText(run({}))).toContain("120 generations · step by step · 50% new terrain");
+  it("in brain rows", () => {
+    expect(brainRow(evo()).learned).toBe("evolution");
+    expect(brainRowText(evo())).toContain("120 generations · evolution · 50% new terrain");
   });
 });
 

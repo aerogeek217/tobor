@@ -7,10 +7,12 @@ import {
   changesSentence,
   changesShort,
   copySearch,
+  isProportionsOnly,
   leadCourses,
   leadWords,
   lineage,
   ordinaryRuns,
+  proportionsOnly,
   protectedFor,
   roundSeries,
   roundText,
@@ -250,6 +252,25 @@ describe("search settings", () => {
     expect(fields(d, 0)).toEqual(["rounds"]);
     expect(fields(d, 2.5)).toEqual(["rounds"]);
     expect(fields(d, 3)).toEqual([]);
+  });
+
+  it("has a Proportions only shortcut that leaves exactly Resize a part on", () => {
+    const c = proportionsOnly();
+    expect(Object.entries(c).filter(([, on]) => on).map(([k]) => k)).toEqual(["resize"]);
+    expect(Object.keys(c).sort()).toEqual(Object.keys(FALLBACK_SEARCH_DEFAULTS.changes).sort());
+    expect(isProportionsOnly(c)).toBe(true);
+    expect(isProportionsOnly(FALLBACK_SEARCH_DEFAULTS.changes)).toBe(false);
+    expect(isProportionsOnly({ ...c, sensors: true })).toBe(false);
+    expect(isProportionsOnly({ ...c, resize: false })).toBe(false);
+    expect(validateSearch({ ...FALLBACK_SEARCH_DEFAULTS, changes: c }, null)).toEqual([]);
+  });
+
+  it("offers two things to do with the body: keep it or search", () => {
+    expect(BODY_CHOICES.map((c) => [c.mode, c.label])).toEqual([
+      ["keep", "Keep the body as it is"],
+      ["search", "Search for a better body"],
+    ]);
+    expect(BODY_CHOICES.map((c) => c.tip).join(" ")).not.toMatch(/either way of learning|evolution/i);
   });
 
   it("reads the rounds field: empty means until stopped", () => {

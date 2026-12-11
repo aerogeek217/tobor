@@ -19,7 +19,7 @@ const run = (p: Partial<RunSummary>): RunSummary => ({
   tunes_body: false,
   search: null,
   benchmark: null,
-  learner: "evolution",
+  learner: "reinforcement",
   ...p,
 });
 

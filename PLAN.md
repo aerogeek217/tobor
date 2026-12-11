@@ -318,8 +318,9 @@ Train and Race" and "One screen" below record how the design got here.
   runs the brain shown on every saved course and writes each result onto
   its tile. A pencil beside the robot and beside the course opens its
   editor. "New brain" opens a dialog that chooses what the brain practises
-  on (generated terrain on or off, and which saved courses, as tiles), with
-  advanced settings collapsed.
+  on (generated terrain on or off, and which saved courses, as tiles) and
+  whether to keep the body or search for a better one, with advanced
+  settings collapsed. A new brain always learns step by step.
 - **The arena** always shows the chosen brain, at the chosen generation, on
   the chosen course, and plays as soon as one of them changes. While the
   brain trains it follows the newest generation; picking a saved generation
@@ -1578,18 +1579,18 @@ bodies trained on for as long as the design alone, which is what would show
 whether they are better bodies or only quicker to train. Nothing is built
 for this step.
 
-**After the steps: one learner in the interface (to build).** The five
+**After the steps: one learner in the interface (built).** The five
 steps are measured and none overturned the step-by-step learner's lead, so,
 as the direction above says, the evolution strategy leaves the interface.
 
 - **A new brain always learns step by step.** The new-brain dialog loses
   its choice of how to learn, the variations-per-generation setting and the
-  advanced settings that belong to evolution only. The step-by-step
-  settings stay where they are.
+  advanced settings that belong to evolution only. The main step-by-step
+  settings sit under "Learning"; the rest stay under Advanced.
 - **The body: keep it, or search.** "Tune its proportions" goes as a choice
   of its own, since it needed evolution. The body search's "what may
   change" gets a "Proportions only" shortcut that leaves only "Resize a
-  part" on.
+  part" on; pressing it again puts back what was ticked before.
 - **Brains already trained by evolution stay usable.** They open, play,
   show their charts and any tuned body, and can train more, by evolution as
   before. They carry an "evolution" tag; step by step is no longer called

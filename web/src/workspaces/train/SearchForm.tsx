@@ -5,15 +5,14 @@
 // picture), the limits on the whole body, extra parts, and an optional number
 // of rounds. Explanations are tooltips.
 import { useMemo, useState } from "react";
-import type { BodySearchConfig, RobotSpec } from "../../api/types";
+import type { BodySearchConfig, RobotSpec, StructureChanges } from "../../api/types";
 import { LIMITS } from "../../api/types";
 import { NumberField, Switch } from "../../components/fields";
 import { InfoTip, Tip } from "../../components/Tip";
-import { bodyStats, mirrorMaps, mirrorPairs } from "../../model/body";
+import { bodyStats, MAX_BODY_BUDGET, mirrorMaps, mirrorPairs } from "../../model/body";
 import { formatAmount, partWord } from "../../model/bodyCompare";
 import { BodyPicture } from "./BodyPicture";
-import { BudgetRow } from "./BodyTuningPart";
-import { CHANGE_SWITCHES, MAX_SEARCH_GRACE, MAX_SEARCH_VARIANTS, MAX_STAGE_GENERATIONS } from "./searchModel";
+import { CHANGE_SWITCHES, FALLBACK_SEARCH_DEFAULTS, isProportionsOnly, MAX_SEARCH_GRACE, MAX_SEARCH_VARIANTS, MAX_STAGE_GENERATIONS, proportionsOnly } from "./searchModel";
 import { MAX_EVAL_TRIES } from "./tries";
 
 /** The rounds field as text: empty = until stopped. */
@@ -28,14 +27,29 @@ export function SearchSettings({
   onChange,
   rounds,
   onRounds,
+  defaultChanges = FALLBACK_SEARCH_DEFAULTS.changes,
 }: {
   robot: RobotSpec;
   search: BodySearchConfig;
   onChange(s: BodySearchConfig): void;
   rounds: string;
   onRounds(text: string): void;
+  /** What "Proportions only" goes back to when nothing else was ticked before it. */
+  defaultChanges?: StructureChanges;
 }) {
   const [hoverPair, setHoverPair] = useState<[number, number] | null>(null);
+  // The ticks before "Proportions only", so pressing it again puts them back.
+  const [before, setBefore] = useState<StructureChanges | null>(null);
+  const onlyResize = isProportionsOnly(search.changes);
+  const toggleProportions = () => {
+    if (onlyResize) {
+      onChange({ ...search, changes: { ...(before && !isProportionsOnly(before) ? before : defaultChanges) } });
+      setBefore(null);
+    } else {
+      setBefore({ ...search.changes });
+      onChange({ ...search, changes: proportionsOnly() });
+    }
+  };
   const pairs = useMemo(() => (search.mirror ? mirrorPairs(robot) : []), [robot, search.mirror]);
   const maps = useMemo(() => mirrorMaps(robot, pairs), [robot, pairs]);
   const design = useMemo(() => bodyStats(robot), [robot]);
@@ -93,7 +107,14 @@ export function SearchSettings({
       </div>
 
       <div className="field" style={{ marginTop: 10 }}>
-        <span className="label">what may change</span>
+        <span className="label">
+          what may change
+          <Tip text={onlyResize ? "Put back the kinds of change ticked before" : "Only resize parts: longer or shorter, thicker or thinner. Nothing is added, removed, split or copied."}>
+            <button type="button" className={`chip-toggle inline-btn${onlyResize ? " on" : ""}`} aria-pressed={onlyResize} onClick={toggleProportions}>
+              Proportions only
+            </button>
+          </Tip>
+        </span>
         <div className="chip-list">
           {CHANGE_SWITCHES.map((s) => (
             <Tip key={s.key} text={s.help}>
@@ -179,5 +200,18 @@ export function SearchSettings({
         </div>
       </div>
     </div>
+  );
+}
+
+export function BudgetRow({ label, value, onChange, readout, tip }: { label: string; value: number; onChange(v: number): void; readout: string; tip: string }) {
+  return (
+    <>
+      <span className="budget-label">
+        {label}
+        <InfoTip text={tip} />
+      </span>
+      <NumberField value={value} onChange={onChange} min={1} max={MAX_BODY_BUDGET} step={0.05} precision={2} unit="×" />
+      <span className="budget-readout mono">{readout}</span>
+    </>
   );
 }

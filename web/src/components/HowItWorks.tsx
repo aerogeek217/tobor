@@ -63,7 +63,7 @@ export function HowItWorks({ onClose }: { onClose(): void }) {
             A <b>brain</b> is a small neural network: sensors in, motors out.
           </li>
           <li>
-            It improves in <b>generations</b>, by evolution or step by step.
+            It improves in <b>generations</b>: each one it makes a set of attempts, then learns from every moment of them.
           </li>
           <li>
             Every few generations the best brain is tested on <b>new courses</b> it never practised on.

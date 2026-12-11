@@ -2636,7 +2636,7 @@ input[type="range"] {
   font: 10px var(--mono);
   color: var(--cool);
 }
-/* How a brain learned, when it was not evolution. */
+/* "evolution" on a brain trained the earlier way. */
 .learner-tag {
   font: 10px var(--mono);
   color: var(--text-2);
@@ -2645,11 +2645,11 @@ input[type="range"] {
   padding: 0 5px;
   white-space: nowrap;
 }
-.needs-tag {
-  font: 400 11px var(--mono);
-  color: var(--text-2);
+.pk-row-sub .learner-tag {
+  margin-left: 6px;
+  vertical-align: 1px;
 }
-/* "How it learns": two options side by side, one line of explanation each. */
+/* "The body": two options side by side, one line of explanation each. */
 .learn-choice {
   display: grid;
   grid-template-columns: 1fr 1fr;

@@ -1,7 +1,7 @@
 # Tobor
 
 A 2D side-view robot sandbox. Build a robot from bones, joints and motors,
-draw terrain with a start and a goal, and let an evolution strategy train a
+draw terrain with a start and a goal, and let reinforcement learning train a
 neural-network brain to cross it — and courses it has never seen.
 
 The design and the reasoning behind it are in [PLAN.md](PLAN.md).
@@ -42,14 +42,15 @@ its brains, and a course. The choices are remembered between visits.
    can train any of them more later. One brain trains at a time.
    Generated terrain can include moving platforms, seesaws and loose
    things; these kinds are off unless you tick them.
-   Switch on "Tune the body" to let training also adjust the robot's
-   proportions (bone lengths, thickness, weight, motors, joint limits,
-   sensors) within limits you set. The parts themselves never change, and
-   the tuned body can be saved as a new robot.
+   A new brain learns step by step: every generation it makes a set of
+   attempts with small random nudges and learns from every moment of them.
+   Brains trained earlier by evolution carry an "evolution" tag; they still
+   play and can be trained more, by evolution as before.
    Each test course is tried several times (5 by default, set in the form),
    and the score is the share of tries that reach the goal.
    Choose "Search for a better body" to train several changed copies of the
    robot side by side, your design among them, and compare them round by round.
+   "Proportions only" limits the search to resizing parts.
    A body you like can be adopted as a new robot that arrives with its brain.
 2. **Watch** — the arena always shows the chosen brain on the chosen course:
    a saved course from the tiles in the course picker, or random terrain. It
@@ -193,8 +194,8 @@ and its scores), `summary.json`, and one ordinary run folder per body under
 `--tries`), run settings with `--set` as for a run.
 
 To let the run tune the body's proportions as well as the brain, add
-`--tune-body` (the default tuning, as in the browser); change its settings
-with `--set body.FIELD=...`:
+`--tune-body` (the default tuning; this needs evolution, the command line's
+default learner); change its settings with `--set body.FIELD=...`:
 
 ```powershell
 cargo run --release -p tobor-train -- --robot presets/robots/walker.json --courses-dir presets/courses --tune-body --set body.range=0.5 --set body.locked_parts=[1] --generations 120

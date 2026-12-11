@@ -1,40 +1,19 @@
 // The words the interface uses for each way a brain learns (`LearnerKind`).
-// Evolution trains a population of variations; step by step trains one brain
-// that makes nudged attempts. The screens are the same for both: only these
-// words change. Pure, so the choices can be tested.
+// A new brain always learns step by step: one brain that makes nudged
+// attempts. Brains trained earlier by evolution (a population of variations)
+// keep their own words. The screens are the same for both: only these words
+// change. Pure, so they can be tested.
 import type { LearnerKind } from "../../api/types";
 
-export interface LearnerChoice {
-  kind: LearnerKind;
-  /** The option's name in "How it learns". */
-  label: string;
-  /** One line under the name. */
-  line: string;
-  /** The tooltip: what it does, in more words. */
-  tip: string;
-}
-
-export const LEARNER_CHOICES: LearnerChoice[] = [
-  {
-    kind: "evolution",
-    label: "By evolution",
-    line: "Many variations of the brain try the course; the brain moves toward the ones that did better.",
-    tip: "Every generation, many slightly different variations of the brain each try every practice course. Each attempt gets one score, and the brain is moved toward the variations that scored higher. Works well for most robots, and can also tune the body.",
-  },
-  {
-    kind: "reinforcement",
-    label: "Step by step",
-    line: "One brain tries with small random nudges and learns from what happened at every moment.",
-    tip: "Every generation, the brain makes a number of attempts with small random nudges added to its motor commands. Then it learns from what happened at every moment of those attempts: commands that turned out better than expected become more likely. It gets much more to learn from per attempt than evolution does, which can help a robot that has stopped improving. It cannot tune the body.",
-  },
-];
-
-/** How it learned, as a tag on a brain; null for evolution (the default, not called out). */
+/**
+ * How it learned, as a tag on a brain: "evolution" for a brain trained the
+ * earlier way; null for step by step, the only way a new brain learns.
+ */
 export function learnerTag(kind: LearnerKind | undefined | null): { text: string; tip: string } | null {
-  if (kind !== "reinforcement") return null;
+  if (kind !== "evolution") return null;
   return {
-    text: "step by step",
-    tip: "Trained step by step: one brain learned from attempts with small random nudges, at every moment, instead of by evolution.",
+    text: "evolution",
+    tip: "Trained the earlier way, by evolution: many variations of the brain tried the courses and the brain moved toward the ones that did better.",
   };
 }
 

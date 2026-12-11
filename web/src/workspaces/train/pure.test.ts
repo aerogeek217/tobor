@@ -98,7 +98,6 @@ describe("config form", () => {
       ...FALLBACK_TRAIN_DEFAULTS,
       seed: 77,
       brain: { hidden: [64, 16, 8], clock_hz: 2.25 },
-      population: 128,
       terrain: { ...FALLBACK_TRAIN_DEFAULTS.terrain, features: ["flat", "gap", "stairs"], auto_curriculum: false, start_difficulty: 0.3 },
       use_library_courses: false,
       fitness: { finish_bonus: 2, speed_bonus: 0.1, effort_penalty: 0.2, fall_penalty: 0.4, posture_penalty: 0, slip_penalty: 3.5, smoothness_penalty: 0.25 },
@@ -146,11 +145,11 @@ describe("config form", () => {
   it("edits flow into the config, rounding integer fields", () => {
     const f = toForm(FALLBACK_TRAIN_DEFAULTS);
     f.numbers.eval_every = 4.6;
-    f.numbers.sigma = 0.05;
+    f.numbers.clock_hz = 2;
     f.hidden = "16 x 16";
     const c = fromForm(f, FALLBACK_TRAIN_DEFAULTS);
     expect(c.eval_every).toBe(5);
-    expect(c.sigma).toBe(0.05);
+    expect(c.brain.clock_hz).toBe(2);
     expect(c.brain.hidden).toEqual([16, 16]);
   });
 
@@ -161,9 +160,8 @@ describe("config form", () => {
     expect(parseHidden("0")).toBeNull();
     const f = toForm(FALLBACK_TRAIN_DEFAULTS);
     expect(validateForm(f)).toEqual([]);
-    f.population = 33;
     f.hidden = "q";
-    expect(validateForm(f).map((p) => p.field)).toEqual(["population", "hidden"]);
+    expect(validateForm(f).map((p) => p.field)).toEqual(["hidden"]);
     expect(() => fromForm(f, FALLBACK_TRAIN_DEFAULTS)).toThrow();
   });
 

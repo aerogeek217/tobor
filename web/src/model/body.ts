@@ -1,6 +1,6 @@
-// Body tuning helpers shared by the interface, the local backend and the mock
-// server: the design's size (`BodyStats`), mirror-image pairs, closed loops,
-// and an approximate `BodyPlan` for when the server cannot answer. The server
+// Body helpers shared by the interface and the mock server: the design's size
+// (`BodyStats`), mirror-image pairs, closed loops, and an approximate
+// `BodyPlan` (body tuning, which only brains trained by evolution used). The server
 // (crates/morph) is authoritative; everything here only has to be close.
 import type { BodyPlan, BodyStats, BodyTuning, JointSpec, PartShape, RobotSpec, SensorSpec, Vec2 } from "../api/types";
 import { robotBounds, robotMass, shapeCenter } from "./robot";
@@ -282,7 +282,7 @@ export function bodyValues(r: RobotSpec, t: BodyTuning, pairs: Array<[number, nu
   return out;
 }
 
-/** An approximate `BodyPlan`, for the local backend (and the mock server). */
+/** An approximate `BodyPlan`, for the mock server. */
 export function estimateBodyPlan(r: RobotSpec, t: BodyTuning): BodyPlan {
   const pairs = t.mirror ? mirrorPairs(r) : [];
   return {

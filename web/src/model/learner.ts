@@ -1,5 +1,6 @@
-// The two ways a brain can be trained (`Learner`, crates/model/src/train.rs):
-// the fallback copy of the step-by-step settings, their limits
+// The two ways a brain can be trained (`Learner`, crates/model/src/train.rs;
+// a new brain always learns step by step, evolution is for brains trained
+// earlier): the fallback copy of the step-by-step settings, their limits
 // (crates/model/src/validate.rs) and the checks the interface makes before a
 // run starts. Pure, shared by the new-brain dialog, the mock server and tests.
 import type { Learner, LearnerKind, ReinforcementConfig } from "../api/types";
@@ -53,7 +54,7 @@ const inRange = (v: number, lo: number, hi: number) => finite(v) && v >= lo && v
 /**
  * The checks `validate_train_config` makes on the step-by-step settings, in
  * the interface's words. `tunesBody` adds the rule that body tuning needs
- * evolution (the dialog prevents it; a hand-made config could still have it).
+ * evolution (the dialog never sends it; a hand-made config could still have it).
  */
 export function validateReinforcement(s: ReinforcementConfig, tunesBody = false): LearnerProblem[] {
   const p: LearnerProblem[] = [];
