@@ -401,6 +401,8 @@ fn the_reward_experiment_is_off_by_default_and_kept_in_checkpoints() {
         flat_finish: true,
         contact_slip: Some(0.1),
         flight_penalty: 0.05,
+        excess_cost: 1.0,
+        contact_slip_max: Some(10.0),
     };
     let mut on = Trainer::new("x", robot("rover"), rl_config(), library()).unwrap();
     on.set_reward_experiment(e);
@@ -461,4 +463,78 @@ fn the_speed_cap_and_flat_finish_change_the_feedback_as_documented() {
     if ep.result().reached {
         assert_eq!(fb.terms.finish_raw, 1.0, "no speed bonus with a flat finish");
     }
+}
+
+#[test]
+fn the_excess_cost_and_the_slip_ceiling_change_the_feedback_as_documented() {
+    use tobor_train::reinforce::{FEEDBACK_SCALE, RewardExperiment};
+    let r = robot("rover");
+    let course = preset_course("flat-run");
+    let brain = BrainSpec::default();
+    let rbp = tobor_sim::RobotBlueprint::new(&r, &brain).unwrap();
+    let cbp = tobor_sim::CourseBlueprint::new(&course).unwrap();
+    let w = FitnessWeights {
+        finish_bonus: 1.0,
+        speed_bonus: 0.5,
+        effort_penalty: 0.0,
+        fall_penalty: 0.1,
+        posture_penalty: 0.0,
+        slip_penalty: 1.0,
+        smoothness_penalty: 0.0,
+    };
+    let opts = tobor_sim::EpisodeOptions {
+        seed: 0,
+        randomization: Randomization::NONE,
+        max_secs: 20.0,
+        terminate: true,
+    };
+    let cap = 0.05f32;
+    // One attempt: the feedback of every tick with that tick's progress.
+    let attempt = |e: RewardExperiment| {
+        let mut ep = tobor_sim::Episode::new(&rbp, &cbp, &opts);
+        let mut fb = Feedback::with_experiment(&ep, w, 20.0, e, r.scale());
+        let actions = vec![1.0; ep.n_outputs()];
+        let mut out = Vec::new();
+        let mut p = ep.progress();
+        loop {
+            let end = ep.step(&actions);
+            let f = fb.tick(&ep, end, &actions);
+            out.push((f, (ep.progress() - p).max(0.0) as f64));
+            p = ep.progress();
+            if end.is_some() {
+                break;
+            }
+        }
+        (out, fb.terms, ep.start_goal_distance())
+    };
+    let capped = RewardExperiment {
+        speed_cap: Some(cap),
+        flat_finish: true,
+        contact_slip: Some(0.01),
+        ..RewardExperiment::default()
+    };
+    let (a, ta, dist) = attempt(capped);
+    let (b, tb, _) = attempt(RewardExperiment {
+        excess_cost: 1.0,
+        ..capped
+    });
+    assert_eq!(a.len(), b.len());
+    let max_dp = cap as f64 * speed_ref(r.scale()) as f64 / 60.0 / dist as f64;
+    let mut excess = 0.0;
+    for ((fa, dp), (fb, _)) in a.iter().zip(&b) {
+        let x = (dp - max_dp).max(0.0);
+        excess += x;
+        // The cost is the excess itself (before the feedback scale).
+        assert!(((fa - fb) as f64 - x * FEEDBACK_SCALE as f64).abs() < 1e-4);
+    }
+    assert!(excess > 0.0, "full throttle exceeds the cap");
+    assert!((tb.excess - excess).abs() < 1e-6);
+    assert_eq!(ta.excess, 0.0);
+    // Without the ceiling at 1 the slip term costs at least as much.
+    let (_, tc, _) = attempt(RewardExperiment {
+        contact_slip_max: Some(1e9),
+        ..capped
+    });
+    assert!(tc.gait_split[1] >= ta.gait_split[1] - 1e-12);
+    assert!(tc.progress <= ta.progress + 1e-12);
 }

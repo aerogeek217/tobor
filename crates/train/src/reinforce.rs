@@ -168,6 +168,9 @@ pub struct FeedbackTerms {
     /// [`RewardExperiment::flight_penalty`] × seconds with nothing touching
     /// (0 with the experiment off).
     pub flight: f64,
+    /// [`RewardExperiment::excess_cost`] × progress beyond the speed cap
+    /// (0 with the experiment off).
+    pub excess: f64,
 }
 
 /// Experimental reward terms for the reinforcement learner (not part of
@@ -194,6 +197,13 @@ pub struct RewardExperiment {
     /// Subtracted for every second in which no part touches the ground
     /// (before [`FEEDBACK_SCALE`]). 0: off.
     pub flight_penalty: f32,
+    /// With `speed_cap`: progress beyond the cap is not merely unpaid but
+    /// costs `excess_cost` per unit (`Δp_t − cap`, not divided by the gait
+    /// divisor), so at 1 the per-tick reward peaks at the cap speed. 0: off.
+    pub excess_cost: f32,
+    /// Ceiling of the contact-speed slip term `s_t` (with `contact_slip`).
+    /// `None`: 1, as before; a large value keeps the slope while skating.
+    pub contact_slip_max: Option<f32>,
 }
 
 impl RewardExperiment {
@@ -217,12 +227,14 @@ impl FeedbackTerms {
         self.raw_progress += o.raw_progress;
         self.weighted_divisor += o.weighted_divisor;
         self.flight += o.flight;
+        self.excess += o.excess;
     }
 
     /// The total (before [`FEEDBACK_SCALE`]).
     pub fn total(&self) -> f64 {
         let t = self.progress - self.effort + self.finish - self.fall;
-        if self.flight != 0.0 { t - self.flight } else { t }
+        let t = if self.flight != 0.0 { t - self.flight } else { t };
+        if self.excess != 0.0 { t - self.excess } else { t }
     }
 }
 
@@ -297,7 +309,13 @@ impl Feedback {
         let mut t = FeedbackTerms::default();
         // Experimental: progress paid only up to the speed cap.
         let dp = match self.exp.speed_cap {
-            Some(cap) => dp.min(cap as f64 * self.vref as f64 / TICK_HZ as f64 / self.dist.max(1e-3) as f64),
+            Some(cap) => {
+                let c = dp.min(cap as f64 * self.vref as f64 / TICK_HZ as f64 / self.dist.max(1e-3) as f64);
+                if self.exp.excess_cost > 0.0 {
+                    t.excess = self.exp.excess_cost as f64 * (dp - c);
+                }
+                c
+            }
             None => dp,
         };
         if self.exp.flight_penalty > 0.0 && !ep.part_contacts().iter().any(|&c| c) {
@@ -305,7 +323,8 @@ impl Feedback {
         }
         if dp > 0.0 {
             let slip = match self.exp.contact_slip {
-                Some(k) => (skated * TICK_HZ as f64 / (k as f64 * self.vref as f64)).min(1.0),
+                Some(k) => (skated * TICK_HZ as f64 / (k as f64 * self.vref as f64))
+                    .min(self.exp.contact_slip_max.map_or(1.0, f64::from)),
                 None => {
                     if self.forward > 0.0 { (self.skated / self.forward).min(1.0) } else { 1.0 }
                 }
@@ -668,5 +687,6 @@ pub(crate) fn mean_terms(attempts: &[Attempt]) -> FeedbackTerms {
         raw_progress: t.raw_progress / n,
         weighted_divisor: t.weighted_divisor / n,
         flight: t.flight / n,
+        excess: t.excess / n,
     }
 }

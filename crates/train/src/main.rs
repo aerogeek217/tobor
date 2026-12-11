@@ -62,9 +62,14 @@ OPTIONS:
   --quiet-evals         print evaluations without per-course detail
   --warm-start FILE     start from this checkpoint's champion instead of an untrained brain
                         (same robot and brain shape; for experiments)
+  --inherit-from FILE   start from this checkpoint's run the way a body-search child does:
+                        --robot may differ (inputs matched by id, new ones at zero weight);
+                        config, curriculum and round count carry over, --set applies to
+                        the parent's config first (for experiments)
   --exp-reward KEY=JSON experimental reward terms of the reinforcement learner (repeatable;
                         not part of the contract): speed_cap=0.2, flat_finish=true,
-                        contact_slip=0.1, flight_penalty=0.05 (kept in its checkpoints)
+                        contact_slip=0.1, flight_penalty=0.05, excess_cost=1,
+                        contact_slip_max=1e9 (kept in its checkpoints)
   --until-practised K   stop once the champion has finished every course it practises on
                         at K evaluations in a row
 
@@ -89,6 +94,7 @@ struct Args {
     quiet_evals: bool,
     until_practised: Option<u32>,
     warm_start: Option<PathBuf>,
+    inherit_from: Option<PathBuf>,
     exp_reward: Vec<(String, String)>,
 }
 
@@ -112,6 +118,7 @@ fn parse_args() -> Args {
         quiet_evals: false,
         until_practised: None,
         warm_start: None,
+        inherit_from: None,
         exp_reward: Vec::new(),
     };
     let mut it = std::env::args().skip(1);
@@ -174,6 +181,7 @@ fn parse_args() -> Args {
             "--quiet-evals" => a.quiet_evals = true,
             "--until-practised" => a.until_practised = Some(num(val()) as u32),
             "--warm-start" => a.warm_start = Some(val().into()),
+            "--inherit-from" => a.inherit_from = Some(val().into()),
             "--exp-reward" => {
                 let s = val();
                 let (k, v) = s.split_once('=').unwrap_or_else(|| die("--exp-reward needs KEY=JSON"));
@@ -1309,6 +1317,41 @@ fn main() {
         let t = Trainer::restore(cp, library).unwrap_or_else(|e| die(e.to_string()));
         truncate_history(&dir.join("history.jsonl"), t.generation());
         (t, dir.clone(), false)
+    } else if let Some(p) = &args.inherit_from {
+        let robot_path = args.robot.as_deref().unwrap_or_else(|| die("--inherit-from needs --robot"));
+        let robot: RobotSpec = read_json(robot_path);
+        let mut cp: Checkpoint = read_json(p);
+        if args.config.is_some() || !args.sets.is_empty() {
+            let config = build_config(cp.config().clone(), args.config.as_deref(), &args.sets);
+            let mut v = serde_json::to_value(&cp).expect("serialisable");
+            v["config"] = serde_json::to_value(config).expect("serialisable");
+            cp = serde_json::from_value(v).unwrap_or_else(|e| die(format!("--inherit-from: {e}")));
+        }
+        let library = match &args.courses_dir {
+            Some(d) => load_courses(d),
+            None => {
+                let lp = p.parent().map(|d| d.join("library.json"));
+                match lp {
+                    Some(lp) if lp.exists() => read_json(&lp),
+                    _ => Vec::new(),
+                }
+            }
+        };
+        let parent = Trainer::restore(cp, library.clone()).unwrap_or_else(|e| die(e.to_string()));
+        let run_id = args.run_id.clone().unwrap_or_else(|| format!("{}-inherit", robot.id));
+        let out = args
+            .out
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("target/train-runs").join(&run_id));
+        fs::create_dir_all(&out).unwrap_or_else(|e| die(format!("cannot create {}: {e}", out.display())));
+        let _ = fs::remove_file(out.join("history.jsonl"));
+        write_json(&out.join("config.json"), parent.config());
+        write_json(&out.join("robot.json"), &robot);
+        write_json(&out.join("library.json"), &library);
+        let mut t = Trainer::inherit(&run_id, robot, &parent, library).unwrap_or_else(|e| die(e.to_string()));
+        t.set_reward_experiment(parent.reward_experiment());
+        eprintln!("inherited from {} at round {}", p.display(), t.generation());
+        (t, out, true)
     } else {
         let robot_path = args.robot.as_deref().unwrap_or_else(|| die("--robot is required (see --help)"));
         let robot: RobotSpec = read_json(robot_path);
@@ -1339,7 +1382,7 @@ fn main() {
         for (k, j) in &args.exp_reward {
             let x: serde_json::Value = serde_json::from_str(j).unwrap_or_else(|e| die(format!("--exp-reward {k}: {e}")));
             if v.get(k).is_none() {
-                die(format!("unknown --exp-reward key {k} (speed_cap, flat_finish, contact_slip, flight_penalty)"));
+                die(format!("unknown --exp-reward key {k} (speed_cap, flat_finish, contact_slip, flight_penalty, excess_cost, contact_slip_max)"));
             }
             v[k] = x;
         }

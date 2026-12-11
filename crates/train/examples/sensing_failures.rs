@@ -498,5 +498,77 @@ fn main() {
             mean(|x| x.2)
         );
     }
+
+    // 3. Every gap approached, finished tries included: crossed or not, and
+    // how early its far edge was first seen before the take-off.
+    let mut approached = 0u32;
+    let mut crossed_n = 0u32;
+    let mut largest: f32 = 0.0;
+    let mut smallest_failed = f32::INFINITY;
+    let mut leads: Vec<f32> = Vec::new();
+    let mut aheads: Vec<f32> = Vec::new();
+    let mut unseen = 0u32;
+    // Gap widths (heights) in bins of 0.25: [approached, crossed].
+    let mut bins: std::collections::BTreeMap<u32, [u32; 2]> = Default::default();
+    for (i, _, o) in &runs {
+        let lay = tobor_terrain::generate_layout(&vp[*i], &tuning);
+        let ticks = &o.ticks;
+        let reach = ticks.iter().map(|x| x.front_x).fold(f32::NEG_INFINITY, f32::max);
+        for ob in lay.obstacles.iter().filter(|ob| matches!(ob.feature, TerrainFeature::Gap)) {
+            if reach < ob.x_start - 0.3 * h {
+                continue;
+            }
+            approached += 1;
+            let land = ticks.iter().position(|x| x.foot_touch_x.is_some_and(|fx| fx >= ob.x_end));
+            let crossed = land.is_some() || (o.reached && o.final_x > ob.x_end);
+            let w = ob.size / h;
+            let b = bins.entry((w / 0.25) as u32).or_default();
+            b[0] += 1;
+            if crossed {
+                crossed_n += 1;
+                largest = largest.max(w);
+                b[1] += 1;
+            } else {
+                smallest_failed = smallest_failed.min(w);
+            }
+            let upto = land.unwrap_or(ticks.len());
+            let Some(td) = (0..upto)
+                .rev()
+                .find(|&j| ticks[j].foot_touch_x.is_some_and(|x| x < ob.x_start + 0.02 * h))
+            else {
+                continue;
+            };
+            let (lo, hi) = (ob.x_end - 0.05 * h, ob.x_end + 0.3 * h);
+            match ticks[..=td]
+                .iter()
+                .position(|x| x.hits.iter().any(|hh| hh.is_some_and(|(x, _)| x >= lo && x <= hi)))
+            {
+                Some(j) => {
+                    leads.push(ticks[td].t - ticks[j].t);
+                    aheads.push((ob.x_start - ticks[j].front_x) / h);
+                }
+                None => unseen += 1,
+            }
+        }
+    }
+    let med = |v: &mut Vec<f32>| {
+        v.sort_by(f32::total_cmp);
+        if v.is_empty() { f32::NAN } else { v[v.len() / 2] }
+    };
+    let n_leads = leads.len();
+    println!(
+        "\nGAPS approached {approached}, crossed {crossed_n}; largest crossed {largest:.2} h; smallest not crossed {:.2} h",
+        smallest_failed
+    );
+    println!(
+        "GAPS far edge first seen {:.2} s before take-off (median of {n_leads}), with the gap starting {:.2} h ahead of the front foot (median); not seen before take-off: {unseen}",
+        med(&mut leads),
+        med(&mut aheads)
+    );
+    let bins_s: Vec<String> = bins
+        .iter()
+        .map(|(k, v)| format!("{:.2}-{:.2}h {}/{}", *k as f32 * 0.25, (*k + 1) as f32 * 0.25, v[1], v[0]))
+        .collect();
+    println!("GAPS crossed/approached by width: {}", bins_s.join(", "));
     let _ = TICK_HZ;
 }
