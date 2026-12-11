@@ -9,7 +9,6 @@ import { useApp, selectServerReady } from "../../state/appStore";
 import { editRobotCopy } from "../../state/editor";
 import { formatDuration, formatFactor, formatRate, latestGen, realTimeFactor } from "./runModel";
 import { activeRun, useTrain, type TrainSync } from "./trainStore";
-import { raceIt } from "./links";
 import { learnerTag, learnerWords } from "./learnerWords";
 import { useSearch } from "./searchStore";
 import { activeSearch } from "./searchModel";
@@ -140,11 +139,6 @@ export function RunHeader({ run, sync }: { run: RunDetail; sync: TrainSync }) {
             </button>
           </Tip>
         )}
-        <Tip text="Race this robot with this brain">
-          <button className="btn small" onClick={() => raceIt(s.robot_id, s.id)}>
-            Race it ›
-          </button>
-        </Tip>
         <Tip text="Open the body this brain was trained on in the robot editor as a new, unsaved robot (the saved robot is not touched)">
           <button className="btn small ghost" onClick={() => editRobotCopy(run.robot, `${run.robot.name} (from training)`)}>
             Edit a copy of this body

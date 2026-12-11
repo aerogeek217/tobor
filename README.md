@@ -27,12 +27,12 @@ Your robots, courses and trained brains are stored in `./data`; the
 starter robots and courses come from `./presets`. A new library starts with
 all of them. A starter robot or course your library does not have (one added
 in a later version, or one you deleted) can be added from the "New robot"
-menu in the robot picker or the "New course" menu in Race.
+menu in the robot picker or from the course picker.
 
 ## Use
 
-There are two tabs, each with its own robot (and Race its own course),
-remembered between visits:
+There is one screen. A row of pickers chooses what is on it: a robot, one of
+its brains, and a course. The choices are remembered between visits.
 
 1. **Train** — pick a robot and one of its brains, or start a new brain. You choose what it
    practises on: generated terrain (fresh every generation, so it learns to
@@ -51,10 +51,16 @@ remembered between visits:
    Choose "Search for a better body" to train several changed copies of the
    robot side by side, your design among them, and compare them round by round.
    A body you like can be adopted as a new robot that arrives with its brain.
-2. **Race** — pick a robot, a brain and a saved course (or random terrain),
-   then Go. "Try them all" runs the brain on every saved course.
+2. **Watch** — the arena always shows the chosen brain on the chosen course:
+   a saved course from the tiles in the course picker, or random terrain. It
+   plays as soon as you change a choice. While a brain trains, the arena
+   follows its newest generation; pick any saved generation (the generation
+   chip in Play, the timeline in Lab) to hold and watch that one while
+   training carries on, and "Newest" to follow again. "Try them all" in the
+   course picker runs the brain on every saved course and writes each result
+   onto its tile.
 
-The Play | Lab switch in the top bar applies to both tabs. Play is for
+The Play | Lab switch in the top bar chooses the view. Play is for
 watching and deciding what to do next: a large arena, how many new courses
 the brain finishes every time, sometimes or never, and the next step. Lab
 shows every number: the full playback controls, the latest evaluation as a
@@ -65,10 +71,10 @@ Robots and courses are made and changed in their editors, opened from the
 pickers: the pencil edits one, "New robot" or "New course" starts one (blank
 or a starter). The robot editor designs a body and test drives it; the course
 editor draws terrain with a start, a goal and moving parts (a bar, ball or box
-that slides, turns, swings on a pivot or lies loose). Save, and both tabs use
-the new version. Training runs in the background (the top bar shows it); what
-moves in the arena is always a replay of a saved brain. "?" in the top bar
-gives the overview.
+that slides, turns, swings on a pivot or lies loose). Save, and the screen
+uses the new version. Training runs in the background (the top bar shows it);
+what moves in the arena is always a recorded attempt by a saved brain. "?" in
+the top bar gives the overview.
 
 Server options: `--port N`, `--data-dir DIR`, `--presets-dir DIR`,
 `--web-dir DIR`.

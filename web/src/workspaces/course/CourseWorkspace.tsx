@@ -242,8 +242,8 @@ function GeneratePanel() {
   const toast = useApp((s) => s.toast);
   const [seed, setSeed] = useState(1);
   const [difficulty, setDifficulty] = useState(0.4);
-  // Scaled to Race's robot to begin with.
-  const [robotId, setRobotId] = useState(() => resolveRobotId(useSelections.getState().race.robotId, useApp.getState().robots) ?? "");
+  // Scaled to the chosen robot to begin with.
+  const [robotId, setRobotId] = useState(() => resolveRobotId(useSelections.getState().robotId, useApp.getState().robots) ?? "");
   const [length, setLength] = useState(30);
   const [features, setFeatures] = useState<TerrainFeature[]>(STATIC_TERRAIN_FEATURES.slice());
   const [busy, setBusy] = useState(false);

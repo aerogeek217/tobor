@@ -1,13 +1,11 @@
-// App-wide state: the tab (Train or Race), the editor open over it, backend
-// mode, library lists, WebSocket status, toasts.
+// App-wide state: the editor open over the screen, backend mode, library
+// lists, WebSocket status, toasts.
 import { create } from "zustand";
 import type { CourseSpec, RobotSpec } from "../api/types";
 import { BackendError, detectBackend, type Backend, type BackendKind } from "../api/backend";
 import { WsClient, type HelloMsg, type WsStatus } from "../api/wsClient";
 
-/** The two tabs. */
-export type Workspace = "train" | "race";
-/** A full-screen editor opened from a picker, over the tab it was opened from. */
+/** A full-screen editor opened from a picker, over the screen. */
 export type EditorKind = "robot" | "course";
 
 export interface Toast {
@@ -17,7 +15,6 @@ export interface Toast {
 }
 
 export interface AppState {
-  workspace: Workspace;
   backend: Backend | null;
   backendKind: BackendKind | "probing";
   robots: RobotSpec[];
@@ -29,25 +26,15 @@ export interface AppState {
   hello: HelloMsg | null;
   versionMismatch: string | null;
   toasts: Toast[];
-  /** The editor open over the tab, if any (see state/editor.ts). */
+  /** The editor open over the screen, if any (see state/editor.ts). */
   editor: EditorKind | null;
 
   init(): Promise<void>;
   reprobe(): Promise<void>;
-  setWorkspace(w: Workspace): void;
   refreshLibrary(): Promise<void>;
   toast(text: string, kind?: Toast["kind"]): void;
   dismissToast(id: number): void;
   set(p: Partial<AppState>): void;
-}
-
-const TAB_KEY = "tobor.tab";
-function readTab(): Workspace {
-  try {
-    return globalThis.localStorage?.getItem(TAB_KEY) === "race" ? "race" : "train";
-  } catch {
-    return "train";
-  }
 }
 
 /** The one WebSocket connection, shared by every workspace. */
@@ -67,7 +54,6 @@ let toastSeq = 1;
 let initDone = false;
 
 export const useApp = create<AppState>()((set, get) => ({
-  workspace: readTab(),
   backend: null,
   backendKind: "probing",
   robots: [],
@@ -106,15 +92,6 @@ export const useApp = create<AppState>()((set, get) => ({
     set({ backend, backendKind: backend.kind });
     if (prev === "local" && backend.kind === "server") get().toast("Server found: library now saved on the server.", "ok");
     await get().refreshLibrary();
-  },
-
-  setWorkspace: (workspace) => {
-    try {
-      globalThis.localStorage?.setItem(TAB_KEY, workspace);
-    } catch {
-      /* private mode */
-    }
-    set({ workspace });
   },
 
   async refreshLibrary() {

@@ -1,7 +1,7 @@
 // The robot and course editors are full-screen sub-screens opened from a
 // picker: the pencil edits a saved robot or course, "New robot" / "New
 // course" starts one (blank, or a starter that is not in the library). The
-// editor sits over the tab it was opened from; Back returns there. Leaving
+// editor sits over the screen it was opened from; Back returns there. Leaving
 // with unsaved changes asks first: save, discard, or stay.
 import { create } from "zustand";
 import type { CourseSpec, RobotSpec } from "../api/types";
@@ -20,7 +20,7 @@ import {
   saveCourse,
   saveRobot,
 } from "./library";
-import { setRaceCourse, setRaceRobot, setTrainRobot, useSelections } from "./selections";
+import { setCourse, setRobot, useSelections } from "./selections";
 import { clone, emptyRobot, newCourseId, newRobotId } from "../model/robot";
 import { emptyCourse } from "../model/course";
 import { withMovers } from "../model/movers";
@@ -57,8 +57,8 @@ function loadRobot(r: RobotSpec, saved: boolean): void {
 
 function loadCourse(c: CourseSpec, saved: boolean): void {
   useCourseEditor.getState().load(withMovers(c), saved);
-  // The scale reference starts as Race's robot.
-  const silhouetteId = useSelections.getState().race.robotId ?? "";
+  // The scale reference starts as the chosen robot.
+  const silhouetteId = useSelections.getState().robotId ?? "";
   useCourseEditor.setState({ selection: [], moverSelection: [], serverIssues: [], silhouetteId, previewing: false });
 }
 
@@ -94,7 +94,7 @@ export async function addStarterRobot(robot: RobotSpec): Promise<boolean> {
     return false;
   }
   if (!(await editRobot(robot.id))) return false;
-  openedSaved = false; // new to the library: picked in the tab on the way out
+  openedSaved = false; // new to the library: chosen on the way out
   return true;
 }
 
@@ -193,8 +193,8 @@ export async function settleChanges(): Promise<boolean> {
 }
 
 /**
- * Back to the tab the editor was opened from, asking first about unsaved
- * changes. A robot or course new to the library becomes that tab's choice.
+ * Back to the screen, asking first about unsaved changes. A robot or course
+ * new to the library becomes the chosen one.
  * Resolves true when the editor closed.
  */
 export async function leaveEditor(): Promise<boolean> {
@@ -209,9 +209,8 @@ function closeEditor(kind: EditorKind): void {
   const id = doc(kind).history.present.id;
   const saved = kind === "robot" ? app().robots.some((r) => r.id === id) : app().courses.some((c) => c.id === id);
   if (saved && !openedSaved) {
-    if (kind === "course") setRaceCourse(id);
-    else if (app().workspace === "train") setTrainRobot(id);
-    else setRaceRobot(id);
+    if (kind === "course") setCourse(id);
+    else setRobot(id);
   }
   app().set({ editor: null });
 }
@@ -231,7 +230,7 @@ export async function duplicateInEditor(): Promise<boolean> {
   return ok;
 }
 
-/** Delete the robot or course being edited (asks first) and go back to the tab. */
+/** Delete the robot or course being edited (asks first) and go back to the screen. */
 export async function deleteInEditor(): Promise<boolean> {
   const kind = app().editor;
   if (!kind) return false;

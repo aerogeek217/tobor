@@ -227,7 +227,7 @@ export class ReplayClient {
       if (now - p.sentAt > this.timeoutMs) {
         this.pending.delete(id);
         if (p.header) this.byReplayId.delete(p.header.replay_id);
-        if (id === this.current) this.emit({ ok: false, error: "The server did not answer the replay request.", requestId: id });
+        if (id === this.current) this.emit({ ok: false, error: "The server did not answer the request for this attempt.", requestId: id });
       }
     }
   }
@@ -275,7 +275,7 @@ export class ReplayClient {
 /** Describe a mismatch between the JSON header and the binary message, or null. */
 export function checkConsistent(h: ReplayHeader, traj: Trajectory): string | null {
   const t = traj.header;
-  if (t.nRobots !== h.robots.length) return `Replay has ${t.nRobots} robots but its header lists ${h.robots.length}.`;
-  if (t.nParts !== h.n_parts || t.nFrames !== h.n_frames || t.extra !== h.extra || t.nMovers !== (h.n_movers ?? 0)) return "Replay data does not match its header.";
+  if (t.nRobots !== h.robots.length) return `The attempt has ${t.nRobots} robots but its header lists ${h.robots.length}.`;
+  if (t.nParts !== h.n_parts || t.nFrames !== h.n_frames || t.extra !== h.extra || t.nMovers !== (h.n_movers ?? 0)) return "The attempt data does not match its header.";
   return null;
 }

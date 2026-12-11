@@ -4,8 +4,8 @@
 //
 // `createArena` makes an independent arena: its own store, clock, live frame
 // and replay client (with its own request-id range, so two arenas on the same
-// socket never take each other's replays). Train uses `trainArena`; the Run
-// tab makes its own. Components get theirs from `ArenaContext`.
+// socket never take each other's replays). The screen uses `trainArena`;
+// components get theirs from `ArenaContext`.
 import { createContext, useContext } from "react";
 import { create, type StoreApi, type UseBoundStore } from "zustand";
 import type { CourseRef, LearnerKind, ReplayWho, RunDetail, RunStatus } from "../../api/types";

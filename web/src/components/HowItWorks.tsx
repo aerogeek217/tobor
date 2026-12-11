@@ -1,4 +1,4 @@
-// A short overview of the two tabs and the editors. Shown once automatically on the first
+// A short overview of the screen and the editors. Shown once automatically on the first
 // visit (dismissal remembered in localStorage) and from "How it works" in the
 // top bar. Not a tour: one card, closed with a click or Escape.
 import { useEffect, useState } from "react";
@@ -31,8 +31,8 @@ export function useHowItWorks() {
 
 export const STEPS: Array<{ n: number; title: string; text: string }> = [
   { n: 1, title: "Train", text: "Pick a robot. It practises until its brain works. Every brain is saved." },
-  { n: 2, title: "Race", text: "Send a trained robot down any course, even ones it never practised on." },
-  { n: 3, title: "Edit", text: "The pencil opens a robot or course in its editor; New makes one. Save, and both tabs use it." },
+  { n: 2, title: "Watch", text: "Watch any saved generation on any course, even while the brain trains." },
+  { n: 3, title: "Edit", text: "The pencil opens a robot or course in its editor; New makes one." },
 ];
 
 export function HowItWorks({ onClose }: { onClose(): void }) {
@@ -75,7 +75,7 @@ export function HowItWorks({ onClose }: { onClose(): void }) {
             A <b>body search</b> trains changed copies of the body side by side.
           </li>
           <li>
-            The arena shows a <b>replay</b>: one recorded attempt by a saved brain.
+            The arena shows <b>one recorded attempt</b> by a saved brain.
           </li>
           <li>
             <b>Play</b> shows what matters; <b>Lab</b> shows every number.

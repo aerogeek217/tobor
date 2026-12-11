@@ -5,18 +5,18 @@ import { useEffect, type ReactNode } from "react";
 import type { RobotSpec, RunDetail } from "../../api/types";
 import { Panel } from "../../components/Panel";
 import { RobotIcon } from "../../components/thumbs";
-import { PlusGlyph } from "../../components/Picker";
+import { Picker, PlusGlyph } from "../../components/Picker";
 import { Tip } from "../../components/Tip";
-import { useArenaHandle, clock, trainArena } from "./arenaStore";
+import { useArenaHandle, clock, trainArena, useArena } from "./arenaStore";
 import { ArenaCanvas, GenTimeline, PlaybackBar, SimplePlaybackBar } from "./Arena";
 import { TrainCharts } from "./Charts";
 import { BrainView } from "./BrainView";
 import { PauseGlyph, RunHeader, STATUS_LABEL, useRunControls } from "./TrainPanels";
-import { ArenaCourseControl, ByDifficultyPanel, EvalTablePanel, HeldOutSection, NewCoursesPanel, PracticeSection } from "./TrainResults";
+import { ByDifficultyPanel, EvalTablePanel, HeldOutSection, NewCoursesPanel, PracticeSection } from "./TrainResults";
 import { BodySection } from "./BodySummary";
 import { newCourseSplit } from "./evalModel";
-import { raceIt } from "./links";
 import { learnerWords } from "./learnerWords";
+import { RandomTerrainControls } from "../pickers/CoursePicker";
 import type { TrainSync } from "./trainStore";
 import { Icon } from "../../components/icons";
 
@@ -112,7 +112,6 @@ function NewCoursesCard({ run }: { run: RunDetail }) {
 
 function PlayButtons({ run, sync }: { run: RunDetail; sync: TrainSync }) {
   const c = useRunControls(run, sync);
-  const s = run.summary;
   return (
     <div className="play-buttons">
       {c.status === "stopped" && (
@@ -146,11 +145,46 @@ function PlayButtons({ run, sync }: { run: RunDetail; sync: TrainSync }) {
           </Tip>
         </div>
       )}
-      <button type="button" className="pill big-pill wide" onClick={() => raceIt(s.robot_id, s.id)}>
-        Race it
-      </button>
       {c.err && <p className="play-err">{c.err}</p>}
     </div>
+  );
+}
+
+/**
+ * Play's generation chip: the generation on screen, and whether the arena
+ * follows the newest brain or holds an earlier one. Opens the generation
+ * timeline; training carries on behind a held generation.
+ */
+function GenChip({ run }: { run: RunDetail }) {
+  const s = run.summary;
+  const held = useArena((a) => a.generation);
+  const follow = useArena((a) => a.follow);
+  const shown = useArena((a) => a.replay?.header.generation ?? null);
+  const holding = held !== null || (s.status === "running" && !follow);
+  const gen = shown ?? held ?? s.last_checkpoint ?? s.generation;
+  const label = holding ? `Holding generation ${gen}; training is at ${s.generation}` : `Following the newest generation, ${gen}`;
+  return (
+    <Picker
+      label={label}
+      className={`gen-pk${holding ? " holding" : ""}`}
+      popClassName="gen-pop"
+      button={
+        <>
+          {holding ? <PauseGlyph /> : <i className="follow-dot" />}
+          <span className="mono">gen {gen}</span>
+          <span className="gen-state">{holding ? "held" : "newest"}</span>
+        </>
+      }
+    >
+      {() => (
+        <>
+          <p className="gen-pop-note">
+            {holding ? `Holding generation ${gen}.` : "Following the newest saved brain."} {s.status === "running" ? `Training is at generation ${s.generation}.` : ""}
+          </p>
+          <GenTimeline checkpoints={run.checkpoints} generation={s.generation} status={s.status} />
+        </>
+      )}
+    </Picker>
   );
 }
 
@@ -164,8 +198,9 @@ export function TrainPlay({ run, sync }: { run: RunDetail; sync: TrainSync }) {
           <span className={`play-chip state ${s.status}`}>
             <i />
             {STATUS_LABEL[s.status]}
+            {s.status !== "stopped" && <span className="mono"> · gen {s.generation}</span>}
           </span>
-          <span className="play-chip mono">gen {s.generation}</span>
+          <GenChip run={run} />
         </div>
         <div className="arena">
           <ArenaCanvas robot={run.robot} runId={s.id} status={s.status} simple />
@@ -173,6 +208,7 @@ export function TrainPlay({ run, sync }: { run: RunDetail; sync: TrainSync }) {
         <SimplePlaybackBar />
       </div>
       <div className="play-side">
+        <RandomTerrainControls className="play-card" />
         <NewCoursesCard run={run} />
         <PlayButtons run={run} sync={sync} />
       </div>
@@ -208,7 +244,7 @@ export function TrainLab({ run, version, sync, onPick, banner }: { run: RunDetai
           </div>
           <PlaybackBar />
           <GenTimeline checkpoints={run.checkpoints} generation={s.generation} status={s.status} />
-          <ArenaCourseControl run={run} />
+          <RandomTerrainControls className="arena-random" />
         </Panel>
         <Panel id="train.run" title="Run" meta={`${STATUS_LABEL[s.status].toLowerCase()} · gen ${s.generation}`}>
           <RunHeader run={run} sync={sync} />

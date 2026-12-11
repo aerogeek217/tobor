@@ -34,13 +34,13 @@ export function newerBrainNote(p: { shown: number; newest: number | null; follow
   if (status === "stopped") {
     return {
       text: `Final: generation ${newest} · plays next`,
-      tip: `You are watching generation ${shown} to the end. Training has stopped, and its final saved brain, generation ${newest}, plays as soon as this replay ends. Click to play it now.`,
+      tip: `You are watching generation ${shown} to the end. Training has stopped, and its final saved brain, generation ${newest}, plays as soon as this attempt ends. Click to play it now.`,
     };
   }
   if (newest < shown) return null;
   return {
     text: `Newer: generation ${newest} · plays next`,
-    tip: `You are watching generation ${shown} to the end. Training has made a newer brain since then, generation ${newest}. With Live on, the newest brain plays as soon as this replay ends. Click to play it now.`,
+    tip: `You are watching generation ${shown} to the end. Training has made a newer brain since then, generation ${newest}. With Live on, the newest brain plays as soon as this attempt ends. Click to play it now.`,
   };
 }
 

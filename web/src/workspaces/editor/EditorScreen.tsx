@@ -10,7 +10,7 @@ import { deleteInEditor, duplicateInEditor, leaveEditor, saveEditor } from "../.
 import { Icon } from "../../components/icons";
 import { Tip } from "../../components/Tip";
 import { hasErrors, validateRobot } from "../../model/validate";
-import { raceOnThisCourse, trainThisRobot } from "../train/links";
+import { trainThisRobot, watchOnThisCourse } from "../train/links";
 import { BuildWorkspace } from "../build/BuildWorkspace";
 import { CourseWorkspace } from "../course/CourseWorkspace";
 import { ConnectionBadge } from "../../components/ConnectionBadge";
@@ -104,8 +104,8 @@ function EditorMenu({ kind, inLibrary }: { kind: "robot" | "course"; inLibrary: 
               Train this robot ›
             </button>
           ) : (
-            <button type="button" role="menuitem" className="pk-new-item" title="Save if needed, then pick it in Race" onClick={act(raceOnThisCourse)}>
-              Race on this course ›
+            <button type="button" role="menuitem" className="pk-new-item" title="Save if needed, then watch the chosen brain on it" onClick={act(watchOnThisCourse)}>
+              Watch on this course ›
             </button>
           )}
         </div>

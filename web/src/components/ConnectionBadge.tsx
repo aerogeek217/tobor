@@ -22,7 +22,7 @@ export function ConnectionBadge() {
     return (
       <span
         className="conn local"
-        title="The Tobor server is not reachable. The library is stored in this browser (localStorage). Test drive, course generation, training and racing need the server: run `cargo run --release -p tobor-server`."
+        title="The Tobor server is not reachable. The library is stored in this browser (localStorage). Test drive, course generation, training and watching brains need the server: run `cargo run --release -p tobor-server`."
       >
         <span className="led" />
         <span className="conn-text">local mode · browser storage</span>

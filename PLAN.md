@@ -1197,7 +1197,12 @@ describes the result.
   robots, which would need a view of its own.
 - **Results on the tiles are for the brain as shown**: the "Try them all"
   result when it was run for the generation on screen, else the evaluation
-  Lab's course tables show. "Try them all" uses the generation on screen.
+  Lab's course tables show. "Try them all" uses the generation on screen:
+  the held one, else the newest saved one, which can trail the brain in the
+  arena by a few generations while training runs. Results from a run made
+  while following the newest stay as training saves newer generations (the
+  tile's tooltip names their generation); while a generation is held, only
+  results for that generation show.
 - **Remembered choices carry over**: Train's robot and brain, Race's course.
 
 No change to the contract or the server.

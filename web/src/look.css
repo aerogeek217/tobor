@@ -23,31 +23,6 @@ body {
   color: var(--text);
   margin-right: 10px;
 }
-.tabs {
-  background: none;
-  border: 0;
-  padding: 0;
-  gap: 8px;
-}
-.tab-pill {
-  height: 44px;
-  padding: 0 22px;
-  border-radius: 22px;
-  border: 2px solid var(--outline);
-  background: transparent;
-  color: var(--text-2);
-  font: 600 16px var(--display);
-  cursor: pointer;
-}
-.tab-pill:hover {
-  color: var(--text);
-  border-color: var(--dashed);
-}
-.tab-pill.on {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-ink);
-}
 .round-btn {
   width: 44px;
   height: 44px;
@@ -234,7 +209,7 @@ body {
   flex: none;
 }
 
-/* ---------- tab screens ---------- */
+/* ---------- the screen ---------- */
 .body {
   display: block;
   min-height: 0;
@@ -256,6 +231,13 @@ body {
   gap: 10px;
   padding: 12px 18px;
   flex: none;
+  min-width: 0;
+}
+/* Robot + pencil + brain, and course + pencil: each group stays together. */
+.pick-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   min-width: 0;
 }
 
@@ -538,48 +520,66 @@ body {
   border-left: 0;
 }
 
-/* ---------- Race ---------- */
-.race-body {
-  flex: 1;
-  min-height: 0;
+/* ---------- the course picker ---------- */
+.course-face {
+  flex: none;
+  width: 46px;
+  height: 22px;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 300px;
-  gap: 14px;
-  padding: 0 18px 16px;
+  place-items: center;
 }
-.race-main {
-  min-height: 0;
-  min-width: 0;
-  overflow-y: auto;
+.course-face.dice {
+  color: var(--text-2);
 }
-.race-main.watching {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  border: 2px solid var(--line);
-  border-radius: 22px;
+.course-pk .pk-btn {
+  padding-left: 12px;
+  max-width: 420px;
+}
+/* The brain's label ("Generation 1240", "Body search") is never cut. */
+.brain-pk .pk-btn {
+  max-width: none;
+}
+.pk-pop.course-pop {
+  width: 640px;
+  max-height: min(600px, calc(100vh - 150px));
+  gap: 12px;
+  padding: 12px;
+}
+/* Stays in view while the tiles scroll. */
+.course-foot {
+  position: sticky;
+  bottom: -12px;
+  margin-bottom: -12px;
+  padding: 10px 0 12px;
   background: var(--panel);
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+  border-top: 2px solid var(--line);
 }
-.race-main.watching > .arena {
-  flex: 1;
-  min-height: 200px;
+.course-new {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  min-width: 0;
 }
-.race-main .placeholder {
-  flex: 1;
+.course-new .pk-new-item {
+  width: auto;
 }
 .tile-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 10px;
   align-content: start;
 }
 .tile {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 8px;
-  min-height: 118px;
-  padding: 12px 14px;
+  gap: 6px;
+  min-height: 104px;
+  padding: 10px 12px;
   border: 2px solid var(--outline);
   border-radius: 18px;
   background: var(--panel);
@@ -651,46 +651,6 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.side-card {
-  min-height: 0;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 18px;
-  border: 2px solid var(--outline);
-  border-radius: 22px;
-  background: var(--panel);
-}
-.side-title {
-  margin: 0;
-  font: 600 22px var(--display);
-  overflow-wrap: anywhere;
-}
-.side-msg {
-  margin: 0;
-  color: var(--text-2);
-  font-size: 15px;
-}
-.side-link {
-  align-self: center;
-}
-.side-card .back-pill {
-  align-self: flex-start;
-}
-.race-outcome {
-  margin: 0;
-  font: 700 17px var(--ui);
-}
-.race-outcome.ok {
-  color: var(--green);
-}
-.race-outcome.bad {
-  color: var(--danger);
-}
-.race-outcome.meh {
-  color: var(--yellow);
 }
 .random-controls {
   display: flex;
@@ -841,10 +801,6 @@ body {
     padding: 0;
     justify-content: center;
   }
-  .race-body {
-    grid-template-columns: minmax(0, 1fr) 260px;
-  }
-
 }
 @media (max-width: 999.98px) {
   .inspector.drawer {
@@ -855,6 +811,22 @@ body {
   .pk-btn {
     max-width: 200px;
   }
+  /* The pick bar in two rows: robot and brain with New brain, then the course. */
+  .pick-bar {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+  .pick-bar .course-group {
+    order: 3;
+    flex-basis: 100%;
+  }
+  .course-pk .pk-btn {
+    max-width: min(460px, calc(100vw - 100px));
+  }
+  /* Below the second row of the pick bar. */
+  .pk-pop.course-pop {
+    max-height: calc(100vh - 200px);
+  }
 }
 @media (max-width: 899.98px) {
   .topbar {
@@ -864,29 +836,18 @@ body {
     font-size: 22px;
     margin-right: 0;
   }
-  .tab-pill {
-    padding: 0 16px;
+  .pick-bar,
+  .pick-group {
+    gap: 6px;
   }
   .pick-bar {
-    gap: 6px;
     padding: 10px 12px;
   }
   .pill {
     padding: 0 12px;
   }
-  .pk-btn {
-    max-width: 180px;
-  }
-  .race-body {
-    grid-template-columns: minmax(0, 1fr) 230px;
-    padding: 0 12px 12px;
-    gap: 10px;
-  }
-  .side-card {
-    padding: 14px;
-  }
   .tile-grid {
-    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
   }
 
   .name-field {

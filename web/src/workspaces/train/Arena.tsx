@@ -57,13 +57,12 @@ function useTicker(hz: number, on = true) {
 
 // ---------------------------------------------------------------- canvas
 
-/** Memoised with narrow props so per-generation updates do not re-render it. */
 /**
- * `simple` (Play): no view switch, replay tag, Live switch or gait notes;
- * the end card keeps its title, one line and Play again. `badge` false: no
- * end card at all (Race's Play shows the outcome in its side card).
+ * Memoised with narrow props so per-generation updates do not re-render it.
+ * `simple` (Play): no view switch, arena tag, Live switch or gait notes;
+ * the end card keeps its title, one line and Play again.
  */
-export const ArenaCanvas = memo(function ArenaCanvas({ robot, runId, status, simple = false, badge = true }: { robot: RobotSpec; runId: string; status: RunStatus; simple?: boolean; badge?: boolean }) {
+export const ArenaCanvas = memo(function ArenaCanvas({ robot, runId, status, simple = false }: { robot: RobotSpec; runId: string; status: RunStatus; simple?: boolean }) {
   const { useArena, clock, liveFrame, onPlaybackEnd, autoChangePending } = useArenaHandle();
   const replay = useArena((s) => s.replay);
   const followCam = useArena((s) => s.followCam);
@@ -224,7 +223,7 @@ export const ArenaCanvas = memo(function ArenaCanvas({ robot, runId, status, sim
       draw={draw}
       continuous
     >
-      {simple ? <SimpleOverlays followCam={followCam} badge={badge} /> : <ArenaOverlays training={status !== "stopped"} followCam={followCam} badge={badge} />}
+      {simple ? <SimpleOverlays followCam={followCam} /> : <ArenaOverlays training={status !== "stopped"} followCam={followCam} />}
     </WorldCanvas>
   );
 });
@@ -311,7 +310,7 @@ export function GaitReadout({ gait }: { gait: { upright: number; grip: number; s
 }
 
 /** Play's overlays: what is loading or failed, the end card, Follow robot. */
-function SimpleOverlays({ followCam, badge }: { followCam: boolean; badge: boolean }) {
+function SimpleOverlays({ followCam }: { followCam: boolean }) {
   const { useArena, updateArena } = useArenaHandle();
   const loading = useArena((s) => s.loading);
   const error = useArena((s) => s.error);
@@ -324,13 +323,13 @@ function SimpleOverlays({ followCam, badge }: { followCam: boolean; badge: boole
       </div>
       {error && !loading && (
         <div className="arena-error floating">
-          <b>Could not load the replay.</b> {error}
+          <b>Could not load this attempt.</b> {error}
           <button className="btn small" onClick={() => updateArena({})}>
             {Icon.reset} Retry
           </button>
         </div>
       )}
-      {badge && <OutcomeBadge simple />}
+      <OutcomeBadge simple />
       {!followCam && replay && (
         <button className="btn small recenter" onClick={() => useArena.getState().set({ followCam: true })}>
           Follow robot
@@ -340,7 +339,7 @@ function SimpleOverlays({ followCam, badge }: { followCam: boolean; badge: boole
   );
 }
 
-function ArenaOverlays({ training, followCam, badge }: { training: boolean; followCam: boolean; badge: boolean }) {
+function ArenaOverlays({ training, followCam }: { training: boolean; followCam: boolean }) {
   const { useArena, updateArena, pickGeneration, useRunMeta } = useArenaHandle();
   const meta = useRunMeta();
   const words = learnerWords(meta.learner);
@@ -355,7 +354,7 @@ function ArenaOverlays({ training, followCam, badge }: { training: boolean; foll
   const { rowRef, iconsOnly } = useFitHeader();
   return (
     <>
-      {/* One line at every width: the Replay tag up to the generation always
+      {/* One line at every width: the arena tag up to the generation always
           shows; the course name truncates; when it would be cut to almost
           nothing, the view switch shrinks to icons first. */}
       <div className="overlay-top" ref={rowRef}>
@@ -384,13 +383,11 @@ function ArenaOverlays({ training, followCam, badge }: { training: boolean; foll
             <Tip
               text={
                 <>
-                  A replay: one recorded attempt by a saved brain, played back, on <b>{h.course.name}</b>. Nothing here is training; training runs in the background on the server.
+                  One recorded attempt by a saved brain, played back, on <b>{h.course.name}</b>. Nothing here is training; training runs in the background on the server.
                 </>
               }
             >
               <span className="floating arena-tag replay-tag" tabIndex={0}>
-                <b className="replay-word">Replay</b>
-                <span className="sep" />
                 <span className="fixed">{who === "swarm" ? words.swarmWord : brainWord(h.generation, newest, meta.status)}</span>
                 <span className="sep" />
                 <span className="mono fixed">generation {h.generation}</span>
@@ -409,8 +406,8 @@ function ArenaOverlays({ training, followCam, badge }: { training: boolean; foll
             <Tip
               text={
                 follow
-                  ? "Live: show the newest brain. Each replay plays to its end, then the newest brain plays next. Click to stay on the generation shown."
-                  : "Live: show the newest brain. Each replay plays to its end, then the newest brain plays next."
+                  ? "Live: show the newest brain. Each attempt plays to its end, then the newest brain plays next. Click to stay on the generation shown."
+                  : "Live: show the newest brain. Each attempt plays to its end, then the newest brain plays next."
               }
             >
               <button
@@ -434,13 +431,13 @@ function ArenaOverlays({ training, followCam, badge }: { training: boolean; foll
       </div>
       {error && !loading && (
         <div className="arena-error floating">
-          <b>Could not load the replay.</b> {error}
+          <b>Could not load this attempt.</b> {error}
           <button className="btn small" onClick={() => updateArena({})}>
             {Icon.reset} Retry
           </button>
         </div>
       )}
-      {badge && <OutcomeBadge />}
+      <OutcomeBadge />
       {!followCam && replay && (
         <button className="btn small recenter" onClick={() => useArena.getState().set({ followCam: true })}>
           Follow robot
@@ -454,7 +451,7 @@ function ArenaOverlays({ training, followCam, badge }: { training: boolean; foll
 const NAME_MIN_PX = 72;
 
 /**
- * Keeps the arena header on one line: measures the course name in the Replay
+ * Keeps the arena header on one line: measures the course name in the arena
  * tag and, when it would be cut below NAME_MIN_PX, shows the view switch as
  * icons. Switches back once the labels fit again with that much name showing.
  */
@@ -616,7 +613,7 @@ export const PlaybackBar = memo(function PlaybackBar() {
           </button>
         ))}
       </div>
-      <Tip text="Play the replay over and over instead of once">
+      <Tip text="Play the attempt over and over instead of once">
         <button className={`chip-toggle${clock.loop ? " on" : ""}`} onClick={() => ((clock.loop = !clock.loop), rerender())}>
           loop
         </button>
@@ -648,7 +645,7 @@ export const SimplePlaybackBar = memo(function SimplePlaybackBar() {
       <span className="progress-line" style={{ ["--p" as string]: `${share * 100}%` }}>
         <input
           type="range"
-          aria-label="Replay position"
+          aria-label="Position in the attempt"
           min={0}
           max={Math.max(0.001, dur)}
           step="any"
@@ -758,13 +755,18 @@ export const GenTimeline = memo(function GenTimeline({ checkpoints, generation: 
         {!checkpoints.length && <span className="tl-empty">No saved brain yet: the first is saved before training starts.</span>}
       </div>
       <span className="mono tl-readout">{shownGen === null ? "newest" : `generation ${shownGen}`}</span>
-      <button
-        className={`btn small${generation === null ? " ghost" : ""}`}
-        onClick={() => pickGeneration(null)}
-        disabled={generation === null && !follow ? false : generation === null}
-      >
-        Newest
-      </button>
+      <Tip text="Follow the newest saved brain again">
+        <button
+          className={`btn small${generation === null && follow ? " ghost" : ""}`}
+          onClick={() => {
+            pickGeneration(null);
+            useArena.getState().set({ follow: true });
+          }}
+          disabled={generation === null && (follow || status === "stopped")}
+        >
+          Newest
+        </button>
+      </Tip>
     </div>
   );
 });

@@ -3,17 +3,17 @@ import type { CourseSpec, RobotSpec } from "../api/types";
 import {
   RANDOM_TERRAIN,
   SELECTIONS_KEY,
+  currentSelections,
   loadSelections,
+  parseSelections,
   readSelections,
   reconcileSelections,
   reconcileWithLibrary,
   resolveCourseId,
   resolveRobotId,
-  setRaceBrain,
-  setRaceCourse,
-  setRaceRobot,
-  setTrainBrain,
-  setTrainRobot,
+  setBrain,
+  setCourse,
+  setRobot,
   useSelections,
 } from "./selections";
 
@@ -42,81 +42,94 @@ beforeEach(() => {
   loadSelections();
 });
 
-describe("each tab has its own choices", () => {
-  it("picking a robot in Train does not change Race, and the other way round", () => {
-    setTrainRobot("dog");
-    setRaceRobot("walker");
-    expect(useSelections.getState().train.robotId).toBe("dog");
-    expect(useSelections.getState().race.robotId).toBe("walker");
-    setTrainRobot("rover");
-    expect(useSelections.getState().race.robotId).toBe("walker");
-    setRaceCourse("ledges");
-    setRaceBrain("b1");
-    expect(useSelections.getState().train).toEqual({ robotId: "rover", brainId: null });
-  });
-
-  it("a new robot goes back to its default brain", () => {
-    setTrainRobot("dog");
-    setTrainBrain("old-brain");
-    setTrainRobot("dog"); // the same robot keeps its brain
-    expect(useSelections.getState().train.brainId).toBe("old-brain");
-    setTrainRobot("rover");
-    expect(useSelections.getState().train.brainId).toBeNull();
+describe("one set of choices", () => {
+  it("a new robot goes back to its default brain; the course stays", () => {
+    setRobot("dog");
+    setBrain("old-brain");
+    setCourse("ledges");
+    setRobot("dog"); // the same robot keeps its brain
+    expect(currentSelections()).toEqual({ robotId: "dog", brainId: "old-brain", courseId: "ledges" });
+    setRobot("rover");
+    expect(currentSelections()).toEqual({ robotId: "rover", brainId: null, courseId: "ledges" });
+    setBrain("b2");
+    expect(useSelections.getState().courseId).toBe("ledges");
   });
 });
 
 describe("the choices are remembered", () => {
   it("across a reload", () => {
-    setTrainRobot("dog");
-    setTrainBrain("b7");
-    setRaceRobot("walker");
-    setRaceCourse(RANDOM_TERRAIN);
+    setRobot("dog");
+    setBrain("b7");
+    setCourse(RANDOM_TERRAIN);
     expect(store.getItem(SELECTIONS_KEY)).not.toBeNull();
-    useSelections.setState({ train: { robotId: null, brainId: null }, race: { robotId: null, brainId: null, courseId: null } });
+    useSelections.setState({ robotId: null, brainId: null, courseId: null });
     loadSelections();
-    expect(useSelections.getState().train).toEqual({ robotId: "dog", brainId: "b7" });
-    expect(useSelections.getState().race).toEqual({ robotId: "walker", brainId: null, courseId: RANDOM_TERRAIN });
+    expect(currentSelections()).toEqual({ robotId: "dog", brainId: "b7", courseId: RANDOM_TERRAIN });
   });
 
   it("anything unreadable counts as nothing chosen", () => {
     store.setItem(SELECTIONS_KEY, "{not json");
-    expect(readSelections().train.robotId).toBeNull();
-    store.setItem(SELECTIONS_KEY, JSON.stringify({ train: { robotId: 3 } }));
-    expect(readSelections().train.robotId).toBeNull();
+    expect(readSelections().robotId).toBeNull();
+    store.setItem(SELECTIONS_KEY, JSON.stringify({ robotId: 3, courseId: ["x"] }));
+    expect(readSelections()).toEqual({ robotId: null, brainId: null, courseId: null });
+    expect(parseSelections("null")).toEqual({ robotId: null, brainId: null, courseId: null });
+  });
+
+  it("the old Train and Race choices carry over: Train's robot and brain, Race's course", () => {
+    store.setItem(
+      SELECTIONS_KEY,
+      JSON.stringify({
+        train: { robotId: "dog", brainId: "dog-brain" },
+        race: { robotId: "walker", brainId: "walker-brain", courseId: "ledges" },
+      }),
+    );
+    loadSelections();
+    expect(currentSelections()).toEqual({ robotId: "dog", brainId: "dog-brain", courseId: "ledges" });
+    // Written back in the new shape on the next choice.
+    setCourse("flat-run");
+    expect(JSON.parse(store.getItem(SELECTIONS_KEY)!)).toEqual({ robotId: "dog", brainId: "dog-brain", courseId: "flat-run" });
+    loadSelections();
+    expect(currentSelections()).toEqual({ robotId: "dog", brainId: "dog-brain", courseId: "flat-run" });
+  });
+
+  it("an old value with only one tab carries over what it has", () => {
+    expect(parseSelections(JSON.stringify({ race: { robotId: "walker", courseId: RANDOM_TERRAIN } }))).toEqual({ robotId: null, brainId: null, courseId: RANDOM_TERRAIN });
+    expect(parseSelections(JSON.stringify({ train: { robotId: "walker", brainId: "b" } }))).toEqual({ robotId: "walker", brainId: "b", courseId: null });
   });
 });
 
-describe("a deleted robot or course falls back", () => {
-  it("to Rover, else the first robot; to Rolling hills, else the first course", () => {
+describe("fallbacks", () => {
+  it("robot: Rover, else the first", () => {
     expect(resolveRobotId("dog", robots)).toBe("dog");
     expect(resolveRobotId("gone", robots)).toBe("rover");
     expect(resolveRobotId(null, [robot("dog"), robot("walker")])).toBe("dog");
     expect(resolveRobotId("x", [])).toBeNull();
-    expect(resolveCourseId("ledges", courses)).toBe("ledges");
-    expect(resolveCourseId("gone", courses)).toBe("rolling-hills");
+  });
+
+  it("course: the brain's first practised saved course, else the first saved course, else random terrain", () => {
+    expect(resolveCourseId("ledges", courses, ["flat-run"])).toBe("ledges");
+    expect(resolveCourseId(null, courses, ["gone", "ledges", "flat-run"])).toBe("ledges");
+    expect(resolveCourseId("gone", courses, ["rolling-hills"])).toBe("rolling-hills");
+    expect(resolveCourseId(null, courses)).toBe("flat-run");
+    expect(resolveCourseId(null, courses, ["gone"])).toBe("flat-run");
     expect(resolveCourseId(RANDOM_TERRAIN, courses)).toBe(RANDOM_TERRAIN);
     expect(resolveCourseId(null, [])).toBe(RANDOM_TERRAIN);
   });
 
-  it("only in the tab that chose it, dropping the brain chosen for it", () => {
-    const s = {
-      train: { robotId: "dog", brainId: "dog-brain" },
-      race: { robotId: "walker", brainId: "walker-brain", courseId: "ledges" },
-    };
+  it("a deleted robot drops its brain; a deleted course is forgotten", () => {
+    const s = { robotId: "dog", brainId: "dog-brain", courseId: "ledges" };
     expect(reconcileSelections(s, robots, courses)).toBe(s);
-    const next = reconcileSelections(s, [robot("rover"), robot("walker")], courses);
-    expect(next.train).toEqual({ robotId: "rover", brainId: null });
-    expect(next.race).toEqual(s.race);
-    const noLedges = reconcileSelections(s, robots, [course("flat-run")]);
-    expect(noLedges.race.courseId).toBe("flat-run");
-    expect(noLedges.race.brainId).toBe("walker-brain");
+    expect(reconcileSelections(s, [robot("rover"), robot("walker")], courses)).toEqual({ robotId: "rover", brainId: null, courseId: "ledges" });
+    expect(reconcileSelections(s, robots, [course("flat-run")])).toEqual({ robotId: "dog", brainId: "dog-brain", courseId: null });
+    const random = { ...s, courseId: RANDOM_TERRAIN };
+    expect(reconcileSelections(random, robots, [])).toBe(random);
   });
 
   it("and the fallback is remembered", () => {
-    setTrainRobot("dog");
+    setRobot("dog");
     reconcileWithLibrary([robot("walker")], courses);
-    expect(useSelections.getState().train.robotId).toBe("walker");
+    expect(useSelections.getState().robotId).toBe("walker");
     loadSelections();
-    expect(useSelections.getState().train.robotId).toBe("walker");
+    expect(useSelections.getState().robotId).toBe("walker");
   });
 });

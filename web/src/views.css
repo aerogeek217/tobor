@@ -114,9 +114,63 @@
 .play-chip.state.paused i {
   background: var(--yellow);
 }
+/* The generation chip: a button that opens the timeline. Following the
+   newest shows a green dot and "newest"; holding shows a pause mark,
+   "held" and a yellow outline. */
+/* The timeline opens from the chips' left edge, inside the arena card. */
+.play-chips .gen-pk {
+  pointer-events: auto;
+  position: static;
+}
+.gen-pk .pk-btn {
+  height: 34px;
+  max-width: none;
+  padding: 0 10px 0 12px;
+  gap: 7px;
+  border-radius: 17px;
+  background: rgba(15, 18, 21, 0.85);
+  font: 700 14px var(--ui);
+}
+.gen-pk .pk-btn .mono {
+  font: 500 13px var(--mono);
+}
+.gen-pk .gen-state {
+  color: var(--text-2);
+  font-weight: 600;
+}
+.gen-pk .follow-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--green);
+}
+.gen-pk.holding .pk-btn {
+  border-color: var(--yellow);
+}
+.gen-pk.holding .gen-state {
+  color: var(--yellow);
+}
+.gen-pk.holding .pk-btn svg:first-child {
+  width: 12px;
+  height: 12px;
+  color: var(--yellow);
+}
+.pk-pop.gen-pop {
+  width: min(560px, calc(100vw - 340px));
+  gap: 10px;
+  padding: 12px 14px;
+}
+.gen-pop-note {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 14px;
+}
+.gen-pop .timeline {
+  border: 0;
+  padding: 0;
+}
 /* Play's end card: title and one line, no gait notes. */
-.play-arena .outcome,
-.race-main.view-play .outcome {
+.play-arena .outcome {
   top: 64px;
 }
 .simple-playbar {
@@ -396,20 +450,25 @@
   height: clamp(260px, 52vh, 560px);
   flex: none;
 }
-.arena-panel .arena-course {
-  display: flex;
+.arena-panel .random-controls {
+  flex-direction: row;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px 10px;
+  gap: 8px 12px;
   padding: 8px 12px;
   border-top: 1px solid var(--line);
 }
-.arena-panel .arena-course select {
-  max-width: 260px;
+.arena-panel .random-controls input[type="range"] {
+  width: 160px;
 }
-.arena-panel .arena-course input[type="range"] {
-  width: 120px;
-  accent-color: var(--accent);
+.play-side .random-controls {
+  padding: 16px 18px;
+}
+.lab-col .side-random {
+  padding: 14px 16px;
+  border: 2px solid var(--outline);
+  border-radius: 18px;
+  background: var(--panel);
 }
 .panel .run-header {
   border: 0;
@@ -523,51 +582,6 @@
   grid-template-columns: 1fr 1fr;
   height: 260px;
   border-top: 1px solid var(--line);
-}
-
-/* ---------- Race ---------- */
-.race-main.watching.view-lab {
-  border: 0;
-  border-radius: 0;
-  background: none;
-  overflow-y: auto;
-}
-.race-lab {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-.side-card .tile-result {
-  align-items: baseline;
-}
-.side-card .tile-result-text {
-  white-space: normal;
-}
-.race-outcome-block {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.race-outcome-block .gait {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  font: 400 12px var(--mono);
-  color: var(--text-2);
-}
-.race-outcome-block .gait-item {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-}
-.race-outcome-block .gait-item b {
-  color: var(--text);
-  font-weight: 500;
-}
-.race-outcome.pending {
-  color: var(--muted);
 }
 
 /* ---------- narrower windows ---------- */

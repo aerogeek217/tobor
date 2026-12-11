@@ -1,37 +1,24 @@
-// What each tab has chosen. Train has its own robot (and brain); Race has its
-// own robot, brain and course. Picking in one tab never changes the other.
-// Both are remembered across reloads (localStorage) and fall back to a
-// sensible library item when a remembered one no longer exists.
+// The screen's one set of choices: a robot, its brain, and the course the
+// arena shows. The course stays when the robot or brain changes. Remembered
+// across reloads (localStorage); a remembered robot or course that no longer
+// exists falls back to a sensible one.
 import { create } from "zustand";
 import type { CourseSpec, RobotSpec } from "../api/types";
 
-/** Race's course: a saved course id, or generated terrain. */
+/** The course choice for generated terrain instead of a saved course. */
 export const RANDOM_TERRAIN = "random";
 
-export interface TrainPick {
+export interface Selections {
   robotId: string | null;
   /** The brain chosen by hand (null: the robot's default brain). */
   brainId: string | null;
-}
-
-export interface RacePick {
-  robotId: string | null;
-  brainId: string | null;
-  /** A saved course id, RANDOM_TERRAIN, or null (the default course). */
+  /** A saved course id, RANDOM_TERRAIN, or null (the brain's default course). */
   courseId: string | null;
-}
-
-export interface Selections {
-  train: TrainPick;
-  race: RacePick;
 }
 
 export const SELECTIONS_KEY = "tobor.selections";
 
-const EMPTY: Selections = {
-  train: { robotId: null, brainId: null },
-  race: { robotId: null, brainId: null, courseId: null },
-};
+const EMPTY: Selections = { robotId: null, brainId: null, courseId: null };
 
 function storage(): Storage | null {
   try {
@@ -42,43 +29,48 @@ function storage(): Storage | null {
 }
 
 const str = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
+const obj = (v: unknown): Record<string, unknown> | null => (v && typeof v === "object" ? (v as Record<string, unknown>) : null);
+
+/**
+ * The choices in a stored value. The old shape had a Train tab and a Race tab
+ * (`{ train: { robotId, brainId }, race: { robotId, brainId, courseId } }`):
+ * it carries over as Train's robot and brain with Race's course.
+ */
+export function parseSelections(raw: string | null | undefined): Selections {
+  if (!raw) return { ...EMPTY };
+  try {
+    const v = obj(JSON.parse(raw));
+    if (!v) return { ...EMPTY };
+    const train = obj(v.train);
+    const race = obj(v.race);
+    if (train || race) return { robotId: str(train?.robotId), brainId: str(train?.brainId), courseId: str(race?.courseId) };
+    return { robotId: str(v.robotId), brainId: str(v.brainId), courseId: str(v.courseId) };
+  } catch {
+    return { ...EMPTY };
+  }
+}
 
 /** Read the remembered choices (anything unreadable counts as nothing chosen). */
 export function readSelections(): Selections {
-  try {
-    const raw = storage()?.getItem(SELECTIONS_KEY);
-    if (!raw) return structuredClone(EMPTY);
-    const v = JSON.parse(raw) as { train?: Partial<TrainPick>; race?: Partial<RacePick> };
-    return {
-      train: { robotId: str(v.train?.robotId), brainId: str(v.train?.brainId) },
-      race: { robotId: str(v.race?.robotId), brainId: str(v.race?.brainId), courseId: str(v.race?.courseId) },
-    };
-  } catch {
-    return structuredClone(EMPTY);
-  }
+  return parseSelections(storage()?.getItem(SELECTIONS_KEY));
 }
 
 function write(s: Selections): void {
   try {
-    storage()?.setItem(SELECTIONS_KEY, JSON.stringify({ train: s.train, race: s.race }));
+    storage()?.setItem(SELECTIONS_KEY, JSON.stringify({ robotId: s.robotId, brainId: s.brainId, courseId: s.courseId }));
   } catch {
     /* private mode: remembered for this visit only */
   }
 }
 
 interface SelectionsState extends Selections {
-  setTrain(p: Partial<TrainPick>): void;
-  setRace(p: Partial<RacePick>): void;
+  setPick(p: Partial<Selections>): void;
 }
 
 export const useSelections = create<SelectionsState>()((set, get) => ({
   ...readSelections(),
-  setTrain(p) {
-    set({ train: { ...get().train, ...p } });
-    write(get());
-  },
-  setRace(p) {
-    set({ race: { ...get().race, ...p } });
+  setPick(p) {
+    set(p);
     write(get());
   },
 }));
@@ -88,40 +80,42 @@ export function loadSelections(): void {
   useSelections.setState(readSelections());
 }
 
+/** The choices as a plain value. */
+export function currentSelections(): Selections {
+  const s = useSelections.getState();
+  return { robotId: s.robotId, brainId: s.brainId, courseId: s.courseId };
+}
+
 // ---------------------------------------------------------------- choosing
 
-/** Train: a robot (its brain goes back to the robot's default). */
-export function setTrainRobot(id: string | null): void {
+/** A robot: its brain goes back to the robot's default; the course stays. */
+export function setRobot(id: string | null): void {
   const s = useSelections.getState();
-  if (s.train.robotId === id) return;
-  s.setTrain({ robotId: id, brainId: null });
+  if (s.robotId === id) return;
+  s.setPick({ robotId: id, brainId: null });
 }
-export function setTrainBrain(id: string | null): void {
-  useSelections.getState().setTrain({ brainId: id });
+export function setBrain(id: string | null): void {
+  useSelections.getState().setPick({ brainId: id });
 }
-/** Race: a robot (its brain goes back to the robot's default). */
-export function setRaceRobot(id: string | null): void {
-  const s = useSelections.getState();
-  if (s.race.robotId === id) return;
-  s.setRace({ robotId: id, brainId: null });
-}
-export function setRaceBrain(id: string | null): void {
-  useSelections.getState().setRace({ brainId: id });
-}
-export function setRaceCourse(id: string | null): void {
-  useSelections.getState().setRace({ courseId: id });
+export function setCourse(id: string | null): void {
+  useSelections.getState().setPick({ courseId: id });
 }
 
 // ---------------------------------------------------------------- fallbacks
 
-/** The robot a tab starts with when it has none: Rover, else the first. */
+/** The robot shown when none is chosen: Rover, else the first. */
 export function defaultRobotId(robots: readonly RobotSpec[]): string | null {
   return (robots.find((r) => r.id === "rover") ?? robots[0])?.id ?? null;
 }
 
-/** The course Race starts with when it has none: Rolling hills, else the first, else random terrain. */
-export function defaultCourseId(courses: readonly CourseSpec[]): string {
-  return (courses.find((c) => c.id === "rolling-hills") ?? courses[0])?.id ?? RANDOM_TERRAIN;
+/**
+ * The course shown when none is chosen (or the chosen one is gone): the
+ * brain's first practised saved course, else the first saved course, else
+ * random terrain.
+ */
+export function defaultCourseId(courses: readonly CourseSpec[], practised: readonly string[] = []): string {
+  const first = practised.find((id) => courses.some((c) => c.id === id));
+  return first ?? courses[0]?.id ?? RANDOM_TERRAIN;
 }
 
 /** A remembered robot id when it is still in the library, else the default. */
@@ -129,33 +123,28 @@ export function resolveRobotId(id: string | null, robots: readonly RobotSpec[]):
   return id && robots.some((r) => r.id === id) ? id : defaultRobotId(robots);
 }
 
-/** A remembered course id when it is still in the library (or random terrain), else the default. */
-export function resolveCourseId(id: string | null, courses: readonly CourseSpec[]): string {
+/** A chosen course id when it is still in the library (or random terrain), else the default. */
+export function resolveCourseId(id: string | null, courses: readonly CourseSpec[], practised: readonly string[] = []): string {
   if (id === RANDOM_TERRAIN) return id;
-  return id && courses.some((c) => c.id === id) ? id : defaultCourseId(courses);
+  return id && courses.some((c) => c.id === id) ? id : defaultCourseId(courses, practised);
 }
 
 /**
- * The choices with every deleted robot or course replaced by its fallback.
- * A brain chosen for a robot that was replaced goes back to the default.
+ * The choices with a deleted robot replaced by its fallback (its brain goes
+ * back to the default) and a deleted course forgotten (the default applies).
  * Returns the same object when nothing changed.
  */
 export function reconcileSelections(s: Selections, robots: readonly RobotSpec[], courses: readonly CourseSpec[]): Selections {
-  const trainRobot = resolveRobotId(s.train.robotId, robots);
-  const raceRobot = resolveRobotId(s.race.robotId, robots);
-  const raceCourse = resolveCourseId(s.race.courseId, courses);
-  if (trainRobot === s.train.robotId && raceRobot === s.race.robotId && raceCourse === s.race.courseId) return s;
-  return {
-    train: { robotId: trainRobot, brainId: trainRobot === s.train.robotId ? s.train.brainId : null },
-    race: { robotId: raceRobot, brainId: raceRobot === s.race.robotId ? s.race.brainId : null, courseId: raceCourse },
-  };
+  const robotId = resolveRobotId(s.robotId, robots);
+  const courseGone = s.courseId !== null && s.courseId !== RANDOM_TERRAIN && !courses.some((c) => c.id === s.courseId);
+  if (robotId === s.robotId && !courseGone) return s;
+  return { robotId, brainId: robotId === s.robotId ? s.brainId : null, courseId: courseGone ? null : s.courseId };
 }
 
 /** Apply reconcileSelections to the store (after the library loads or changes). */
 export function reconcileWithLibrary(robots: readonly RobotSpec[], courses: readonly CourseSpec[]): void {
-  const s = useSelections.getState();
-  const next = reconcileSelections({ train: s.train, race: s.race }, robots, courses);
-  if (next.train === s.train && next.race === s.race) return;
-  useSelections.setState({ train: next.train, race: next.race });
-  write(useSelections.getState());
+  const s = currentSelections();
+  const next = reconcileSelections(s, robots, courses);
+  if (next === s) return;
+  useSelections.getState().setPick(next);
 }

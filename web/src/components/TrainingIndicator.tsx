@@ -1,10 +1,11 @@
 // The single app-wide answer to "is anything training right now?": shown in
-// the top bar on every tab while a brain trains (or is paused), or while a
-// body search runs (or is paused), absent otherwise. Clicking it opens Train
-// on that robot and brain, or on that search.
+// the top bar while a brain trains (or is paused), or while a
+// body search runs (or is paused), absent otherwise. Clicking it shows that
+// robot and brain, or that search (in Lab).
 import { useApp } from "../state/appStore";
 import { leaveEditor } from "../state/editor";
-import { setTrainRobot } from "../state/selections";
+import { setRobot } from "../state/selections";
+import { setView } from "../state/view";
 import { activeRun, useTrain } from "../workspaces/train/trainStore";
 import { useSearch } from "../workspaces/train/searchStore";
 import { activeSearch, bodyNameLower } from "../workspaces/train/searchModel";
@@ -12,10 +13,10 @@ import { getSearchSync, getTrainSync } from "../workspaces/train/sync";
 import { Tip } from "./Tip";
 import { useSteadyTraining } from "../workspaces/train/SearchPanels";
 
-/** Leave an open editor (asking about unsaved changes), then make the robot Train's. */
+/** Leave an open editor (asking about unsaved changes), then choose the robot. */
 async function openOn(robotId: string): Promise<boolean> {
   if (!(await leaveEditor())) return false;
-  if (useApp.getState().robots.some((r) => r.id === robotId)) setTrainRobot(robotId);
+  if (useApp.getState().robots.some((r) => r.id === robotId)) setRobot(robotId);
   return true;
 }
 
@@ -34,11 +35,11 @@ export function TrainingIndicator() {
     const limit = search.stop_at_round !== null ? ` of ${search.stop_at_round}` : "";
     const open = async () => {
       if (!(await openOn(search.robot_id))) return;
+      setView("lab");
       getSearchSync().select(search.id);
-      useApp.getState().setWorkspace("train");
     };
     return (
-      <Tip text={`${paused ? "Paused" : "Searching for a better body for"} ${search.robot_name} · round ${round}${limit} · ${now}. The search runs in the background on the server, whichever tab you are on. Click to watch it.`}>
+      <Tip text={`${paused ? "Paused" : "Searching for a better body for"} ${search.robot_name} · round ${round}${limit} · ${now}. The search runs in the background on the server. Click to watch it.`}>
         <button className={`training-ind${paused ? " paused" : ""}`} onClick={() => void open()}>
           {paused ? <span className="led-off" /> : <span className="live-dot" />}
           <span className="wide-only">
@@ -57,10 +58,9 @@ export function TrainingIndicator() {
     if (!(await openOn(a.robot_id))) return;
     getSearchSync().select(null);
     getTrainSync().select(a.id);
-    useApp.getState().setWorkspace("train");
   };
   return (
-    <Tip text={`${paused ? "Paused" : "Training"} ${a.robot_name} · generation ${a.generation}. Training runs in the background on the server, whichever tab you are on. Click to watch it.`}>
+    <Tip text={`${paused ? "Paused" : "Training"} ${a.robot_name} · generation ${a.generation}. Training runs in the background on the server. Click to watch it.`}>
       <button className={`training-ind${paused ? " paused" : ""}`} onClick={() => void open()}>
         {paused ? <span className="led-off" /> : <span className="live-dot" />}
         <span className="wide-only">

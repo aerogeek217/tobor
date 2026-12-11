@@ -129,7 +129,7 @@ export const ADVANCED_FIELDS: NumericFieldDef[] = [
   { key: "friction", group: "randomisation", label: "Friction jitter", help: "Each attempt scales friction by up to ± this fraction.", min: 0, max: 0.9, step: 0.01, precision: 2, unit: "±" },
   { key: "sensor_noise", group: "randomisation", label: "Sensor noise", help: "Random noise added to every input, in input units.", min: 0, max: 1, step: 0.01, precision: 3 },
   { key: "eval_every", group: "bookkeeping", label: "Evaluate every", help: "Test the champion on never-seen courses every this many generations.", min: 1, max: 1000, step: 1, precision: 0, integer: true, unit: "gens" },
-  { key: "checkpoint_every", group: "bookkeeping", label: "Checkpoint every", help: "Save the brain every this many generations. Replays and the timeline use checkpoints.", min: 1, max: 1000, step: 1, precision: 0, integer: true, unit: "gens" },
+  { key: "checkpoint_every", group: "bookkeeping", label: "Checkpoint every", help: "Save the brain every this many generations. The arena and the timeline use these saved brains.", min: 1, max: 1000, step: 1, precision: 0, integer: true, unit: "gens" },
   { key: "seed", group: "bookkeeping", label: "Seed", help: "Random seed. The same seed and settings reproduce the same run.", min: 0, max: 4294967295, step: 1, precision: 0, integer: true },
 ];
 

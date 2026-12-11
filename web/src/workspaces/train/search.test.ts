@@ -23,7 +23,6 @@ import {
 } from "./searchModel";
 import { defaultBrain, pickBrainFor, robotTraining, sessionsFor } from "./robotStatus";
 import { activeRun } from "./trainStore";
-import { chosenSession } from "../run/runStore";
 import { parseRounds } from "./SearchForm";
 import { BODY_CHOICES } from "./NewRunForm";
 
@@ -100,11 +99,6 @@ describe("runs that belong to a body search", () => {
     expect(robotTraining("dog", runs).kind).toBe("trained");
     expect(robotTraining("dog", [body0, body3]).kind).toBe("untrained");
     expect(activeRun(runs)).toBeUndefined();
-  });
-
-  it("are never chosen by the Run tab, even by id", () => {
-    expect(chosenSession("dog", "s1-body3", runs)?.id).toBe("b1");
-    expect(chosenSession("dog", null, [body0])).toBeNull();
   });
 });
 

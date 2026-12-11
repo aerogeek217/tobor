@@ -9,7 +9,7 @@ import { Panel } from "../../components/Panel";
 import { Icon } from "../../components/icons";
 import { InfoTip, Tip } from "../../components/Tip";
 import { selectServerReady, useApp } from "../../state/appStore";
-import { setTrainRobot } from "../../state/selections";
+import { setRobot } from "../../state/selections";
 import { bodyStats } from "../../model/body";
 import { formatAmount, statLines } from "../../model/bodyCompare";
 import { BodyPicture } from "./BodyPicture";
@@ -525,7 +525,7 @@ function AdoptBody({ detail, id }: { detail: SearchDetail; id: number }) {
       trainStore.getState().set({ runs: upsertSummary(trainStore.getState().runs, res.run) });
       await useApp.getState().refreshLibrary();
       getSearchSync().select(null);
-      if (id !== 0) setTrainRobot(res.robot.id);
+      if (id !== 0) setRobot(res.robot.id);
       getTrainSync().select(res.run.id);
       toast(id === 0 ? `Your design now has this brain in its list.` : `“${res.robot.name}” is in the library with its brain.`, "info");
       setAsking(false);
@@ -585,7 +585,7 @@ export function SearchStage({ detail }: { detail: SearchDetail }) {
     <>
       <SearchHeader detail={detail} />
       <div className="search-watch note">
-        {chosen === null ? "Choose a body in the family tree to watch it." : `Watching ${bodyNameLower(chosen)}: replays of its own brain, as for any brain.`}
+        {chosen === null ? "Choose a body in the family tree to watch it." : `Watching ${bodyNameLower(chosen)}: attempts by its own brain, as for any brain.`}
       </div>
       <div className="arena">{run ? <ArenaCanvas robot={run.robot} runId={run.summary.id} status={run.summary.status} /> : <div className="chart-empty">Loading the body…</div>}</div>
       <PlaybackBar />

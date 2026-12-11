@@ -35,7 +35,7 @@ export function BodySection({ run }: { run: RunDetail }) {
     <Panel
       id="train.body"
       title="Body"
-      tip="This brain's training also tuned the robot's proportions. The design it started from is the dashed outline; the tuned body is drawn over it. When a replay is on screen this is the best brain's body at the generation replayed; otherwise the newest best brain's."
+      tip="This brain's training also tuned the robot's proportions. The design it started from is the dashed outline; the tuned body is drawn over it. While an attempt is on screen this is the body of the best brain at that attempt's generation; otherwise the newest best brain's."
       meta={where ? `tuned · ${where}` : "tuned"}
     >
       {!body || !stats ? (

@@ -109,14 +109,6 @@ textarea {
   font-style: normal;
   color: var(--accent);
 }
-.tabs {
-  display: flex;
-  gap: 2px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 3px;
-}
 
 kbd {
   font: 10px var(--mono);
@@ -2333,12 +2325,6 @@ input[type="range"] {
   border-color: rgba(242, 193, 78, 0.4);
   white-space: nowrap;
 }
-.replay-word {
-  font: 600 10px var(--mono);
-  text-transform: uppercase;
-  letter-spacing: 0.1em;
-  color: var(--cool);
-}
 .outcome .replay-again {
   pointer-events: auto;
   margin-top: 6px;
@@ -2397,7 +2383,6 @@ input[type="range"] {
   flex: 0 1 auto;
 }
 .replay-tag .fixed,
-.replay-tag .replay-word,
 .replay-tag .sep {
   flex: none;
 }

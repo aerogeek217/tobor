@@ -1,6 +1,6 @@
 import { useEffect } from "react";
-import { useApp, type Workspace } from "./state/appStore";
-import { editorHasChanges, leaveEditor, saveEditor } from "./state/editor";
+import { useApp } from "./state/appStore";
+import { editorHasChanges, saveEditor } from "./state/editor";
 import { reconcileWithLibrary } from "./state/selections";
 import { useView, type View } from "./state/view";
 import { Tip } from "./components/Tip";
@@ -9,19 +9,13 @@ import { ConnectionBadge } from "./components/ConnectionBadge";
 import { LeaveDialog } from "./components/LeaveDialog";
 import { isTyping } from "./components/WorldCanvas";
 import { TrainWorkspace } from "./workspaces/train/TrainWorkspace";
-import { RaceWorkspace } from "./workspaces/run/RunWorkspace";
 import { EditorScreen } from "./workspaces/editor/EditorScreen";
 import { HowItWorks, useHowItWorks } from "./components/HowItWorks";
 import { startTrainingSync } from "./workspaces/train/sync";
 import { startTrainSelectionSync } from "./workspaces/train/trainSelection";
+import { startCourseSync } from "./workspaces/train/courseChoice";
 
-/** The two tabs, in order (keys 1 and 2). */
-export const WORKSPACES: Array<{ id: Workspace; label: string; key: string; desc: string }> = [
-  { id: "train", label: "Train", key: "1", desc: "Let a robot practise until its brain works" },
-  { id: "race", label: "Race", key: "2", desc: "Send a trained robot down any course" },
-];
-
-/** Play | Lab, for both tabs: watching and deciding, or every number. */
+/** Play | Lab: watching and deciding, or every number. */
 function ViewSwitch() {
   const view = useView((s) => s.view);
   const setView = useView((s) => s.setView);
@@ -55,9 +49,7 @@ function Toasts() {
 }
 
 export function App() {
-  const workspace = useApp((s) => s.workspace);
   const editor = useApp((s) => s.editor);
-  const setWorkspace = useApp((s) => s.setWorkspace);
   const howItWorks = useHowItWorks();
 
   useEffect(() => {
@@ -67,6 +59,7 @@ export function App() {
       .then(() => {
         startTrainingSync();
         startTrainSelectionSync();
+        startCourseSync();
       });
     // Choices of robots or courses that were deleted fall back to others.
     const offLibrary = useApp.subscribe((s, p) => {
@@ -84,13 +77,6 @@ export function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      // 1 and 2 (or Alt+1, Alt+2) switch tabs; from an editor they go back first.
-      if ((e.key === "1" || e.key === "2") && !e.ctrlKey && !e.metaKey && (e.altKey || !isTyping())) {
-        if (useApp.getState().editor && !e.altKey) return; // the editors use plain keys
-        e.preventDefault();
-        const to = WORKSPACES[Number(e.key) - 1].id;
-        void leaveEditor().then((ok) => ok && setWorkspace(to));
-      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
         if (!useApp.getState().editor) return;
@@ -100,7 +86,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [setWorkspace]);
+  }, []);
 
   return (
     <div className="app">
@@ -112,15 +98,6 @@ export function App() {
             <div className="wordmark" aria-label="Tobor">
               tobor
             </div>
-            <nav className="tabs" aria-label="Tabs">
-              {WORKSPACES.map((w) => (
-                <Tip key={w.id} text={`${w.desc} (key ${w.key})`}>
-                  <button type="button" className={`tab-pill${workspace === w.id ? " on" : ""}`} aria-current={workspace === w.id ? "page" : undefined} onClick={() => setWorkspace(w.id)}>
-                    {w.label}
-                  </button>
-                </Tip>
-              ))}
-            </nav>
             <div className="spacer" />
             <TrainingIndicator />
             <Tip text="How it works">
@@ -132,8 +109,7 @@ export function App() {
             <ViewSwitch />
           </header>
           <main className="body">
-            {workspace === "train" && <TrainWorkspace />}
-            {workspace === "race" && <RaceWorkspace />}
+            <TrainWorkspace />
           </main>
         </>
       )}
