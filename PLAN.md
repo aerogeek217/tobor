@@ -1378,3 +1378,73 @@ time in the air does not fall, and the courses drop by 1.1, more than the
 the measurements point at instead: speed above a cap has to cost something,
 not merely stop paying (with discounting, an unpaid excess is still free), and
 a flight term needs a slip term that keeps its slope at high sliding speeds.
+
+**Step 2, last round: speed that costs (measured; not kept; step 2
+closes).** Two more experimental terms, off by default: `excess_cost`
+(with the speed cap, progress beyond it costs that much per unit instead of
+merely going unpaid, not divided by the gait divisor, so at 1 the reward per
+tick peaks at the cap speed) and `contact_slip_max` (the ceiling of the
+contact slip term, 1 before; 1e9 leaves it no ceiling). Stage 1, Walker,
+seed 1, 600 rounds from scratch, measured as in the first try:
+
+| Reward | Standard test (every / once) | Air | Sliding | Contact speed | Speed | Tilt |
+|---|---|---|---|---|---|---|
+| Unchanged | 20.4 (16 / 24) | 46 % | 36 % | 0.32 | 0.33 | 15.2° |
+| Cap 0.2 + flat finish + excess cost 1 | 17.8 (13 / 21) | 34 % | 29 % | 0.27 | 0.19 | 3.9° |
+| … + contact slip 0.1 without ceiling | 17.4 (17 / 19) | 40 % | 34 % | 0.25 | 0.20 | 4.5° |
+| … + flight 0.05 per s | 17.2 (14 / 20) | 1 % | 28 % | 0.42 | 0.17 | 6.8° |
+
+A cost on excess speed is what finally slows the robot: all three settle at
+the cap (0.17–0.20 of the speed reference against 0.33) and stand far more
+upright. With the flight penalty on top the robot nearly stops leaving the
+ground (1 % in the air), and with the slip term keeping its slope it no
+longer skates to do so (contact-point speed 0.42 m/s against 0.9–1.0 in
+the first try). But sliding falls by only 2–8 points, and every variant
+loses 2.6–3.2 courses of 32 at round 600, more than the 2 allowed. None
+meets the keep rule, so stage 2 was not run, and step 2 closes with the
+gait as it is. Single-seed numbers at round 600; whether a slower, grounded
+gait catches up with longer training is not measured.
+
+**Step 3, first try: seeing gaps sooner (measured; not kept).** A Walker
+with two more rangefinders at the existing mount, 17° and 12° below
+horizontal with ranges of 3.2 and 4.5 heights, meeting flat ground 2.6 and
+3.7 heights ahead of the core in the rest pose (against 1.2 for the longest
+ray that reaches it), kept as a robot file outside `presets/`. Each
+hour-long champion (round 3022) was continued for 600 rounds through the
+body search's inheritance (`tobor-train --inherit-from CHECKPOINT --robot
+ROBOT`, an experimental option: new inputs start at zero weight, config,
+curriculum and round count carry over), once with the variant and once with
+the unchanged Walker as the control; same seeds, scored at round 3620 on the
+standard test, gaps from `sensing_failures` (every gap approached in the
+five tries on the standard courses, finished tries included):
+
+| Walker | Standard test, seeds 1 / 2 / 3 | Mean ± sd | Air | Sliding | Failed tries ending at a gap | Gaps crossed | Far edge first seen before take-off |
+|---|---|---|---|---|---|---|---|
+| Champions, round 3022 | 22.4 / 20.6 / 18.8 | 20.6 ± 1.8 | 45 % | 35 % | 27 | 56 of 64 | 0.6 s |
+| Control, round 3620 | 21.2 / 19.6 / 19.2 | 20.0 ± 1.1 | 46 % | 35 % | 24 | 53 of 61 | 0.6 s |
+| Far sight, round 3620 | 21.4 / 19.4 / 17.6 | 19.5 ± 1.9 | 47 % | 35 % | 27 | 55 of 65 | 1.9–2.1 s |
+
+The new rays do what they were built for: the far edge of a gap now enters
+view 1.9–2.1 s (median per seed) before take-off, with the gap still about
+three heights ahead of the front foot, against 0.5–0.6 s and 0.6–0.8 heights
+for the control; no gap went unseen in any run. The robot does not use it:
+paired by seed the variant scores +0.2, −0.2 and −1.6 against its control
+(mean −0.5, sd 0.9), failed tries ending at a gap change by −3, +5 and +1,
+and the share of gaps crossed is the same (85 % against 87 %). The widest
+gap on the standard courses is 0.77 heights and every run crosses it at
+least once, so the test cannot show a larger largest gap; gaps of 0.5–1
+height are where the misses are, and there the variant crosses 28 of 35
+against 24 of 31. By the stop rule (the standard test does not rise by more
+than the seed spread and gap failures do not clearly fall) this is not
+worth keeping, and `presets/robots/walker.json` stays as it is. Earlier
+sight alone does not help a brain without memory within 600 rounds; whether
+it helps with memory, longer training or wider gaps is not measured.
+
+**Step 3 closes without a build.** M3 found the obstacle still in view in
+63 of 69 failures, and the first try shows that seeing a gap sooner is not
+used. Neither points at memory, so stacked observations and a recurrent
+layer are not built; a brain with memory was not itself tried. What is left
+of the Walker's misses is steps above about 0.3 heights, hurdles above about
+0.25 and the wider gaps, which it looks at and still fails: a question of
+what this body and its learned gait can do (step 5), and of doing it every
+time (step 4).
