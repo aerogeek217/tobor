@@ -1,198 +1,197 @@
-// Step 4 · Run: send a trained robot down any course. Robot and Course are
-// the app's current robot and course (picking them here is the same act as
-// picking them in the library); Brain is chosen when the robot has several;
-// "Random terrain" is a Run-only override of the course. "Try every saved
-// course" runs them all and lists the results.
+// The Race tab: its own robot, brain and course. Pick a course from the
+// tiles (or random terrain), then Go: the tiles give way to the arena and the
+// side card shows the outcome. "Try them all" runs the brain on every saved
+// course and puts the results on the tiles.
 //
 // Reuses Train's arena, replay and playback code through its own arena
 // instance (runArena), so the two tabs never take each other's replays.
-import { Inspector } from "../../components/Inspector";
-import { useEffect, useMemo, useState } from "react";
-import type { RunSummary } from "../../api/types";
+import { useEffect, useMemo } from "react";
+import type { EpisodeResult, CourseSpec, RunSummary } from "../../api/types";
+import { useView } from "../../state/view";
+import { Panel } from "../../components/Panel";
+import { BrainActivityPanel } from "../train/TrainViews";
+import { gaitQuality } from "../train/runModel";
 import { selectServerReady, useApp } from "../../state/appStore";
-import { useRobotEditor } from "../../state/robotStore";
-import { useCourseEditor } from "../../state/courseStore";
-import { openCourse, saveRobot } from "../../state/library";
-import { Section } from "../../components/fields";
+import { RANDOM_TERRAIN, resolveCourseId, resolveRobotId, setRaceBrain, setRaceCourse, setRaceRobot, useSelections } from "../../state/selections";
+import { addStarterCourse, editCourse, editRobot, newBlankCourse } from "../../state/editor";
+import { missingStarterCourses } from "../../api/presets";
 import { Icon } from "../../components/icons";
-import { InfoTip, Tip } from "../../components/Tip";
-import { ArenaContext, randomSeed } from "../train/arenaStore";
-import { ArenaCanvas, GenTimeline, PlaybackBar, endClass, outcomeLine } from "../train/Arena";
+import { Tip } from "../../components/Tip";
+import { DiceGlyph, EditButton, Picker, PICK_ATTR, PlusGlyph } from "../../components/Picker";
+import { CourseThumb } from "../../components/thumbs";
+import { ArenaContext } from "../train/arenaStore";
+import { ArenaCanvas, GaitReadout, GenTimeline, PlaybackBar, SimplePlaybackBar, endClass, outcomeLine, useAtEnd } from "../train/Arena";
 import { useTrain } from "../train/trainStore";
-import { brainRowText, robotTraining, sessionsFor, trainingText } from "../train/robotStatus";
-import { trainThisRobot } from "../train/links";
-import { RobotPicker } from "../train/TrainPanels";
-import { currentCourseChoice, useCurrentCourse } from "../train/currentCourse";
-import { cancelBatch, chosenSession, loadSession, runArena, showCourse, tryEverySavedCourse, useRunTab } from "./runStore";
+import { getTrainSync } from "../train/sync";
+import { trainIt } from "../train/links";
+import { RobotPicker } from "../pickers/RobotPicker";
+import { BrainPicker } from "../pickers/BrainPicker";
+import { backToCourses, cancelBatch, chosenSession, go, loadSession, runArena, setRandom, tryEverySavedCourse, useRunTab } from "./runStore";
+import { shortTileLine, tileResult, type TileResult } from "./raceModel";
 
-// ---------------------------------------------------------------- side panel
+// ---------------------------------------------------------------- tiles
 
-function RobotRow() {
-  // The robot's training status is in the stage header (or its empty state).
-  return (
-    <Section title="1 · Robot">
-      <RobotPicker />
-    </Section>
-  );
+/** The full words of a result, for tooltips and screen readers. */
+function resultWords(r: TileResult & { kind: "result" }): string {
+  const src = r.source === "try" ? `One try${r.generation !== null ? `, generation ${r.generation}` : ""}` : `Latest evaluation, generation ${r.generation}: ${r.finished} of ${r.tries} tries reached the goal; the outcome is the first try`;
+  return `${outcomeLine(r.result)}. ${src}.`;
 }
 
-function BrainRow({ sessions, current }: { sessions: RunSummary[]; current: RunSummary | null }) {
-  if (sessions.length < 2) return null;
+/** On a tile: the short form that always fits. In the side card (`full`): the words. */
+function ResultLine({ r, full = false }: { r: TileResult | null; full?: boolean }) {
+  if (!r) return null;
+  if (r.kind === "pending") return <span className="tile-result" aria-label="Trying"><span className="spinner" /></span>;
+  if (r.kind === "failed") return <span className="tile-result bad" title={r.error}>failed</span>;
+  const words = resultWords(r);
   return (
-    <Section
-      title={
+    <span className={`tile-result ${endClass(r.result.end)}`} title={words} aria-label={words} role="img">
+      <i />
+      {full ? (
         <>
-          2 · Brain
-          <InfoTip text="Each time you train this robot it makes a new brain; all of them are kept. The newest one for its current body is used unless you pick another." />
+          {r.tries > 1 && <b className="mono">{r.finished}/{r.tries}</b>}
+          <span className="tile-result-text">{outcomeLine(r.result)}</span>
         </>
-      }
-    >
-      <select className="text-input" value={current?.id ?? ""} onChange={(e) => useRunTab.getState().set({ sessionId: e.target.value, batch: null })}>
-        {sessions.map((r) => (
-          <option key={r.id} value={r.id}>
-            {brainRowText(r)}
-          </option>
-        ))}
-      </select>
-    </Section>
+      ) : (
+        <span className="tile-result-text mono">{shortTileLine(r)}</span>
+      )}
+    </span>
   );
 }
 
-function CourseRow() {
+function CourseTile({ c, on, result, onPick }: { c: CourseSpec; on: boolean; result: TileResult | null; onPick(): void }) {
+  return (
+    <button type="button" className={`tile${on ? " on" : ""}`} aria-pressed={on} onClick={onPick}>
+      <CourseThumb course={c} />
+      <span className="tile-name">{c.name}</span>
+      <ResultLine r={result} />
+    </button>
+  );
+}
+
+function CourseGrid({ courseId, brainId }: { courseId: string; brainId: string | null }) {
   const courses = useApp((s) => s.courses);
-  const choice = runArena.useArena((s) => s.course);
-  const current = useCurrentCourse();
-  const gen = choice?.kind === "generated" ? choice : null;
-  const currentId = useCourseEditor((s) => s.history.present.id);
-  const pickSaved = async (id: string) => {
-    // Same as clicking it in the library (asks before discarding unsaved edits).
-    if (!(await openCourse(id, { stay: true }))) return;
-    showCourse(currentCourseChoice());
-  };
-  return (
-    <Section title="3 · Course">
-      <div className="row" style={{ justifyContent: "flex-start", gap: 6 }}>
-        <select className="text-input" value={gen ? "" : currentId} onChange={(e) => void pickSaved(e.target.value)}>
-          {gen && <option value="">Random terrain</option>}
-          {!courses.some((c) => c.id === currentId) && <option value={currentId}>{current.name || "Untitled"} (unsaved)</option>}
-          {courses.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
-        </select>
-        {!gen && current.unsaved && (
-          <Tip text="Run uses the course as it is in the Courses editor, including edits you have not saved">
-            <span className="role-chip unsaved-chip">unsaved edits</span>
-          </Tip>
-        )}
-      </div>
-      <div className="row" style={{ marginTop: 8 }}>
-        <Tip text="Terrain made up on the spot, of the kinds this brain practised on, instead of the current course">
-          <label className="switch">
-            <input
-              type="checkbox"
-              checked={!!gen}
-              onChange={(e) => showCourse(e.target.checked ? { kind: "generated", difficulty: 0.3, seed: randomSeed() } : currentCourseChoice())}
-            />
-            <span className="track" />
-            Random terrain
-          </label>
-        </Tip>
-      </div>
-      {gen && (
-        <div className="gen-controls">
-          <div className="field">
-            <span className="label">
-              difficulty <b className="mono">{gen.difficulty.toFixed(2)}</b>
-            </span>
-            <input type="range" min={0} max={1} step={0.01} value={gen.difficulty} onChange={(e) => runArena.updateArena({ course: { ...gen, difficulty: Number(e.target.value) } }, true)} />
-          </div>
-          <button className="btn small" style={{ marginTop: 8 }} onClick={() => showCourse({ ...gen, seed: randomSeed() })}>
-            {Icon.dice} Another one
-          </button>
-        </div>
-      )}
-    </Section>
-  );
-}
-
-function TryAll() {
   const batch = useRunTab((s) => s.batch);
-  const choice = runArena.useArena((s) => s.course);
-  const done = batch ? batch.rows.filter((r) => r.result || r.error).length : 0;
-  const reached = batch ? batch.rows.filter((r) => r.result?.reached).length : 0;
+  const detail = useRunTab((s) => s.detail);
   return (
-    <Section
-      title={
-        <>
-          Try every saved course
-          <InfoTip text="One try on each saved course, exactly as it is: the same try a replay shows. Training's scores can try each test course several times, with slightly different motor strength, grip and sensor noise, so they can differ from this." />
-        </>
-      }
-      right={
-        batch ? (
-          <span className="fps">
-            {batch.generation !== null ? `generation ${batch.generation} · ` : ""}
-            {batch.running ? `${done}/${batch.rows.length}…` : `reached ${reached} of ${batch.rows.length}`}
-          </span>
-        ) : null
-      }
-    >
-      <div className="btn-row" style={{ marginTop: 0 }}>
-        <button className="btn" disabled={batch?.running} onClick={() => void tryEverySavedCourse()}>
-          {Icon.play} {batch ? "Try them all again" : "Try them all"}
-        </button>
-        {batch && (
-          <button className="btn ghost small" onClick={cancelBatch}>
-            Clear
-          </button>
-        )}
-      </div>
-      {batch && (
-        <div className="test-table" style={{ marginTop: 10 }}>
-          {batch.rows.map((r) => (
-            <Tip key={r.courseId} text="Watch this course with the same brain">
-              <button
-                className={`test-row as-button${choice?.kind === "library" && choice.id === r.courseId ? " on" : ""}`}
-                onClick={async () => {
-                  if (!(await openCourse(r.courseId, { stay: true }))) return;
-                  runArena.updateArena({ course: { kind: "library", id: r.courseId }, generation: batch.generation, follow: false });
-                }}
-              >
-                <span className="name">{r.name}</span>
-                {r.result ? (
-                  <span className={`end-chip ${endClass(r.result.end)}`}>{outcomeLine(r.result)}</span>
-                ) : r.error ? (
-                  <span className="end-chip bad" title={r.error}>
-                    failed
-                  </span>
-                ) : (
-                  <span className="spinner" />
-                )}
-              </button>
-            </Tip>
-          ))}
-        </div>
-      )}
-    </Section>
+    <div className="tile-grid" role="group" aria-label="Courses">
+      {courses.map((c) => (
+        <CourseTile key={c.id} c={c} on={c.id === courseId} result={tileResult(c.id, brainId, batch, detail)} onPick={() => setRaceCourse(c.id)} />
+      ))}
+      <button type="button" className={`tile dashed${courseId === RANDOM_TERRAIN ? " on" : ""}`} aria-pressed={courseId === RANDOM_TERRAIN} onClick={() => setRaceCourse(RANDOM_TERRAIN)}>
+        <DiceGlyph />
+        <span>Random terrain</span>
+      </button>
+    </div>
   );
 }
 
-/**
- * The result of the attempt being watched, in plain words, from the moment the
- * replay arrives (not only when playback reaches the end).
- */
-function RunOutcome() {
+// ---------------------------------------------------------------- the side card
+
+function RandomControls() {
+  const random = useRunTab((s) => s.random);
+  return (
+    <div className="random-controls">
+      <div className="field">
+        <span className="label">
+          difficulty <b className="mono">{random.difficulty.toFixed(2)}</b>
+        </span>
+        <input type="range" min={0} max={1} step={0.01} value={random.difficulty} aria-label="Difficulty" onChange={(e) => setRandom({ difficulty: Number(e.target.value) }, true)} />
+      </div>
+      <Tip text="Another piece of terrain made up on the spot, of the kinds this brain practised on">
+        <button type="button" className="pill small" onClick={() => setRandom({ seed: Math.floor(Math.random() * 1_000_000) })}>
+          {Icon.dice} Another one
+        </button>
+      </Tip>
+    </div>
+  );
+}
+
+/** The attempt's outcome: in Lab from the moment the replay arrives, in Play once it has played to its end. */
+function Outcome() {
+  const view = useView((s) => s.view);
   const replay = runArena.useArena((s) => s.replay);
   const loading = runArena.useArena((s) => s.loading);
+  const error = runArena.useArena((s) => s.error);
   const r = replay?.header.robots[0]?.result;
-  if (loading) return <span className="run-outcome">Simulating…</span>;
+  if (loading) return <p className="race-outcome">Simulating…</p>;
+  if (error) return <p className="race-outcome bad">{error}</p>;
   if (!replay || !r) return null;
-  return <span className={`run-outcome ${endClass(r.end)}`}>{outcomeLine(r)}</span>;
+  if (view === "play")
+    return (
+      <ArenaContext.Provider value={runArena}>
+        <OutcomeAtEnd r={r} />
+      </ArenaContext.Provider>
+    );
+  const gait = gaitQuality(r);
+  return (
+    <div className="race-outcome-block">
+      <p className={`race-outcome ${endClass(r.end)}`}>{outcomeLine(r)}</p>
+      {gait && <GaitReadout gait={gait} />}
+    </div>
+  );
 }
 
-// ---------------------------------------------------------------- workspace
+function OutcomeAtEnd({ r }: { r: EpisodeResult }) {
+  const atEnd = useAtEnd();
+  if (!atEnd) return <p className="race-outcome pending">…</p>;
+  return <p className={`race-outcome ${endClass(r.end)}`}>{outcomeLine(r)}</p>;
+}
+
+function SideCard({ courseId, robotName, robotId, session, canGo }: { courseId: string; robotName: string | null; robotId: string | null; session: RunSummary | null; canGo: boolean }) {
+  const courses = useApp((s) => s.courses);
+  const kind = useApp((s) => s.backendKind);
+  const runsLoaded = useTrain((s) => s.runsLoaded);
+  const watching = useRunTab((s) => s.watching);
+  const batch = useRunTab((s) => s.batch);
+  const detail = useRunTab((s) => s.detail);
+  const course = courses.find((c) => c.id === courseId) ?? null;
+  const random = courseId === RANDOM_TERRAIN;
+  const title = random ? "Random terrain" : (course?.name ?? "—");
+  const noBrain = robotId !== null && runsLoaded && !session && kind === "server";
+
+  return (
+    <aside className="side-card" aria-label="Course">
+      {watching && (
+        <button type="button" className="pill small back-pill" onClick={backToCourses}>
+          <span aria-hidden="true">‹</span> Courses
+        </button>
+      )}
+      <h2 className="side-title">{title}</h2>
+      {!watching && course && <CourseThumb course={course} width={240} height={110} filled />}
+      {watching && <Outcome />}
+      {!watching && course && <ResultLine r={tileResult(course.id, session?.id ?? null, batch, detail)} full />}
+      {random && <RandomControls />}
+      {kind === "local" && <p className="note">Racing needs the Tobor server.</p>}
+      <div className="spacer" />
+      {noBrain ? (
+        <>
+          <p className="side-msg">{robotName} has no brain yet.</p>
+          <button type="button" className="big-btn" onClick={() => trainIt(robotId!)}>
+            Train it
+          </button>
+        </>
+      ) : (
+        <>
+          {course && (
+            <button type="button" className="pill wide" onClick={() => void editCourse(course.id)}>
+              Edit course
+            </button>
+          )}
+          <button type="button" className="big-btn" disabled={!canGo} onClick={go}>
+            {watching ? "Again" : "Go"}
+          </button>
+          {robotId && session && (
+            <button type="button" className="btn ghost small side-link" onClick={() => trainIt(robotId)}>
+              Train it ›
+            </button>
+          )}
+        </>
+      )}
+    </aside>
+  );
+}
+
+// ---------------------------------------------------------------- the arena
 
 function StageMessage({ title, children }: { title: string; children?: React.ReactNode }) {
   return (
@@ -205,34 +204,141 @@ function StageMessage({ title, children }: { title: string; children?: React.Rea
   );
 }
 
-export function RunWorkspace() {
-  const ready = useApp(selectServerReady);
-  const kind = useApp((s) => s.backendKind);
-  const library = useApp((s) => s.robots);
-  const runs = useTrain((s) => s.runs);
-  const runsLoaded = useTrain((s) => s.runsLoaded);
-  const robot = useRobotEditor((s) => s.history.present);
-  const robotSaved = library.some((r) => r.id === robot.id);
-  const sessionId = useRunTab((s) => s.sessionId);
+function RaceArena({ session }: { session: RunSummary | null }) {
   const detail = useRunTab((s) => s.detail);
   const loading = useRunTab((s) => s.loading);
   const error = useRunTab((s) => s.error);
-  const current = useCurrentCourse();
+  const view = useView((s) => s.view);
+  const shown = detail && session && detail.summary.id === session.id ? detail : null;
+  if (!session) return <StageMessage title="No brain to race." />;
+  if (error && !shown) return <StageMessage title="Could not load this brain."><p className="note box">{error}</p></StageMessage>;
+  if (!shown || loading) return <StageMessage title="Loading the brain…" />;
+  if (view === "play") {
+    return (
+      <ArenaContext.Provider value={runArena}>
+        <PlainPlayback />
+        <div className="arena">
+          <ArenaCanvas robot={shown.robot} runId={shown.summary.id} status={session.status} simple badge={false} />
+        </div>
+        <SimplePlaybackBar />
+      </ArenaContext.Provider>
+    );
+  }
+  return (
+    <ArenaContext.Provider value={runArena}>
+      <div className="race-lab">
+        <Panel id="race.arena" title="Arena" meta={`gen ${session.generation}`} grow className="arena-panel">
+          <div className="arena">
+            <ArenaCanvas robot={shown.robot} runId={shown.summary.id} status={session.status} />
+          </div>
+          <PlaybackBar />
+        </Panel>
+        <Panel id="race.earlier" title="Earlier generation" defaultOpen={false} tip="Race with the brain as it was at an earlier saved generation.">
+          <GenTimeline checkpoints={shown.checkpoints} generation={session.generation} status={session.status} />
+        </Panel>
+        <BrainActivityPanel id="race.brain" />
+      </div>
+    </ArenaContext.Provider>
+  );
+}
 
-  const sessions = useMemo(() => sessionsFor(robot.id, runs), [robot.id, runs]);
-  const session = robotSaved ? chosenSession(robot.id, sessionId, runs) : null;
-  const sessionKey = session?.id ?? null;
+/** Play has no speed or loop controls: put them back to plain watching. */
+function PlainPlayback() {
   useEffect(() => {
+    runArena.clock.speed = 1;
+    runArena.clock.loop = false;
+  }, []);
+  return null;
+}
+
+// ---------------------------------------------------------------- picker row extras
+
+function TryAllButton({ canTry }: { canTry: boolean }) {
+  const batch = useRunTab((s) => s.batch);
+  const done = batch ? batch.rows.filter((r) => r.result || r.error).length : 0;
+  const reached = batch ? batch.rows.filter((r) => r.result?.reached).length : 0;
+  return (
+    <span className="try-all">
+      <Tip text="One try on each saved course, exactly as it is: the same try a replay shows. The results go on the tiles.">
+        <button type="button" className="pill quiet" disabled={!canTry || batch?.running} onClick={() => void tryEverySavedCourse()}>
+          {batch ? (batch.running ? `Trying ${done}/${batch.rows.length}…` : `Reached ${reached}/${batch.rows.length} · again`) : "Try them all"}
+        </button>
+      </Tip>
+      {batch && !batch.running && (
+        <button type="button" className="icon-btn" aria-label="Clear the results" title="Clear the results" onClick={cancelBatch}>
+          ×
+        </button>
+      )}
+    </span>
+  );
+}
+
+function NewCourseButton() {
+  const courses = useApp((s) => s.courses);
+  const kind = useApp((s) => s.backendKind);
+  const starters = useMemo(() => (kind === "probing" ? [] : missingStarterCourses(courses)), [kind, courses]);
+  const label = (
+    <>
+      <PlusGlyph /> New course
+    </>
+  );
+  if (starters.length === 0) {
+    return (
+      <button type="button" className="pill" onClick={newBlankCourse}>
+        {label}
+      </button>
+    );
+  }
+  return (
+    <Picker label="New course" button={label} align="right" popClassName="menu-pop">
+      {() => (
+        <>
+          <button type="button" {...PICK_ATTR} className="pk-new-item" onClick={newBlankCourse}>
+            <PlusGlyph /> Blank course
+          </button>
+          {starters.map((c) => (
+            <button key={c.id} type="button" {...PICK_ATTR} className="pk-new-item" title="A starter course that is not in your library" onClick={() => void addStarterCourse(c)}>
+              <CourseThumb course={c} width={60} height={22} /> {c.name}
+            </button>
+          ))}
+        </>
+      )}
+    </Picker>
+  );
+}
+
+// ---------------------------------------------------------------- the tab
+
+export function RaceWorkspace() {
+  const sync = useMemo(() => getTrainSync(), []);
+  const ready = useApp(selectServerReady);
+  const kind = useApp((s) => s.backendKind);
+  const robots = useApp((s) => s.robots);
+  const courses = useApp((s) => s.courses);
+  const runs = useTrain((s) => s.runs);
+  const pick = useSelections((s) => s.race);
+  const watching = useRunTab((s) => s.watching);
+  const detail = useRunTab((s) => s.detail);
+  const view = useView((s) => s.view);
+  const robotId = resolveRobotId(pick.robotId, robots);
+  const robot = robots.find((r) => r.id === robotId) ?? null;
+  const courseId = resolveCourseId(pick.courseId, courses);
+  const session = robot ? chosenSession(robot.id, pick.brainId, runs) : null;
+  const sessionKey = session?.id ?? null;
+
+  useEffect(() => {
+    if (kind === "server") void sync.refreshRuns();
+  }, [kind, sync]);
+
+  useEffect(() => {
+    // A robot with no brain has nothing to watch: back to the tiles.
+    if (!session && useRunTab.getState().watching) backToCourses();
     void loadSession(session);
+    // Results of "Try them all" belong to one brain.
+    const b = useRunTab.getState().batch;
+    if (b && b.sessionId !== sessionKey) cancelBatch();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionKey, ready]);
-
-  // The arena follows the current course (unless Random terrain is on).
-  useEffect(() => {
-    if (!useRunTab.getState().detail) return;
-    if (runArena.useArena.getState().course?.kind === "generated") return;
-    showCourse(currentCourseChoice());
-  }, [current.key]);
 
   // Live: a newer brain, or the final one once training stops, plays when
   // the replay on screen ends (or at once if it already has).
@@ -240,94 +346,26 @@ export function RunWorkspace() {
   const liveGen = session?.generation ?? null;
   const liveCheckpoint = session?.last_checkpoint ?? null;
   useEffect(() => {
-    runArena.onRunChanged();
+    if (useRunTab.getState().watching) runArena.onRunChanged();
   }, [liveStatus, liveGen, liveCheckpoint]);
 
-  const status = robotTraining(robot.id, runs);
-  const shown = detail && session && detail.summary.id === session.id ? detail : null;
-
-  let stage: React.ReactNode;
-  if (kind === "local") {
-    stage = (
-      <StageMessage title="Running a trained robot needs the Tobor server.">
-        <p className="note box">
-          <code>cargo run --release -p tobor-server</code>
-        </p>
-      </StageMessage>
-    );
-  } else if (!robotSaved) {
-    stage = (
-      <StageMessage title={`Save ${robot.name || "this robot"} to run it.`}>
-        <button className="btn primary" onClick={() => void saveRobot()}>
-          {Icon.save} Save
-        </button>
-      </StageMessage>
-    );
-  } else if (runsLoaded && !session) {
-    stage = (
-      <StageMessage title={`${robot.name} has no brain yet.`}>
-        <button className="btn primary" disabled={!ready} onClick={() => void trainThisRobot()}>
-          Train this robot ›
-        </button>
-      </StageMessage>
-    );
-  } else if (error && !shown) {
-    stage = (
-      <StageMessage title="Could not load this robot's brain.">
-        <p className="note box">{error}</p>
-      </StageMessage>
-    );
-  } else if (!shown || loading) {
-    stage = <StageMessage title="Loading the brain…" />;
-  } else {
-    const live = session!;
-    stage = (
-      <ArenaContext.Provider value={runArena}>
-        <div className="run-header">
-          <div className="rh-title">
-            <b>{robot.name}</b>
-            <span className={`run-status status-${status.kind}`}>{trainingText(status)}</span>
-          </div>
-          <RunOutcome />
-          <div className="rh-controls" style={{ marginLeft: "auto" }}>
-            <Tip text="Start a new brain for this robot (step 3 · Train)">
-              <button className="btn small" disabled={!ready} onClick={() => void trainThisRobot()}>
-                {status.kind === "stale" ? "Train this robot ›" : "Train more ›"}
-              </button>
-            </Tip>
-          </div>
-        </div>
-        <div className="arena">
-          <ArenaCanvas robot={shown.robot} runId={shown.summary.id} status={live.status} />
-        </div>
-        <PlaybackBar />
-        <EarlierBrain checkpoints={shown.checkpoints} generation={live.generation} status={live.status} />
-      </ArenaContext.Provider>
-    );
-  }
+  const loaded = !!detail && detail.summary.id === sessionKey;
+  const canGo = ready && loaded;
 
   return (
-    <div className="workspace train-ws">
-      <div className="stage train-stage">{stage}</div>
-      <Inspector label="Robot, brain, course">
-        <RobotRow />
-        {robotSaved && <BrainRow sessions={sessions} current={session} />}
-        {shown && <CourseRow />}
-        {shown && <TryAll />}
-      </Inspector>
-    </div>
-  );
-}
-
-/** Advanced: watch an earlier generation of this brain. */
-function EarlierBrain({ checkpoints, generation, status }: { checkpoints: number[]; generation: number; status: RunSummary["status"] }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <div className={`earlier${open ? " open" : ""}`}>
-      <button className="btn ghost small" onClick={() => setOpen(!open)}>
-        {open ? "▾" : "▸"} Use an earlier generation of this brain
-      </button>
-      {open && <GenTimeline checkpoints={checkpoints} generation={generation} status={status} />}
+    <div className="tab-screen">
+      <div className="pick-bar">
+        <RobotPicker robot={robot} onPick={(id) => setRaceRobot(id)} />
+        {robot && <EditButton name={robot.name} onClick={() => void editRobot(robot.id)} />}
+        <BrainPicker robotId={robotId} brain={session} sync={sync} onPickBrain={(r) => setRaceBrain(r.id)} />
+        <div className="spacer" />
+        <TryAllButton canTry={ready && loaded && courses.length > 0} />
+        <NewCourseButton />
+      </div>
+      <div className="race-body">
+        <div className={`race-main${watching ? ` watching view-${view}` : ""}`}>{watching ? <RaceArena session={session} /> : <CourseGrid courseId={courseId} brainId={sessionKey} />}</div>
+        <SideCard courseId={courseId} robotName={robot?.name ?? null} robotId={robotId} session={session} canGo={canGo} />
+      </div>
     </div>
   );
 }

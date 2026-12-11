@@ -1,0 +1,77 @@
+// Play or Lab, for both tabs: Play is for watching and deciding what to do
+// next; Lab shows every number. Remembered between visits; starts on Play.
+import { create } from "zustand";
+
+export type View = "play" | "lab";
+
+export const VIEW_KEY = "tobor.view";
+
+export function readView(): View {
+  try {
+    return globalThis.localStorage?.getItem(VIEW_KEY) === "lab" ? "lab" : "play";
+  } catch {
+    return "play";
+  }
+}
+
+interface ViewState {
+  view: View;
+  setView(v: View): void;
+}
+
+export const useView = create<ViewState>()((set) => ({
+  view: readView(),
+  setView: (view) => {
+    try {
+      globalThis.localStorage?.setItem(VIEW_KEY, view);
+    } catch {
+      /* private mode: just switch */
+    }
+    set({ view });
+  },
+}));
+
+export const setView = (v: View) => useView.getState().setView(v);
+
+// ---------------------------------------------------------------- panels
+
+/** Which Lab panels are open, by id. Missing ids use the panel's own default. */
+export const PANELS_KEY = "tobor.panels";
+
+function readPanels(): Record<string, boolean> {
+  try {
+    const raw = globalThis.localStorage?.getItem(PANELS_KEY);
+    const v: unknown = raw ? JSON.parse(raw) : {};
+    if (!v || typeof v !== "object" || Array.isArray(v)) return {};
+    const out: Record<string, boolean> = {};
+    for (const [k, b] of Object.entries(v as Record<string, unknown>)) if (typeof b === "boolean") out[k] = b;
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+interface PanelsState {
+  open: Record<string, boolean>;
+  setOpen(id: string, open: boolean): void;
+  reload(): void;
+}
+
+export const usePanels = create<PanelsState>()((set, get) => ({
+  open: readPanels(),
+  setOpen: (id, open) => {
+    const next = { ...get().open, [id]: open };
+    try {
+      globalThis.localStorage?.setItem(PANELS_KEY, JSON.stringify(next));
+    } catch {
+      /* not remembered */
+    }
+    set({ open: next });
+  },
+  reload: () => set({ open: readPanels() }),
+}));
+
+/** A panel's open state: remembered when it has an id. */
+export function panelOpen(open: Record<string, boolean>, id: string | undefined, fallback: boolean): boolean {
+  return id !== undefined && typeof open[id] === "boolean" ? open[id] : fallback;
+}

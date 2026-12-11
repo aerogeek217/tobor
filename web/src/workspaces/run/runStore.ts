@@ -1,13 +1,15 @@
-// Run tab state: which robot, which brain (training session), the session's
-// detail, its own arena, and the "Try every saved course" results.
+// Race tab state: the chosen brain's detail, watching an attempt or picking a
+// course, the random-terrain settings, its own arena, and the "Try them all"
+// results. The robot, brain and course themselves are Race's selections
+// (state/selections.ts).
 import { create } from "zustand";
 import type { EpisodeResult, RunDetail, RunSummary } from "../../api/types";
 import { useApp, ws } from "../../state/appStore";
-import { createArena, type CourseChoice } from "../train/arenaStore";
+import { createArena, randomSeed, type CourseChoice } from "../train/arenaStore";
 import { ReplayClient } from "../train/replay";
 import { trainStore, useTrain } from "../train/trainStore";
 import { defaultBrain, sessionsFor } from "../train/robotStatus";
-import { currentCourseChoice } from "../train/currentCourse";
+import { RANDOM_TERRAIN, resolveCourseId, useSelections } from "../../state/selections";
 
 export interface BatchRow {
   courseId: string;
@@ -17,26 +19,30 @@ export interface BatchRow {
 }
 
 export interface RunTabState {
-  /** Chosen brain (training session) of the current robot; null = its default brain. */
-  sessionId: string | null;
+  /** The detail of the brain Race shows (robot snapshot, saved generations, evaluations). */
   detail: RunDetail | null;
   loading: boolean;
   error: string | null;
   batch: { running: boolean; rows: BatchRow[]; generation: number | null; sessionId: string | null } | null;
+  /** Watching an attempt (Go) rather than picking a course from the tiles. */
+  watching: boolean;
+  /** Random terrain: how hard, and which piece. */
+  random: { difficulty: number; seed: number };
   set(p: Partial<RunTabState>): void;
 }
 
 export const useRunTab = create<RunTabState>()((set) => ({
-  sessionId: null,
   detail: null,
   loading: false,
   error: null,
   batch: null,
+  watching: false,
+  random: { difficulty: 0.3, seed: randomSeed() },
   set: (p) => set(p),
 }));
 
 /**
- * The brain Run shows for the current robot: the chosen one (when it is this
+ * The brain Race shows for its robot: the chosen one (when it is this
  * robot's), else its default brain, else its newest (an earlier body's).
  */
 export function chosenSession(robotId: string, sessionId: string | null, runs: RunSummary[]): RunSummary | null {
@@ -54,7 +60,14 @@ function liveDetail(): RunDetail | null {
   return { ...d, summary: live, checkpoints };
 }
 
-/** The Run tab's arena: independent of Train's (own store, clock and request ids). */
+/** Race's course as the arena takes it. */
+export function raceCourseChoice(): CourseChoice {
+  const id = resolveCourseId(useSelections.getState().race.courseId, useApp.getState().courses);
+  if (id === RANDOM_TERRAIN) return { kind: "generated", ...useRunTab.getState().random };
+  return { kind: "library", id };
+}
+
+/** The Race tab's arena: independent of Train's (own store, clock and request ids). */
 export const runArena = createArena({
   getRun: liveDetail,
   useRunMeta: () => {
@@ -85,18 +98,34 @@ export async function loadSession(session: RunSummary | null): Promise<void> {
     const detail = await backend.getRun(session.id);
     if (seq !== loadSeq) return;
     useRunTab.getState().set({ detail, loading: false });
-    // The current course, unless Run's own "Random terrain" override is on.
-    const keep = runArena.useArena.getState().course?.kind === "generated";
-    runArena.resetArenaForRun(liveDetail()!, keep ? undefined : currentCourseChoice());
+    // Watching: the attempt plays again with this brain.
+    if (useRunTab.getState().watching) runArena.resetArenaForRun(liveDetail()!, raceCourseChoice());
   } catch (e) {
     if (seq !== loadSeq) return;
     useRunTab.getState().set({ loading: false, error: (e as Error).message });
   }
 }
 
-/** Show a course in the Run arena. */
-export function showCourse(course: CourseChoice): void {
-  runArena.updateArena({ course });
+/** Go: play the chosen brain on Race's course. */
+export function go(): void {
+  useRunTab.getState().set({ watching: true });
+  const d = liveDetail();
+  if (d) runArena.resetArenaForRun(d, raceCourseChoice());
+}
+
+/** Back from the attempt to the course tiles. */
+export function backToCourses(): void {
+  runArena.replayClient().cancel();
+  useRunTab.getState().set({ watching: false });
+}
+
+/** Change the random terrain (difficulty or piece); replays at once while watching it. */
+export function setRandom(p: Partial<RunTabState["random"]>, debounced = false): void {
+  const random = { ...useRunTab.getState().random, ...p };
+  useRunTab.getState().set({ random });
+  if (useRunTab.getState().watching && runArena.useArena.getState().course?.kind === "generated") {
+    runArena.updateArena({ course: { kind: "generated", ...random } }, debounced);
+  }
 }
 
 // ---------------------------------------------------------------- try every saved course

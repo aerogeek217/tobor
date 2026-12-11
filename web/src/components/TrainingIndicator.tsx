@@ -3,8 +3,8 @@
 // body search runs (or is paused), absent otherwise. Clicking it opens Train
 // on that robot and brain, or on that search.
 import { useApp } from "../state/appStore";
-import { useRobotEditor } from "../state/robotStore";
-import { openRobot } from "../state/library";
+import { leaveEditor } from "../state/editor";
+import { setTrainRobot } from "../state/selections";
 import { activeRun, useTrain } from "../workspaces/train/trainStore";
 import { useSearch } from "../workspaces/train/searchStore";
 import { activeSearch, bodyNameLower } from "../workspaces/train/searchModel";
@@ -12,11 +12,10 @@ import { getSearchSync, getTrainSync } from "../workspaces/train/sync";
 import { Tip } from "./Tip";
 import { useSteadyTraining } from "../workspaces/train/SearchPanels";
 
+/** Leave an open editor (asking about unsaved changes), then make the robot Train's. */
 async function openOn(robotId: string): Promise<boolean> {
-  const inLibrary = useApp.getState().robots.some((r) => r.id === robotId);
-  if (inLibrary && useRobotEditor.getState().history.present.id !== robotId) {
-    if (!(await openRobot(robotId, { stay: true }))) return false;
-  }
+  if (!(await leaveEditor())) return false;
+  if (useApp.getState().robots.some((r) => r.id === robotId)) setTrainRobot(robotId);
   return true;
 }
 

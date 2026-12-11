@@ -195,13 +195,24 @@ export function Section(p: {
   return (
     <div className={`section collapsible${open ? " open" : ""}`}>
       <div className="section-head" onClick={() => setOpen(!open)}>
-        <h3>
-          <span style={{ display: "inline-flex", transform: open ? "rotate(90deg)" : "none", transition: "transform .15s", width: 12, color: "var(--muted)" }}>
-            ›
-          </span>
-          {p.title}
-        </h3>
-        {p.right}
+        <h3>{p.title}</h3>
+        <span className="section-right">
+          {p.right}
+          <button
+            type="button"
+            className="section-chev"
+            aria-expanded={open}
+            aria-label={open ? "Fold" : "Unfold"}
+            onClick={(e) => {
+              e.stopPropagation();
+              setOpen(!open);
+            }}
+          >
+            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" style={{ transform: open ? "rotate(180deg)" : "none", transition: "transform .15s" }}>
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </button>
+        </span>
       </div>
       {open && p.children}
     </div>

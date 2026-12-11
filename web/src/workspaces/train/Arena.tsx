@@ -7,13 +7,13 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import type { EndReason, RobotSpec, RunStatus } from "../../api/types";
 import { WorldCanvas } from "../../components/WorldCanvas";
 import { Icon } from "../../components/icons";
-import { drawGrid } from "../../render/grid";
+import { clearView, drawGrid } from "../../render/grid";
 import { drawCourse } from "../../render/drawCourse";
 import { applyPartTransform, drawRobot, restPoseAt } from "../../render/drawRobot";
 import { makeViewport, type Viewport } from "../../render/viewport";
-import { theme } from "../../render/theme";
+import { friendly, theme } from "../../render/theme";
 import { FollowCamera } from "../../render/followCamera";
-import { robotScale, shapeCenter } from "../../model/robot";
+import { robotBounds, robotScale, shapeCenter } from "../../model/robot";
 import { useApp } from "../../state/appStore";
 import { interpolateExtra, interpolateMovers, interpolatePose, scheduleMovers, SPEEDS } from "./playback";
 import { sensorReadingsFromActivations } from "./brainLayout";
@@ -58,7 +58,12 @@ function useTicker(hz: number, on = true) {
 // ---------------------------------------------------------------- canvas
 
 /** Memoised with narrow props so per-generation updates do not re-render it. */
-export const ArenaCanvas = memo(function ArenaCanvas({ robot, runId, status }: { robot: RobotSpec; runId: string; status: RunStatus }) {
+/**
+ * `simple` (Play): no view switch, replay tag, Live switch or gait notes;
+ * the end card keeps its title, one line and Play again. `badge` false: no
+ * end card at all (Race's Play shows the outcome in its side card).
+ */
+export const ArenaCanvas = memo(function ArenaCanvas({ robot, runId, status, simple = false, badge = true }: { robot: RobotSpec; runId: string; status: RunStatus; simple?: boolean; badge?: boolean }) {
   const { useArena, clock, liveFrame, onPlaybackEnd, autoChangePending } = useArenaHandle();
   const replay = useArena((s) => s.replay);
   const followCam = useArena((s) => s.followCam);
@@ -84,13 +89,20 @@ export const ArenaCanvas = memo(function ArenaCanvas({ robot, runId, status }: {
     const key = replay ? `${replay.header.course.id}|${replay.header.run_id}` : `none|${runId}`;
     if (fittedFor.current === key) return;
     fittedFor.current = key;
-    const scale = Math.max(20, Math.min(600, view.height / (sc * 7), view.width / (sc * 12)));
+    // Play frames the robot closer (the friendly look is about the robot);
+    // Lab keeps more of the course in view.
+    const b = robotBounds(robot);
+    const bw = Number.isFinite(b.minX) ? Math.max(b.maxX - b.minX, sc) : sc * 2;
+    const bh = Number.isFinite(b.minY) ? Math.max(b.maxY - b.minY, sc) : sc * 2;
+    const scale = simple
+      ? Math.max(20, Math.min(600, (view.height * 0.38) / bh, (view.width * 0.24) / bw))
+      : Math.max(20, Math.min(600, view.height / (sc * 7), view.width / (sc * 12)));
     const course = replay?.header.course;
     const start = course ? course.start : { x: 0, y: 0 };
     const dir = course && course.goal.x < course.start.x ? -1 : 1;
     setView((v) => ({ ...v, scale, cx: start.x + dir * sc * 2, cy: start.y + sc * 1.4 }));
     cam.reset();
-  }, [replay, runId, view.width, view.height, sc]);
+  }, [replay, runId, view.width, view.height, sc, simple]);
 
   // Snap the camera when a replay starts from the beginning.
   useEffect(() => {
@@ -111,13 +123,17 @@ export const ArenaCanvas = memo(function ArenaCanvas({ robot, runId, status }: {
     if (ev) onPlaybackEnd();
 
     let v = v0;
+    // Play: the friendly look alone. Lab: the friendly look on the grid, with
+    // sensor rays, the goal radius and the variations overlay.
+    const lab = !simple;
+    const background = () => (lab ? drawGrid(ctx, v) : clearView(ctx, v, friendly.bg));
     if (!replay || !valid) {
-      drawGrid(ctx, v);
+      background();
       if (previewCourse) {
-        drawCourse(ctx, previewCourse, { view: v, alpha: 0.6 });
+        drawCourse(ctx, previewCourse, { view: v, alpha: 0.6, look: "friendly", showGoalRadius: lab });
         const mirrored = previewCourse.goal.x < previewCourse.start.x;
         const start = mirrored ? { x: -previewCourse.start.x, y: previewCourse.start.y } : previewCourse.start;
-        drawRobot(ctx, robot, restPoseAt(robot, start), { view: v, mirrored, alpha: 0.35, showLimits: false, showSensors: false });
+        drawRobot(ctx, robot, restPoseAt(robot, start), { view: v, mirrored, alpha: 0.45, look: "friendly" });
       }
       liveFrame.acts = null;
       return;
@@ -152,7 +168,7 @@ export const ArenaCanvas = memo(function ArenaCanvas({ robot, runId, status }: {
       }
     }
 
-    drawGrid(ctx, v);
+    background();
     // Moving parts from the stream: robot 0's world (the best brain's, also
     // with variations on screen). If the stream does not carry them (an
     // older server), they are drawn as placed.
@@ -166,11 +182,12 @@ export const ArenaCanvas = memo(function ArenaCanvas({ robot, runId, status }: {
       if (t > (champFrames - 1) / traj.header.fps) scheduleMovers(moverPose, h.course.movers ?? [], mirrored, t);
       movers0.current = moverPose;
     }
-    drawCourse(ctx, h.course, { view: v, moverPose, moversMirrored: mirrored });
-    if (traj.header.nRobots > 1) {
+    drawCourse(ctx, h.course, { view: v, moverPose, moversMirrored: mirrored, look: "friendly", showGoalRadius: lab });
+    // The variations overlay is Lab's; Play shows the best brain alone.
+    if (lab && traj.header.nRobots > 1) {
       const endColor = h.robots.map((r) => (r.result.reached ? theme.ok : r.result.end === "fell" || r.result.end === "out_of_bounds" ? theme.danger : null));
-      const alpha = Math.max(0.05, Math.min(0.2, 3 / traj.header.nRobots));
-      drawSwarm(ctx, bodies, traj, t, h.robots.map((r) => r.frames), { view: v, mirrored, color: theme.inkSoft, endColor, alpha });
+      const alpha = Math.max(0.06, Math.min(0.24, 3.5 / traj.header.nRobots));
+      drawSwarm(ctx, bodies, traj, t, h.robots.map((r) => r.frames), { view: v, mirrored, color: friendly.ghost, endColor, alpha });
     }
     let readings: Map<number, number> | undefined;
     if (traj.header.extra > 0 && h.brain) {
@@ -181,7 +198,7 @@ export const ArenaCanvas = memo(function ArenaCanvas({ robot, runId, status }: {
     } else {
       liveFrame.acts = null;
     }
-    drawRobot(ctx, champ, pose, { view: v, mirrored, readings, showRays: readings !== undefined, showLimits: false, selected });
+    drawRobot(ctx, champ, pose, { view: v, mirrored, readings, look: "friendly", showSensors: lab, showRays: readings !== undefined, selected });
   };
 
   return (
@@ -207,31 +224,46 @@ export const ArenaCanvas = memo(function ArenaCanvas({ robot, runId, status }: {
       draw={draw}
       continuous
     >
-      <ArenaOverlays training={status !== "stopped"} followCam={followCam} />
+      {simple ? <SimpleOverlays followCam={followCam} badge={badge} /> : <ArenaOverlays training={status !== "stopped"} followCam={followCam} badge={badge} />}
     </WorldCanvas>
   );
 });
 
 // ---------------------------------------------------------------- overlays
 
-function OutcomeBadge() {
+/** True once the replay on screen has played to its end (re-checked a few times a second). */
+export function useAtEnd(): boolean {
+  const { useArena, clock } = useArenaHandle();
+  const replay = useArena((s) => s.replay);
+  useArena((s) => s.clockVersion);
+  useTicker(8, !!replay);
+  return !!replay && clock.atEnd;
+}
+
+function OutcomeBadge({ simple = false }: { simple?: boolean }) {
   const { useArena, clock, seekClock, useRunMeta } = useArenaHandle();
   const words = learnerWords(useRunMeta().learner);
   const replay = useArena((s) => s.replay);
-  useTicker(8, !!replay);
-  if (!replay || !clock.atEnd) return null;
+  const atEnd = useAtEnd();
+  if (!replay || !atEnd) return null;
   const r = replay.header.robots[0];
   if (!r) return null;
   const res = r.result;
   const n = replay.header.robots.length;
   const reached = replay.header.robots.filter((x) => x.result.reached).length;
-  const gait = gaitQuality(res);
+  const gait = simple ? null : gaitQuality(res);
   return (
     <div className={`outcome ${endClass(res.end)}`}>
-      <span className="big">{res.reached ? `Reached the goal in ${res.secs.toFixed(1)} s` : END_LABEL[res.end]}</span>
+      <span className="big">{simple ? END_LABEL[res.end] : res.reached ? `Reached the goal in ${res.secs.toFixed(1)} s` : END_LABEL[res.end]}</span>
       <span className="mono">
-        {res.reached ? "best brain" : `got ${(res.progress * 100).toFixed(0)}% of the way in ${res.secs.toFixed(1)} s`}
-        {n > 1 && ` · ${words.reachedOf(reached, n)}`}
+        {simple
+          ? res.reached
+            ? `in ${res.secs.toFixed(1)} s`
+            : `${(res.progress * 100).toFixed(0)}% of the way in ${res.secs.toFixed(1)} s`
+          : res.reached
+            ? "best brain"
+            : `got ${(res.progress * 100).toFixed(0)}% of the way in ${res.secs.toFixed(1)} s`}
+        {!simple && n > 1 && ` · ${words.reachedOf(reached, n)}`}
       </span>
       {gait && <GaitReadout gait={gait} />}
       <button
@@ -278,7 +310,37 @@ export function GaitReadout({ gait }: { gait: { upright: number; grip: number; s
   );
 }
 
-function ArenaOverlays({ training, followCam }: { training: boolean; followCam: boolean }) {
+/** Play's overlays: what is loading or failed, the end card, Follow robot. */
+function SimpleOverlays({ followCam, badge }: { followCam: boolean; badge: boolean }) {
+  const { useArena, updateArena } = useArenaHandle();
+  const loading = useArena((s) => s.loading);
+  const error = useArena((s) => s.error);
+  const replay = useArena((s) => s.replay);
+  return (
+    <>
+      <div className="overlay-top simple">
+        <div className="ot-left" />
+        <div className="ot-right">{loading && <LoadingTag />}</div>
+      </div>
+      {error && !loading && (
+        <div className="arena-error floating">
+          <b>Could not load the replay.</b> {error}
+          <button className="btn small" onClick={() => updateArena({})}>
+            {Icon.reset} Retry
+          </button>
+        </div>
+      )}
+      {badge && <OutcomeBadge simple />}
+      {!followCam && replay && (
+        <button className="btn small recenter" onClick={() => useArena.getState().set({ followCam: true })}>
+          Follow robot
+        </button>
+      )}
+    </>
+  );
+}
+
+function ArenaOverlays({ training, followCam, badge }: { training: boolean; followCam: boolean; badge: boolean }) {
   const { useArena, updateArena, pickGeneration, useRunMeta } = useArenaHandle();
   const meta = useRunMeta();
   const words = learnerWords(meta.learner);
@@ -378,7 +440,7 @@ function ArenaOverlays({ training, followCam }: { training: boolean; followCam: 
           </button>
         </div>
       )}
-      <OutcomeBadge />
+      {badge && <OutcomeBadge />}
       {!followCam && replay && (
         <button className="btn small recenter" onClick={() => useArena.getState().set({ followCam: true })}>
           Follow robot
@@ -564,6 +626,42 @@ export const PlaybackBar = memo(function PlaybackBar() {
           camera
         </button>
       </Tip>
+    </div>
+  );
+});
+
+/** Play's playback bar: one round play / pause button, the progress line, the time. */
+export const SimplePlaybackBar = memo(function SimplePlaybackBar() {
+  const { useArena, clock, seekClock } = useArenaHandle();
+  const replay = useArena((s) => s.replay);
+  useArena((s) => s.clockVersion);
+  useTicker(15, !!replay);
+  const [, force] = useState(0);
+  const dur = clock.duration;
+  const playing = clock.playing && !clock.atEnd;
+  const share = dur > 0 ? Math.min(1, clock.t / dur) : 0;
+  return (
+    <div className="simple-playbar">
+      <button type="button" className="round-btn play-btn" disabled={!replay} aria-label={playing ? "Pause (K)" : "Play (K)"} title={playing ? "Pause (K)" : "Play (K)"} onClick={() => (clock.toggle(), force((n) => n + 1))}>
+        {playing ? <PauseIcon /> : Icon.play}
+      </button>
+      <span className="progress-line" style={{ ["--p" as string]: `${share * 100}%` }}>
+        <input
+          type="range"
+          aria-label="Replay position"
+          min={0}
+          max={Math.max(0.001, dur)}
+          step="any"
+          value={clock.t}
+          disabled={!replay}
+          onChange={(e) => {
+            // The input's value string drops the last digits: the far right is the end.
+            const v = Number(e.target.value);
+            seekClock(v >= dur - 1e-3 ? dur : v);
+          }}
+        />
+      </span>
+      <span className="simple-time">{clock.t.toFixed(1)} s</span>
     </div>
   );
 });

@@ -11,7 +11,7 @@ export function Inspector({ label, children }: { label: string; children: ReactN
   const open = useLayout((s) => s.panelDrawer);
   const ref = useRef<HTMLElement | null>(null);
   const toggle = useRef<HTMLButtonElement | null>(null);
-  const set = (v: boolean) => useLayout.getState().set({ panelDrawer: v, libraryDrawer: false });
+  const set = (v: boolean) => useLayout.getState().set({ panelDrawer: v });
 
   useEffect(() => {
     if (!compact || !open) return;

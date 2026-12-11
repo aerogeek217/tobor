@@ -9,9 +9,7 @@ import { Icon } from "../../components/icons";
 import { IssuesList } from "../../components/IssuesList";
 import { InfoTip, Tip } from "../../components/Tip";
 import { selectServerReady, useApp } from "../../state/appStore";
-import { useRobotEditor } from "../../state/robotStore";
-import { isDirty } from "../../state/docStore";
-import { saveRobot } from "../../state/library";
+import { CourseThumb } from "../../components/thumbs";
 import { ioLayout } from "../../model/layout";
 import { validateRobot, hasErrors } from "../../model/validate";
 import {
@@ -69,7 +67,7 @@ export const BODY_CHOICES: Array<{ mode: BodyMode; label: string; line: string; 
   },
 ];
 
-export function NewBrainDialog({ sync }: { sync: TrainSync }) {
+export function NewBrainDialog({ sync, robotId }: { sync: TrainSync; robotId: string }) {
   const robots = useApp((s) => s.robots);
   const courses = useApp((s) => s.courses);
   const ready = useApp(selectServerReady);
@@ -95,8 +93,6 @@ export function NewBrainDialog({ sync }: { sync: TrainSync }) {
     if (searchDefaults && !searchTouched) setSearchCfg(copySearch(searchDefaults));
   }, [searchDefaults, searchTouched]);
   const base: TrainConfig = defaults ?? FALLBACK_TRAIN_DEFAULTS;
-  const robotId = useRobotEditor((s) => s.history.present.id);
-  const editorDirty = useRobotEditor(isDirty);
   // Training uses the saved robot (the server trains a copy of it).
   const robot = robots.find((r) => r.id === robotId);
   const [form, setForm] = useState<ConfigForm>(() => toForm(base, useApp.getState().courses));
@@ -272,15 +268,7 @@ export function NewBrainDialog({ sync }: { sync: TrainSync }) {
         </div>
         <div className="modal-body">
           {!ready && <p className="note box">Training needs the Tobor server, which is not connected.</p>}
-          {robot && hasErrors(robotIssues) && <p className="note" style={{ color: "var(--danger)" }}>This robot has errors; fix them in Robots first.</p>}
-          {editorDirty && (
-            <p className="note warn-line">
-              Unsaved edits to the body are not included.{" "}
-              <button className="btn small" onClick={() => void saveRobot()}>
-                {Icon.save} Save
-              </button>
-            </p>
-          )}
+          {robot && hasErrors(robotIssues) && <p className="note" style={{ color: "var(--danger)" }}>This robot has errors; fix them in the robot editor first.</p>}
           {shape && (
             <Tip text="What the brain will be: inputs → hidden layers → outputs">
               <div className="brain-shape" tabIndex={0}>
@@ -389,15 +377,22 @@ export function NewBrainDialog({ sync }: { sync: TrainSync }) {
               saved courses · {heldOut.length} held out
               <InfoTip text="Ticked courses are practised on. Unticked ones are held out: it never practises on them, and they are used to test it." />
             </span>
-            <div className="feature-list">
-              {courses.map((c) => (
-                <label key={c.id} className="feature">
-                  <input type="checkbox" checked={form.practiceCourses.includes(c.id)} onChange={(e) => togglePractice(c.id, e.target.checked)} />
-                  <span>
-                    <b>{c.name}</b>
-                  </span>
-                </label>
-              ))}
+            <div className="course-ticks">
+              {courses.map((c) => {
+                const on = form.practiceCourses.includes(c.id);
+                return (
+                  <label key={c.id} className={`tick-tile${on ? " on" : ""}`}>
+                    <input type="checkbox" checked={on} onChange={(e) => togglePractice(c.id, e.target.checked)} />
+                    <CourseThumb course={c} width={120} height={34} />
+                    <span className="tick-name">
+                      <span className="tick-box" aria-hidden="true">
+                        {on && Icon.check}
+                      </span>
+                      {c.name}
+                    </span>
+                  </label>
+                );
+              })}
               {courses.length === 0 && <p className="note">No saved courses.</p>}
             </div>
           </div>

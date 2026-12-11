@@ -1,29 +1,37 @@
 :root {
-  --bg: #0a0d0f;
-  --canvas: #0d1114;
-  --panel: #11161a;
-  --panel-2: #161c21;
-  --panel-3: #1c242a;
-  --line: #20292f;
+  /* The look: dark, an orange accent, rounded informal shapes. Keep
+     render/theme.ts in step. */
+  --bg: #0f1215;
+  --canvas: #0f1215;
+  --panel: #151a1f; /* cards */
+  --panel-2: #1c242b; /* raised / selected */
+  --panel-3: #222c34;
+  --line: #2b363e; /* inner dividers */
   --line-2: #2b363e;
-  --text: #dfe7ec;
-  --text-2: #9fb0bb;
-  --muted: #5d6c76;
+  --outline: #46535e; /* 2px outlines */
+  --dashed: #6b7b86;
+  --fill-muted: #3a4651;
+  --text: #e6ecef;
+  --text-2: #b9c6ce;
+  --muted: #7d8c96;
   --accent: #ff8a3d;
   --accent-2: #ffa766;
   --accent-ink: #1d0f05;
   --accent-soft: rgba(255, 138, 61, 0.14);
   --cool: #62c6e3;
+  --yellow: #f2c14e;
+  --green: #6bd49a;
+  --ground-fill: rgba(107, 212, 154, 0.12);
   --danger: #ff5468;
   --danger-soft: rgba(255, 84, 104, 0.12);
   --warn: #f2c14e;
   --ok: #6bd49a;
 
-  --ui: "Instrument Sans", "Segoe UI Variable Text", system-ui, sans-serif;
+  --ui: "Figtree", "Segoe UI Variable Text", system-ui, sans-serif;
   --mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", monospace;
-  --display: "Bricolage Grotesque", "Instrument Sans", system-ui, sans-serif;
+  --display: "Outfit", "Figtree", system-ui, sans-serif;
 
-  --r: 6px;
+  --r: 10px;
   color-scheme: dark;
 }
 
@@ -70,7 +78,7 @@ textarea {
 /* ---------- shell ---------- */
 .app {
   display: grid;
-  grid-template-rows: 46px 1fr;
+  grid-template-rows: 68px minmax(0, 1fr);
   height: 100%;
 }
 .topbar {
@@ -109,27 +117,7 @@ textarea {
   border-radius: 8px;
   padding: 3px;
 }
-.tab {
-  border: 0;
-  background: transparent;
-  padding: 5px 14px 5px 12px;
-  border-radius: 5px;
-  color: var(--text-2);
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 500;
-}
-.tab:hover {
-  color: var(--text);
-}
-.tab.on {
-  background: var(--panel-3);
-  color: var(--text);
-  box-shadow: inset 0 -2px 0 var(--accent);
-}
-.tab kbd,
+
 kbd {
   font: 10px var(--mono);
   color: var(--muted);
@@ -138,22 +126,7 @@ kbd {
   padding: 0 4px;
   line-height: 15px;
 }
-.docname {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--text-2);
-  font-size: 12px;
-  min-width: 0;
-}
-.docname b {
-  color: var(--text);
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 260px;
-}
+
 .dirty-dot {
   width: 7px;
   height: 7px;
@@ -214,92 +187,8 @@ kbd {
   min-height: 0;
 }
 
-/* ---------- library ---------- */
-.library {
-  width: 236px;
-  border-right: 1px solid var(--line);
-  background: var(--panel);
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-}
-.library.collapsed {
-  width: 36px;
-}
-.lib-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 10px 10px 6px 12px;
-}
-.lib-section {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  flex: 1;
-}
-.lib-list {
-  overflow: auto;
-  padding: 0 6px 8px;
-  flex: 1;
-}
-.lib-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 6px 5px 8px;
-  border-radius: 5px;
-  cursor: pointer;
-  color: var(--text-2);
-  position: relative;
-}
-.lib-item:hover {
-  background: var(--panel-2);
-  color: var(--text);
-}
-.lib-item.open {
-  background: var(--panel-3);
-  color: var(--text);
-}
-.lib-item.open::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 6px;
-  bottom: 6px;
-  width: 2px;
-  border-radius: 2px;
-  background: var(--accent);
-}
-.lib-item .name {
-  flex: 1;
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.lib-item .meta {
-  font: 10px var(--mono);
-  color: var(--muted);
-}
-.lib-item .acts {
-  display: none;
-  gap: 1px;
-}
-.lib-item:hover .acts {
-  display: flex;
-}
-.lib-item:hover .meta {
-  display: none;
-}
-.lib-item input {
-  flex: 1;
-  min-width: 0;
-  background: var(--bg);
-  border: 1px solid var(--accent);
-  border-radius: 4px;
-  padding: 1px 5px;
-}
+/* ---------- chips ---------- */
+
 .role-chip {
   font: 9px var(--mono);
   text-transform: uppercase;
@@ -312,11 +201,6 @@ kbd {
 .role-chip.test {
   color: var(--cool);
   border-color: rgba(98, 198, 227, 0.4);
-}
-.lib-thumb {
-  width: 30px;
-  height: 20px;
-  flex: none;
 }
 
 /* ---------- labels & small controls ---------- */
@@ -1160,12 +1044,7 @@ input[type="range"] {
 }
 
 /* ---------- train ---------- */
-.workspace.train-ws {
-  grid-template-columns: minmax(0, 1fr) 340px;
-}
-.train-stage {
-  overflow: hidden;
-}
+
 .train-msg {
   flex: 1;
   height: auto;
@@ -2035,30 +1914,14 @@ input[type="range"] {
   color: var(--text);
   font-weight: 500;
 }
-.lib-item .namecol {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  line-height: 1.25;
-}
-.lib-item .namecol .sub {
-  font: 10px var(--mono);
-  color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
+
 .role-chip.train {
   color: var(--accent);
   border-color: rgba(255, 138, 61, 0.4);
 }
 
 /* ---------- workflow steps ---------- */
-.tab.step {
-  padding: 3px 12px 3px 6px;
-  gap: 8px;
-}
+
 .step-num {
   width: 18px;
   height: 18px;
@@ -2070,29 +1933,7 @@ input[type="range"] {
   color: var(--muted);
   flex: none;
 }
-.tab.on .step-num {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-ink);
-}
-.step-text {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  line-height: 1.15;
-}
-.step-text b {
-  font-weight: 600;
-  font-size: 12.5px;
-}
-.step-text small {
-  font-size: 10px;
-  color: var(--muted);
-  white-space: nowrap;
-}
-.tab.on .step-text small {
-  color: var(--text-2);
-}
+
 .hiw-backdrop {
   position: fixed;
   inset: 0;
@@ -2213,15 +2054,7 @@ input[type="range"] {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.lib-thumb.dice {
-  display: grid;
-  place-items: center;
-  color: var(--text-2);
-}
-.lib-thumb.dice svg {
-  width: 15px;
-  height: 15px;
-}
+
 .status-trained {
   color: var(--ok) !important;
 }
@@ -2243,11 +2076,7 @@ input[type="range"] {
   cursor: pointer;
   grid-template-columns: minmax(0, 1fr) auto;
 }
-.earlier {
-  border-top: 1px solid var(--line);
-  background: var(--panel);
-  padding: 2px 6px;
-}
+
 .run-stats.earlier-body {
   color: var(--warn);
   font-family: var(--ui);
@@ -2334,15 +2163,7 @@ input[type="range"] {
   border-color: var(--muted);
   outline: none;
 }
-.lib-item.open.dim {
-  background: transparent;
-  color: var(--text-2);
-  outline: 1px dashed var(--line-2);
-  outline-offset: -1px;
-}
-.lib-item.open.dim::before {
-  opacity: 0.35;
-}
+
 .state-chip {
   font: 10px var(--mono);
   padding: 0 6px;
@@ -2661,7 +2482,7 @@ input[type="range"] {
 }
 .drawer-backdrop {
   position: fixed;
-  inset: 46px 0 0 0;
+  inset: 68px 0 0 0;
   background: rgba(5, 8, 10, 0.45);
   z-index: 30;
 }
@@ -2669,7 +2490,6 @@ input[type="range"] {
 /* ---------- below 1200 px ---------- */
 @media (max-width: 1199.98px) {
   .wm-text,
-  .docname > .label,
   .conn-text,
   .wide-only {
     display: none;
@@ -2691,29 +2511,7 @@ input[type="range"] {
     padding-right: 0;
     font-weight: 700;
   }
-  .docname {
-    flex: 0 1 auto;
-  }
-  .docname b {
-    max-width: 180px;
-  }
-  .library.drawer {
-    position: fixed;
-    top: 46px;
-    bottom: 0;
-    left: 0;
-    width: 260px;
-    z-index: 31;
-    box-shadow: 12px 0 40px rgba(0, 0, 0, 0.5);
-    transform: translateX(-100%);
-    visibility: hidden;
-    transition: transform 0.16s ease, visibility 0s linear 0.16s;
-  }
-  .library.drawer.open {
-    transform: none;
-    visibility: visible;
-    transition: transform 0.16s ease;
-  }
+
 }
 
 /* ---------- below 1000 px: the right-hand panel is a drawer ---------- */
@@ -2757,9 +2555,7 @@ input[type="range"] {
   .workspace {
     grid-template-columns: 50px minmax(0, 1fr) 30px;
   }
-  .workspace.train-ws {
-    grid-template-columns: minmax(0, 1fr) 30px;
-  }
+
   .inspector.drawer {
     position: absolute;
     top: 0;
@@ -2778,12 +2574,7 @@ input[type="range"] {
     visibility: visible;
     transition: transform 0.16s ease;
   }
-  .docname b {
-    max-width: 140px;
-  }
-  .docname .btn-label {
-    display: none;
-  }
+
 }
 
 /* ---------- below 900 px ---------- */
@@ -2792,44 +2583,12 @@ input[type="range"] {
     gap: 8px;
     padding: 0 8px 0 10px;
   }
-  .tab {
-    padding: 5px 9px 5px 8px;
-    gap: 6px;
-  }
-  .docname b {
-    max-width: 110px;
-  }
+
 }
 /* The top bar's menus open over the drawers and their backdrop (which all
    start below the bar), and under toasts, dialogs and tooltips. */
 .topbar {
   z-index: 40;
-}
-.more-menu {
-  position: relative;
-}
-.more-pop {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 4px;
-  padding: 6px;
-  z-index: 40;
-  min-width: 170px;
-}
-.more-pop .btn {
-  justify-content: flex-start;
-}
-.more-pop .btn-label {
-  display: inline !important;
-}
-/* The library's "New robot" / "New course" menus: a blank one, or a starter that is missing. */
-.new-robot-pop .label,
-.new-course-pop .label {
-  padding: 6px 8px 0;
 }
 
 /* dialogs fit inside 800 × 600 and scroll inside */
@@ -2844,13 +2603,6 @@ input[type="range"] {
 /* Train below 1000 px: the stage scrolls vertically, the arena keeps a
    usable height, and the charts stack. */
 @media (max-width: 999.98px) {
-  .train-stage {
-    overflow-y: auto;
-    overflow-x: hidden;
-  }
-  .train-stage > .arena {
-    flex: 1 0 300px;
-  }
   .charts {
     grid-template-columns: 1fr 1fr;
     grid-auto-rows: 220px;
@@ -2867,11 +2619,6 @@ input[type="range"] {
 .run-header,
 .conn-banner {
   flex-shrink: 0;
-}
-@media (max-width: 999.98px) {
-  .train-stage > * {
-    flex-shrink: 0;
-  }
 }
 
 /* Timeline readout: "generation 818" no longer runs into the Newest button. */

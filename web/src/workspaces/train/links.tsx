@@ -1,69 +1,59 @@
-// One-click "next step" links between the four tabs:
-// - Robots → Train: "Train this robot ›" (saves first if needed, opens a new training session with it);
-// - Courses → Run: "Run a robot here ›" (opens Run on the course being edited);
-// - Train → Run: "Run it on a course ›" (opens Run with this robot and brain);
-// - Run → Train: "Train more ›" / "Train this robot ›".
-import { selectServerReady, useApp } from "../../state/appStore";
+// One-click links between the tabs and the editors:
+// - robot editor → Train: "Train this robot" (saves first, opens a new brain for it);
+// - course editor → Race: "Race on this course" (saves first, picks it in Race);
+// - Train → Race: "Race it" (Race's robot and brain become this brain's);
+// - Race → Train: "Train it" (Train's robot becomes Race's).
+import { useApp } from "../../state/appStore";
 import { useRobotEditor } from "../../state/robotStore";
+import { useCourseEditor } from "../../state/courseStore";
 import { isDirty } from "../../state/docStore";
-import { openRobot, saveRobot } from "../../state/library";
-import { hasErrors, validateRobot } from "../../model/validate";
+import { leaveEditor, saveEditor } from "../../state/editor";
+import { setRaceBrain, setRaceCourse, setRaceRobot, setTrainRobot } from "../../state/selections";
 import { trainStore } from "./trainStore";
-import { currentCourseChoice } from "./currentCourse";
-import { runArena, showCourse, useRunTab } from "../run/runStore";
+import { useRunTab } from "../run/runStore";
 
-/**
- * Train → "Train a new brain" for the current robot (saved first when it is
- * new or has unsaved changes, because training uses the saved robot).
- */
+/** Save the open editor's document when it is new or changed; resolves false when that failed. */
+async function saveIfNeeded(): Promise<boolean> {
+  const a = useApp.getState();
+  const course = a.editor === "course";
+  const id = course ? useCourseEditor.getState().history.present.id : useRobotEditor.getState().history.present.id;
+  const dirty = course ? isDirty(useCourseEditor.getState()) : isDirty(useRobotEditor.getState());
+  const inLibrary = course ? a.courses.some((c) => c.id === id) : a.robots.some((r) => r.id === id);
+  if (!dirty && inLibrary) return true;
+  return saveEditor(); // the save reports its own problems
+}
+
+/** Robot editor → Train with this robot, the new-brain dialog open. */
 export async function trainThisRobot(): Promise<void> {
-  const ed = useRobotEditor.getState();
-  const inLibrary = useApp.getState().robots.some((r) => r.id === ed.history.present.id);
-  if (isDirty(ed) || !inLibrary) {
-    if (!(await saveRobot())) return; // the save reports its own problems
-  }
-  trainStore.getState().set({ panel: "new", startError: null });
+  if (!(await saveIfNeeded())) return;
+  const id = useRobotEditor.getState().history.present.id;
+  if (!(await leaveEditor())) return;
+  setTrainRobot(id);
   useApp.getState().setWorkspace("train");
+  trainStore.getState().set({ panel: "new", startError: null });
 }
 
-/** Courses → Run on the current course (turning Run's random-terrain override off). */
-export function runRobotHere(): void {
-  useApp.getState().setWorkspace("run");
-  const course = currentCourseChoice();
-  if (useRunTab.getState().detail) showCourse(course);
-  else runArena.useArena.getState().set({ course });
+/** Course editor → Race on this course (the tiles, this one picked). */
+export async function raceOnThisCourse(): Promise<void> {
+  if (!(await saveIfNeeded())) return;
+  const id = useCourseEditor.getState().history.present.id;
+  if (!(await leaveEditor())) return;
+  setRaceCourse(id);
+  useRunTab.getState().set({ watching: false });
+  useApp.getState().setWorkspace("race");
 }
 
-/** Train → Run with this brain (its robot becomes current when it is in the library). */
-export async function runOnCourse(robotId: string, sessionId: string): Promise<void> {
-  if (useRobotEditor.getState().history.present.id !== robotId && useApp.getState().robots.some((r) => r.id === robotId)) {
-    if (!(await openRobot(robotId, { stay: true }))) return;
+/** Train → Race with this robot and brain. */
+export function raceIt(robotId: string, brainId: string): void {
+  if (useApp.getState().robots.some((r) => r.id === robotId)) {
+    setRaceRobot(robotId);
+    setRaceBrain(brainId);
   }
-  useRunTab.getState().set({ sessionId, batch: null });
-  useApp.getState().setWorkspace("run");
+  useApp.getState().setWorkspace("race");
 }
 
-export function TrainThisRobotButton() {
-  const ready = useApp(selectServerReady);
-  const robot = useRobotEditor((s) => s.history.present);
-  const invalid = robot.parts.length === 0 || hasErrors(validateRobot(robot, { hints: false }));
-  return (
-    <button
-      className="btn small"
-      disabled={!ready || invalid}
-      onClick={() => void trainThisRobot()}
-      title={!ready ? "Training needs the Tobor server" : invalid ? "Fix the robot's errors first (see Issues)" : "Save if needed, then train a new brain for this robot"}
-    >
-      Train this robot ›
-    </button>
-  );
-}
-
-export function RunRobotHereButton() {
-  const ready = useApp(selectServerReady);
-  return (
-    <button className="btn small" disabled={!ready} onClick={runRobotHere} title={ready ? "Send a trained robot down this course (step 4 · Run)" : "Needs the Tobor server"}>
-      Run a robot here ›
-    </button>
-  );
+/** Race → Train with this robot. */
+export function trainIt(robotId: string): void {
+  setTrainRobot(robotId);
+  useApp.getState().setWorkspace("train");
 }

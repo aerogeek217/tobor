@@ -10,7 +10,6 @@ import { createContext, useContext } from "react";
 import { create, type StoreApi, type UseBoundStore } from "zustand";
 import type { CourseRef, LearnerKind, ReplayWho, RunDetail, RunStatus } from "../../api/types";
 import { useApp, ws } from "../../state/appStore";
-import { useCourseEditor } from "../../state/courseStore";
 import { PlaybackClock, replayDuration } from "./playback";
 import { ReplayClient, type Replay } from "./replay";
 import { trainStore, useTrain } from "./trainStore";
@@ -18,9 +17,7 @@ import { trainStore, useTrain } from "./trainStore";
 export type CourseChoice =
   | { kind: "library"; id: string }
   /** Terrain generated like this session's practice (`CourseRef::RunGenerated`). */
-  | { kind: "generated"; difficulty: number; seed: number }
-  /** The course open in the Courses editor, sent inline (unsaved edits included). */
-  | { kind: "editing" };
+  | { kind: "generated"; difficulty: number; seed: number };
 
 export interface ArenaState {
   course: CourseChoice | null;
@@ -53,8 +50,7 @@ export const FOLLOW_MIN_INTERVAL_MS = 2500;
 export function courseRefFor(choice: CourseChoice): CourseRef | null {
   if (choice.kind === "library") return { type: "library", id: choice.id };
   // The server generates it exactly as this session's training does.
-  if (choice.kind === "generated") return { type: "run_generated", seed: choice.seed, difficulty: choice.difficulty };
-  return { type: "inline", course: useCourseEditor.getState().history.present };
+  return { type: "run_generated", seed: choice.seed, difficulty: choice.difficulty };
 }
 
 export function whoFor(a: Pick<ArenaState, "who" | "swarmCount">): ReplayWho {

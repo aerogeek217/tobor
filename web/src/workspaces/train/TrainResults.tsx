@@ -1,33 +1,27 @@
-// Train results in plain words, three groups:
-//   1. Courses it practises on (generated terrain, and each ticked saved course);
-//   2. New terrain (never practised): headline, four difficulty bars, all-difficulties line;
-//   3. Saved courses it has not practised on.
-// Clicking a saved-course row shows that course in the arena. Also: the
-// arena's course picker and a collapsible "How training works".
-import { memo } from "react";
+// Train's Lab panels about results: the latest evaluation as a table, new
+// courses over training, by difficulty, the courses it practises on, the
+// saved courses it has not practised on, and the course the arena shows.
+// Clicking a saved-course row shows that course in the arena.
+import { memo, useMemo } from "react";
 import type { CourseScore, EvalStats, GenStats, RunDetail } from "../../api/types";
 import { Icon } from "../../components/icons";
-import { Section } from "../../components/fields";
+import { Panel } from "../../components/Panel";
 import { useApp } from "../../state/appStore";
-import { useCourseEditor } from "../../state/courseStore";
-import { binLabel, difficultyBins, evalAt, headlineValidation, pct } from "./runModel";
-import { courseListScore, courseSplit, courseTally, setTries, setWords, splitWords, tallyWords } from "./tries";
+import { binLabel, difficultyBins, evalAt, pct } from "./runModel";
+import { courseListScore, courseTally, evalTries, tallyWords } from "./tries";
 import { practiceIds } from "./configForm";
 import { useTrain } from "./trainStore";
 import { randomSeed, updateArena, useArena } from "./arenaStore";
-import { currentCourseChoice, useCurrentCourse } from "./currentCourse";
-import { openCourse } from "../../state/library";
-import { InfoTip, Tip } from "../../components/Tip";
+import { Tip } from "../../components/Tip";
 import { endClass, outcomeLine } from "./Arena";
+import { evalTableRows, newCoursesOverTraining } from "./evalModel";
+import { LineChart, type Series } from "./Charts";
+import { generationDomain } from "./chartMath";
 
-/**
- * Make a saved course current (as clicking it in the library would) and watch
- * it with the brain an evaluation measured, when that brain was saved.
- */
-async function watch(courseId: string, ev: EvalStats | null, checkpoints: number[]) {
-  if (!(await openCourse(courseId, { stay: true }))) return;
+/** Watch a saved course with the brain an evaluation measured, when that brain was saved. */
+function watch(courseId: string, ev: EvalStats | null, checkpoints: number[]) {
   const g = ev && checkpoints.includes(ev.generation) ? ev.generation : null;
-  updateArena({ course: currentCourseChoice(), generation: g, follow: g === null && useArena.getState().follow });
+  updateArena({ course: { kind: "library", id: courseId }, generation: g, follow: g === null && useArena.getState().follow });
 }
 
 function CourseRow({ id, name, score, onWatch, watching }: { id: string; name: string; score: CourseScore | null; onWatch(): void; watching: boolean }) {
@@ -54,11 +48,7 @@ function CourseRow({ id, name, score, onWatch, watching }: { id: string; name: s
     </button>
   );
   if (!score || !tally || !tries) return button;
-  return (
-    <Tip text={courseTriesTip(score, tally)}>
-      {button}
-    </Tip>
-  );
+  return <Tip text={courseTriesTip(score, tally)}>{button}</Tip>;
 }
 
 /** Row tip with several tries: what the outcome and the replay are, and how the others went. */
@@ -66,15 +56,10 @@ export function courseTriesTip(score: CourseScore, tally: { finished: number; tr
   return `${tally.finished} of ${tally.tries} tries reached the goal. The outcome shown, and the replay, are the first try, made with nothing changed: ${outcomeLine(score.result).toLowerCase()}. The other ${tally.tries - 1} tries ran with slightly different motor strength, grip and sensor noise.`;
 }
 
-/** Above a list of saved courses scored with several tries. */
-function TriesNote({ scores, top = 0 }: { scores: CourseScore[]; top?: number }) {
+/** For a panel's tooltip: how a list of saved courses was tried. */
+function triesTip(scores: CourseScore[]): string {
   const tries = Math.max(1, ...scores.map((s) => courseTally(s).tries));
-  if (tries <= 1) return null;
-  return (
-    <p className="note" style={{ marginTop: top, marginBottom: 6 }}>
-      Each course was tried {tries} times. The outcome on the right, and the replay, are the first try.
-    </p>
-  );
+  return tries > 1 ? ` Each course was tried ${tries} times. The outcome on the right, and the replay, are the first try.` : "";
 }
 
 /** The evaluation to describe: chart hover, else the generation picked in the arena, else the latest. */
@@ -84,7 +69,124 @@ function useShownEval(evals: EvalStats[]): EvalStats | null {
   return evalAt(evals, hoverGen ?? arenaGen);
 }
 
-// ---------------------------------------------------------------- 1. practice
+// ---------------------------------------------------------------- latest evaluation
+
+export const EvalTablePanel = memo(function EvalTablePanel({ run }: { run: RunDetail }) {
+  const ev = run.evals.at(-1) ?? null;
+  const rows = ev ? evalTableRows(ev, run.config.courses_per_gen > 0) : [];
+  const tries = ev ? evalTries(ev) : 1;
+  return (
+    <Panel
+      id="train.eval"
+      title="Latest evaluation"
+      meta={ev ? `gen ${ev.generation} · ${tries} ${tries === 1 ? "try" : "tries"} per course` : "not yet"}
+      tip="The best brain, measured every few generations on courses it never practises on (generated terrain: up to the difficulty reached, every difficulty, and the standard test of 32 courses that scores every brain alike) and on saved courses. Share is the share of all tries that reached the goal; every time and at least once count courses."
+    >
+      {rows.length === 0 ? (
+        <p className="panel-empty mono">—</p>
+      ) : (
+        <table className="eval-table mono">
+          <thead>
+            <tr>
+              <th scope="col">set</th>
+              <th scope="col">courses</th>
+              <th scope="col">share</th>
+              <th scope="col">every time</th>
+              <th scope="col">at least once</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.key}>
+                <th scope="row">{r.label}</th>
+                <td>{r.n}</td>
+                <td>{pct(r.share)}</td>
+                <td>{r.always}</td>
+                <td>{r.ever}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </Panel>
+  );
+});
+
+// ---------------------------------------------------------------- new courses over training
+
+export const NewCoursesPanel = memo(function NewCoursesPanel({ run, version, onPick }: { run: RunDetail; version: number; onPick?(g: number): void }) {
+  const data = useMemo(() => newCoursesOverTraining(run.evals), [run.evals]);
+  const n = data.n || 32;
+  const lastGen = Math.max(run.summary.generation, data.points.at(-1)?.generation ?? 0);
+  const xDomain = useMemo<[number, number]>(() => generationDomain(lastGen), [lastGen]);
+  const series = useMemo<Series[]>(() => {
+    const pts = data.points;
+    const band = pts.some((p) => p.hi > p.lo) ? [pts.map((p, i) => ({ i, x: p.generation, lo: p.lo, hi: p.hi }))] : undefined;
+    return [
+      {
+        key: "courses",
+        label: data.source === "standard" ? "standard test" : "every difficulty",
+        color: "#62c6e3",
+        markers: pts.length < 40,
+        n: pts.length,
+        x: (i) => pts[i].generation,
+        y: (i) => pts[i].value,
+        format: (v) => v.toFixed(1),
+        band,
+      },
+    ];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [version, data]);
+  return (
+    <Panel
+      id="train.newcourses"
+      title="New courses over training"
+      meta={`of ${n}${data.source === "all" ? " · every difficulty" : ""}`}
+      tip="Courses finished out of the standard test's 32 at each evaluation (for brains from before the standard test: the every-difficulty set). The line is the share of tries times the courses; the band runs from courses finished every time to those finished at least once. Click to watch the best brain from that point."
+    >
+      <LineChart bare title="New courses over training" series={series} xDomain={xDomain} yDomain={[0, n]} yTicks={[0, n / 2, n]} yFormat={(v) => String(Math.round(v))} version={version} onPick={onPick} empty={<>—</>} />
+    </Panel>
+  );
+});
+
+// ---------------------------------------------------------------- by difficulty
+
+const BIN_NAMES = ["easiest", "easy", "hard", "hardest"];
+
+export const ByDifficultyPanel = memo(function ByDifficultyPanel({ run }: { run: RunDetail }) {
+  const ev = useShownEval(run.evals);
+  const bins = ev ? difficultyBins(ev, run.config.terrain.max_difficulty) : null;
+  const tries = ev ? evalTries(ev) : 1;
+  let level: number | null = null;
+  if (ev) for (const g of run.gens) if (g.generation <= ev.generation) level = g.difficulty;
+  const per = bins ? Math.max(...bins.map((b) => b.total)) : 0;
+  return (
+    <Panel
+      id="train.bins"
+      title="By difficulty"
+      meta={bins && ev ? `gen ${ev.generation} · ${per} courses each${tries > 1 ? ` · ${tries} tries` : ""}` : null}
+      tip="New generated courses it has never practised on, in four equal bands of difficulty. Bars past the difficulty it has reached are dimmed. With several tries the figure is the share of tries that reached the goal."
+    >
+      {!bins ? (
+        <p className="panel-empty mono">—</p>
+      ) : (
+        <div className="diff-bars mono">
+          {bins.map((b, i) => (
+            <div key={i} className={`diff-row${run.config.courses_per_gen > 0 && level !== null && b.lo >= level + 1e-6 ? " beyond" : ""}`}>
+              <span className="diff-name">{BIN_NAMES[i] ?? `${b.lo.toFixed(2)}–${b.hi.toFixed(2)}`}</span>
+              <span className="diff-track">
+                <i style={{ width: `${Math.round(b.completion * 100)}%` }} />
+              </span>
+              <span className="diff-fig">{binLabel(b)}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </Panel>
+  );
+});
+
+// ---------------------------------------------------------------- practice
 
 export const PracticeSection = memo(function PracticeSection({ run }: { run: RunDetail }) {
   const library = useApp((s) => s.courses);
@@ -96,148 +198,46 @@ export const PracticeSection = memo(function PracticeSection({ run }: { run: Run
   const lastGen: GenStats | undefined = run.gens.at(-1);
   const head = courseListScore(scores);
   return (
-    <Section
-      title={
-        <>
-          Courses it practises on
-          <InfoTip text="How the best brain does on what it practises on, measured every few generations. A saved course can be tried several times; the replay shows the first try. Click a saved course to watch it." />
-        </>
-      }
-      right={ev ? <span className="fps">generation {ev.generation}</span> : null}>
-      {!generated && ids.length > 0 && head && (
-        <div className="unseen-head">
-          <span className="big">{pct(head.share)}</span>
-          <span className="sub">{head.words}</span>
-        </div>
-      )}
-      {ids.length > 0 && <TriesNote scores={scores} top={!generated && head ? 10 : 0} />}
-      <div className="test-table" style={{ marginTop: !generated && head && head.tries <= 1 ? 10 : 0 }}>
+    <Panel
+      id="train.practice"
+      title="Practice courses"
+      meta={ev ? `gen ${ev.generation}${head && !generated ? ` · ${pct(head.share)}` : ""}` : null}
+      tip={`How the best brain does on what it practises on, measured every few generations. Click a saved course to watch it.${triesTip(scores)}`}
+    >
+      <div className="test-table">
         {generated && (
           <div className="test-row">
-            <span className="name">Generated terrain · fresh every generation</span>
+            <span className="name">Generated terrain</span>
             <span className="end-chip">{lastGen ? `finishes ${pct(lastGen.champion_completion)} · difficulty ${lastGen.difficulty.toFixed(2)}` : "starting…"}</span>
           </div>
         )}
         {ids.map((id) => {
           const c = library.find((x) => x.id === id);
           const score = scores.find((s) => s.course_id === id) ?? null;
-          return (
-            <CourseRow
-              key={id}
-              id={id}
-              name={c?.name ?? score?.name ?? id}
-              score={score}
-              watching={current?.kind === "library" && current.id === id}
-              onWatch={() => watch(id, ev, run.checkpoints)}
-            />
-          );
+          return <CourseRow key={id} id={id} name={c?.name ?? score?.name ?? id} score={score} watching={current?.kind === "library" && current.id === id} onWatch={() => watch(id, ev, run.checkpoints)} />;
         })}
       </div>
-
-    </Section>
+    </Panel>
   );
 });
 
-// ---------------------------------------------------------------- 2. new terrain
-
-export const NewTerrainSection = memo(function NewTerrainSection({ run }: { run: RunDetail }) {
-  const ev = useShownEval(run.evals);
-  const savedOnly = run.config.courses_per_gen === 0;
-  if (!ev) {
-    return (
-      <Section title="New terrain · never practised">
-        <p className="note" style={{ marginTop: 0 }}>Not tested yet.</p>
-      </Section>
-    );
-  }
-  const { score, trainedRange } = headlineValidation(ev);
-  const bins = difficultyBins(ev, run.config.terrain.max_difficulty);
-  let level: number | null = null;
-  for (const g of run.gens) if (g.generation <= ev.generation) level = g.difficulty;
-  const all = ev.validation;
-  const tries = setTries(score);
-  const split = courseSplit(score);
-  const triesTip =
-    tries > 1
-      ? ` Each course is tried ${tries} times: once exactly as it is, and the other times with slightly different motor strength, grip and sensor noise. The figure is the share of all those tries that reached the goal.`
-      : "";
-  return (
-    <Section
-      title={
-        <>
-          New terrain · never practised
-          <InfoTip
-            text={
-              (savedOnly
-                ? "It only practises on saved courses. This shows how well what it learned there carries over to generated terrain it has never seen."
-                : trainedRange
-                  ? `Generated courses it has never practised on, up to the difficulty it has reached${level !== null ? ` (${level.toFixed(2)})` : ""}. This can read higher than practice: practice is always at the hardest level reached so far; these are at levels it has already mastered.`
-                  : "Generated courses it has never practised on, of every difficulty.") + triesTip
-            }
-          />
-        </>
-      }
-      right={<span className="fps">generation {ev.generation}</span>}
-    >
-      <div className={`unseen-head${savedOnly ? " secondary" : ""}`}>
-        <span className="big">{pct(score.completion)}</span>
-        <span className="sub">{setWords(score, "new courses")}</span>
-      </div>
-      {split && (
-        <Tip text={`Of the ${split.n} new courses: ${split.always} reached the goal at every one of the ${tries} tries, ${split.sometimes} at some of them, and ${split.never} at none.`}>
-          <p className="note mono" style={{ marginTop: 4, marginBottom: 0 }} tabIndex={0}>
-            {splitWords(split)}
-          </p>
-        </Tip>
-      )}
-      {bins ? (
-        <>
-          <div className="bins">
-            {bins.map((b, i) => (
-              <div key={i} className="bin">
-                <span className={`bin-bar${!savedOnly && level !== null && b.lo >= level + 1e-6 ? " beyond" : ""}`}>
-                  <i style={{ height: `${Math.round(b.completion * 100)}%` }} />
-                </span>
-                <span>
-                  <b>{binLabel(b)}</b>
-                </span>
-                <span>{["easiest", "easy", "hard", "hardest"][i] ?? `${b.lo.toFixed(2)}–${b.hi.toFixed(2)}`}</span>
-              </div>
-            ))}
-          </div>
-          {trainedRange && !savedOnly && (
-            <p className="note">
-              Every difficulty: {setTries(all) > 1 ? `${pct(all.completion)} ${setWords(all, "courses")}` : `${Math.round(all.completion * all.n)} of ${all.n} (${pct(all.completion)})`}
-            </p>
-          )}
-        </>
-      ) : (
-        <p className="note">No difficulty breakdown for this brain.</p>
-      )}
-
-    </Section>
-  );
-});
-
-// ---------------------------------------------------------------- 3. held-out saved courses
+// ---------------------------------------------------------------- held-out saved courses
 
 export const HeldOutSection = memo(function HeldOutSection({ run }: { run: RunDetail }) {
   const ev = useShownEval(run.evals);
   const current = useArena((s) => s.course);
   const courses = ev?.test_courses ?? [];
+  const head = courseListScore(courses);
   return (
-    <Section
-      title={
-        <>
-          Saved courses it has not practised on
-          <InfoTip text="Saved courses left unticked when this brain was started: held out to test it. A course can be tried several times; the replay shows the first try. Click one to watch it." />
-        </>
-      }
-      collapsible
-      right={ev ? <span className="fps">generation {ev.generation}</span> : null}>
-      {!ev && <p className="note" style={{ marginTop: 0 }}>Not tested yet.</p>}
-      {ev && courses.length === 0 && <p className="note" style={{ marginTop: 0 }}>None: it practises on every saved course.</p>}
-      {courses.length > 0 && <TriesNote scores={courses} />}
+    <Panel
+      id="train.heldout"
+      title="Saved courses not practised on"
+      meta={ev ? `gen ${ev.generation}${head ? ` · ${pct(head.share)}` : ""}` : null}
+      tip={`Saved courses left unticked when this brain was started: held out to test it. Click one to watch it.${triesTip(courses)}`}
+      defaultOpen={false}
+    >
+      {!ev && <p className="panel-empty mono">not tested yet</p>}
+      {ev && courses.length === 0 && <p className="panel-empty mono">none</p>}
       {courses.length > 0 && (
         <div className="test-table">
           {courses.map((c, i) => (
@@ -252,87 +252,73 @@ export const HeldOutSection = memo(function HeldOutSection({ run }: { run: RunDe
           ))}
         </div>
       )}
-    </Section>
+    </Panel>
   );
 });
 
 // ---------------------------------------------------------------- arena course
 
-/**
- * "Watch it on": the current course (the library's), or Train's own
- * "New generated terrain" override. Picking a saved course here is the same
- * act as clicking it in the library.
- */
-export const ArenaCourseSection = memo(function ArenaCourseSection({ run }: { run: RunDetail }) {
+/** "Watched on": a saved course, or new generated terrain like its practice. */
+export const ArenaCourseControl = memo(function ArenaCourseControl({ run }: { run: RunDetail }) {
   const library = useApp((s) => s.courses);
   const choice = useArena((s) => s.course);
-  const current = useCurrentCourse();
-  const currentId = useCourseEditor((s) => s.history.present.id);
+  const currentId = choice?.kind === "library" ? choice.id : "";
   const ids = practiceIds(run.config, library);
   const practised = library.filter((c) => ids.includes(c.id));
   const held = library.filter((c) => !ids.includes(c.id));
   const gen = choice?.kind === "generated" ? choice : null;
   const canGenerate = run.config.courses_per_gen > 0;
 
-  const onSelect = async (v: string) => {
+  const onSelect = (v: string) => {
     if (v === "generated") {
       updateArena({ course: { kind: "generated", difficulty: Number(run.summary.difficulty.toFixed(2)), seed: randomSeed() } });
       return;
     }
-    if (await openCourse(v, { stay: true })) updateArena({ course: currentCourseChoice() });
+    updateArena({ course: { kind: "library", id: v } });
   };
 
   return (
-    <Section title="Watch it on">
-      <div className="row" style={{ justifyContent: "flex-start", gap: 6 }}>
-        <select className="text-input" value={gen ? "generated" : currentId} onChange={(e) => void onSelect(e.target.value)}>
-          {!library.some((c) => c.id === currentId) && <option value={currentId}>{current.name || "Untitled"} (unsaved)</option>}
-          {practised.length > 0 && (
-            <optgroup label="Practised on">
-              {practised.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </optgroup>
-          )}
-          {held.length > 0 && (
-            <optgroup label="Not practised on">
-              {held.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </optgroup>
-          )}
-          {canGenerate && (
-            <optgroup label="Other">
-              <option value="generated">New generated terrain…</option>
-            </optgroup>
-          )}
-        </select>
-        {!gen && current.unsaved && (
-          <Tip text="Shown as it is in the Courses editor, including edits you have not saved">
-            <span className="role-chip unsaved-chip">unsaved edits</span>
-          </Tip>
+    <div className="arena-course">
+      <span className="label">watched on</span>
+      <select className="text-input" aria-label="Course the arena shows" value={gen ? "generated" : currentId} onChange={(e) => onSelect(e.target.value)}>
+        {!gen && !library.some((c) => c.id === currentId) && <option value={currentId}>—</option>}
+        {practised.length > 0 && (
+          <optgroup label="Practised on">
+            {practised.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </optgroup>
         )}
-      </div>
+        {held.length > 0 && (
+          <optgroup label="Not practised on">
+            {held.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </optgroup>
+        )}
+        {canGenerate && (
+          <optgroup label="Other">
+            <option value="generated">New generated terrain…</option>
+          </optgroup>
+        )}
+      </select>
       {gen && (
-        <div className="gen-controls">
-          <div className="field">
-            <span className="label">
-              difficulty <b className="mono">{gen.difficulty.toFixed(2)}</b>
-            </span>
-            <input type="range" min={0} max={1} step={0.01} value={gen.difficulty} onChange={(e) => updateArena({ course: { ...gen, difficulty: Number(e.target.value) } }, true)} />
-          </div>
+        <>
+          <span className="label">
+            difficulty <b className="mono">{gen.difficulty.toFixed(2)}</b>
+          </span>
+          <input type="range" aria-label="Difficulty" min={0} max={1} step={0.01} value={gen.difficulty} onChange={(e) => updateArena({ course: { ...gen, difficulty: Number(e.target.value) } }, true)} />
           <Tip text="Another piece of terrain made up on the spot, of the kinds it practises on">
-            <button className="btn small" style={{ marginTop: 8 }} onClick={() => updateArena({ course: { ...gen, seed: randomSeed() } })}>
+            <button className="btn small" onClick={() => updateArena({ course: { ...gen, seed: randomSeed() } })}>
               {Icon.dice} Another one
             </button>
           </Tip>
-        </div>
+        </>
       )}
-    </Section>
+    </div>
   );
 });
-

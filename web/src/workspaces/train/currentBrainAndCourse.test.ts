@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import type { RunSummary } from "../../api/types";
-import { courseChoiceFor } from "./currentCourse";
 import { pickBrainFor } from "./robotStatus";
 
 const run = (p: Partial<RunSummary>): RunSummary => ({
@@ -24,7 +23,7 @@ const run = (p: Partial<RunSummary>): RunSummary => ({
   ...p,
 });
 
-describe("Train shows the current robot's brain", () => {
+describe("Train shows its robot's brain", () => {
   it("picks its training brain, else its newest for the current body, else its newest", () => {
     const old = run({ id: "old", created_at: 1 });
     const newer = run({ id: "newer", created_at: 5 });
@@ -37,13 +36,5 @@ describe("Train shows the current robot's brain", () => {
     // Another robot's brain is never shown for this one.
     expect(pickBrainFor("rover", [dog])).toBeNull();
     expect(pickBrainFor("dog", [old, dog])!.id).toBe("dog");
-  });
-});
-
-describe("the arenas follow the current course", () => {
-  it("by id when it is saved and unchanged, inline with its unsaved edits otherwise", () => {
-    expect(courseChoiceFor("ledges", ["flat-run", "ledges"], false)).toEqual({ kind: "library", id: "ledges" });
-    expect(courseChoiceFor("ledges", ["flat-run", "ledges"], true)).toEqual({ kind: "editing" });
-    expect(courseChoiceFor("course-new", ["flat-run"], false)).toEqual({ kind: "editing" });
   });
 });

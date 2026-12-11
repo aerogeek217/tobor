@@ -1,6 +1,13 @@
 import { formatMetres, gridSteps, visibleBox, worldToScreen, type Viewport } from "./viewport";
 import { theme } from "./theme";
 
+/** Clear the canvas to one colour, with no grid (Play's arenas). */
+export function clearView(ctx: CanvasRenderingContext2D, v: Viewport, color: string = theme.bg): void {
+  ctx.setTransform(v.dpr, 0, 0, v.dpr, 0, 0);
+  ctx.fillStyle = color;
+  ctx.fillRect(0, 0, v.width, v.height);
+}
+
 /** Clear the canvas and draw the adaptive metre grid with edge labels. */
 export function drawGrid(ctx: CanvasRenderingContext2D, v: Viewport, opts: { labels?: boolean } = {}): void {
   const { dpr } = v;

@@ -5,17 +5,16 @@
 // run, so watching it reuses the arena of any brain.
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { BodyVariant, SearchDetail, SearchInfo } from "../../api/types";
-import { Section } from "../../components/fields";
+import { Panel } from "../../components/Panel";
 import { Icon } from "../../components/icons";
 import { InfoTip, Tip } from "../../components/Tip";
 import { selectServerReady, useApp } from "../../state/appStore";
-import { useRobotEditor } from "../../state/robotStore";
-import { openRobot } from "../../state/library";
+import { setTrainRobot } from "../../state/selections";
 import { bodyStats } from "../../model/body";
 import { formatAmount, statLines } from "../../model/bodyCompare";
 import { BodyPicture } from "./BodyPicture";
 import { BudgetMeter, limitText } from "./BodySummary";
-import { LearnerTag, PauseGlyph, RobotPicker, Stat } from "./TrainPanels";
+import { LearnerTag, PauseGlyph, Stat } from "./TrainPanels";
 import { activeRun, trainStore, useTrain } from "./trainStore";
 import { upsertSummary } from "./runModel";
 import { useSearch } from "./searchStore";
@@ -31,12 +30,10 @@ import {
   inCourses,
   latestScore,
   leadCourses,
-  leadWords,
   lifeText,
   lineage,
   protectedFor,
   roundSeries,
-  roundText,
   stopAtText,
   searchSetSize,
   searchStatusText,
@@ -68,82 +65,11 @@ const MAX_SCORE_ROWS = 8;
 
 const SEARCH_STATUS: Record<SearchInfo["status"], string> = { running: "Searching now", paused: "Paused", stopped: "Not searching" };
 
-const whenText = (t: number) => new Date(t * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
 /** "1st", "2nd", "3rd", "4th" … */
 export function ordinal(n: number): string {
   const s = n % 100 >= 11 && n % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th");
   return `${n}${s}`;
-}
-
-// ---------------------------------------------------------------- list entry
-
-/** One search in the brains list: where it stands in a line. */
-export function SearchItem({ s, selected, showRobot }: { s: SearchInfo; selected: boolean; showRobot: boolean }) {
-  const [confirm, setConfirm] = useState(false);
-  const toast = useApp((x) => x.toast);
-  // The test's size comes with the search; a server from before that field
-  // existed leaves it out, and then it is learned from the search's detail.
-  const learned = useSearch((x) => x.sizes[s.id] ?? null);
-  const n = s.courses > 0 ? s.courses : learned;
-  useEffect(() => {
-    if (s.best !== null && !(s.courses > 0)) void getSearchSync().loadSize(s.id);
-  }, [s.id, s.best, s.courses]);
-  const open = async () => {
-    const inLibrary = useApp.getState().robots.some((r) => r.id === s.robot_id);
-    if (inLibrary && useRobotEditor.getState().history.present.id !== s.robot_id) {
-      if (!(await openRobot(s.robot_id, { stay: true }))) return;
-    }
-    getSearchSync().select(s.id);
-  };
-  const active = s.status !== "stopped";
-  return (
-    <div className={`run-item${selected ? " open" : ""}`} onClick={() => void open()}>
-      <div className="run-line">
-        {active ? <span className={`run-led ${s.status}`} /> : null}
-        <span className="name">
-          {showRobot ? `${s.robot_name} · ` : ""}Body search · {whenText(s.created_at)}
-        </span>
-        {!confirm && !active && (
-          <span className="acts" onClick={(e) => e.stopPropagation()}>
-            <Tip text="Delete this body search with the brains of all its bodies. Bodies you adopted stay.">
-              <button className="icon-btn danger" aria-label="Delete this body search" onClick={() => setConfirm(true)}>
-                {Icon.trash}
-              </button>
-            </Tip>
-          </span>
-        )}
-        {active && <span className={`state-chip ${s.status}`}>{s.status === "running" ? "Searching now" : "Paused"}</span>}
-      </div>
-      <div className="run-stats">
-        <span>{roundText(s)}</span>
-        {stopAtText(s) && <span>{stopAtText(s)}</span>}
-        <span>
-          {s.living} of {s.bodies} bodies living
-        </span>
-        <span className="unseen">{leadWords(s, n)}</span>
-        <LearnerTag kind={s.learner} />
-      </div>
-      {confirm && (
-        <div className="confirm" onClick={(e) => e.stopPropagation()}>
-          <span>Delete this body search?</span>
-          <button
-            className="btn small danger-btn"
-            onClick={async () => {
-              const e = await getSearchSync().deleteSearch(s.id);
-              if (e) toast(e, "error");
-              setConfirm(false);
-            }}
-          >
-            Delete
-          </button>
-          <button className="btn small ghost" onClick={() => setConfirm(false)}>
-            Cancel
-          </button>
-        </div>
-      )}
-    </div>
-  );
 }
 
 // ---------------------------------------------------------------- header
@@ -186,7 +112,6 @@ export function SearchHeader({ detail }: { detail: SearchDetail }) {
   return (
     <div className="run-header">
       <div className="rh-title">
-        <RobotPicker />
         <span className={`status-chip ${s.status}`}>
           <i />
           {SEARCH_STATUS[s.status]}
@@ -264,8 +189,8 @@ export function SearchHeader({ detail }: { detail: SearchDetail }) {
 // ---------------------------------------------------------------- best against design
 
 const PADC = { l: 30, r: 10, t: 8, b: 18 };
-const BEST_COLOR = "#2a8fb3";
-const DESIGN_COLOR = "#d96a1e";
+const BEST_COLOR = "#62c6e3";
+const DESIGN_COLOR = "#f2c14e";
 
 /** "Best body against your design", round by round, in courses out of the set's size. */
 export function SearchChart({ detail }: { detail: SearchDetail }) {
@@ -452,7 +377,7 @@ export function FamilyTree({ detail, chosen, onChoose }: { detail: SearchDetail;
             return (
               <Tip key={v.id} text={`${bodyName(v.id)}: ${changesSentence(v.changes)} ${s && n !== null ? `Latest score ${coursesText(inCourses(s.score.completion, n))} of ${n}, ${ordinal(s.rank)} in round ${s.round}.` : "Not compared yet."} ${lifeText(v)}.`}>
                 <button className={`tree-card${chosen === v.id ? " on" : ""}${v.retired !== null ? " retired" : ""}`} style={{ left: p.x, top: p.y, width: CARD_W, height: CARD_H }} onClick={() => onChoose(v.id)}>
-                  {robot ? <BodyPicture robot={robot} height={52} /> : <span className="body-pic" style={{ height: 52 }} />}
+                  {robot ? <BodyPicture robot={robot} height={52} look="friendly" /> : <span className="body-pic" style={{ height: 52 }} />}
                   <span className="tree-name">
                     {v.id === 0 ? "Your design" : `Body ${v.id}`}
                     {best === v.id && <span className="tree-badge lead">best</span>}
@@ -502,14 +427,11 @@ export function SearchBodySection({ detail, id }: { detail: SearchDetail; id: nu
   const grace = protectedFor(v, detail.summary.config.grace);
   const line = lineage(detail.summary.variants, id);
   return (
-    <Section
-      title={
-        <>
-          {bodyName(id)}
-          <InfoTip text={id === 0 ? "The design you built. It trains like every other body and is never retired, so every round shows the best body against it." : "A body the search made: a copy of its parent with one change, trained with its parent's brain as a start."} />
-        </>
-      }
-      right={<span className="fps">{lifeText(v)}</span>}
+    <Panel
+      id="search.body"
+      title={bodyName(id)}
+      tip={id === 0 ? "The design you built. It trains like every other body and is never retired, so every round shows the best body against it." : "A body the search made: a copy of its parent with one change, trained with its parent's brain as a start."}
+      meta={lifeText(v)}
     >
       <BodyPicture robot={body.robot} under={id === 0 ? undefined : detail.design} height={140} rays label={`${bodyName(id)} drawn over the design`} />
       {id !== 0 && (
@@ -574,7 +496,7 @@ export function SearchBodySection({ detail, id }: { detail: SearchDetail; id: nu
         )}
       </div>
       <AdoptBody detail={detail} id={id} />
-    </Section>
+    </Panel>
   );
 }
 
@@ -603,7 +525,7 @@ function AdoptBody({ detail, id }: { detail: SearchDetail; id: number }) {
       trainStore.getState().set({ runs: upsertSummary(trainStore.getState().runs, res.run) });
       await useApp.getState().refreshLibrary();
       getSearchSync().select(null);
-      if (id !== 0) await openRobot(res.robot.id, { stay: true });
+      if (id !== 0) setTrainRobot(res.robot.id);
       getTrainSync().select(res.run.id);
       toast(id === 0 ? `Your design now has this brain in its list.` : `“${res.robot.name}” is in the library with its brain.`, "info");
       setAsking(false);

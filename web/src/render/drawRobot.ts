@@ -10,11 +10,27 @@ import type { PartShape, RobotSpec, Vec2 } from "../api/types";
 import { robotBounds } from "../model/robot";
 import { worldTransform, type Viewport } from "./viewport";
 import { theme } from "./theme";
+import { drawRobotFriendly } from "./friendly";
 
 export type Pose = ArrayLike<number> | null;
 
+/**
+ * How robots and courses are drawn: `precise` (the default; outlines, joint
+ * markers, hatching, as the editors show them) or `friendly` (filled,
+ * rounded, outlined shapes coloured by role; the arenas and pickers).
+ */
+export type Look = "precise" | "friendly";
+
 export interface DrawRobotOptions {
   view: Viewport;
+  /** Default "precise". "friendly" draws with render/friendly.ts. */
+  look?: Look;
+  /**
+   * Friendly look only: draw every part at least this many CSS pixels thick
+   * (half-width), so a robot in a small picture keeps its shape. Not for the
+   * arena, where the true thickness matters.
+   */
+  minPartPx?: number;
   /** Draw the robot layer reflected across x = 0 (mirrored playground/replay frames). */
   mirrored?: boolean;
   /** Overall opacity, for ghosts and swarms. */
@@ -79,7 +95,8 @@ export function contactGlyphPoint(s: PartShape): Vec2 {
 }
 
 export function shapePath(ctx: CanvasRenderingContext2D, s: PartShape, inflate = 0): void {
-  const r = s.radius + inflate;
+  // Never negative: a shrunk outline of a thin part, drawn small, would throw.
+  const r = Math.max(0, s.radius + inflate);
   if (s.type === "circle") {
     ctx.moveTo(s.center.x + r, s.center.y);
     ctx.arc(s.center.x, s.center.y, r, 0, Math.PI * 2);
@@ -99,6 +116,10 @@ export function shapePath(ctx: CanvasRenderingContext2D, s: PartShape, inflate =
 }
 
 export function drawRobot(ctx: CanvasRenderingContext2D, robot: RobotSpec, pose: Pose, opts: DrawRobotOptions): void {
+  if (opts.look === "friendly") {
+    drawRobotFriendly(ctx, robot, pose, opts);
+    return;
+  }
   const v = opts.view;
   const px = 1 / v.scale; // one CSS pixel in metres
   const sel = opts.selected;

@@ -1,12 +1,14 @@
-// App-wide state: workspace, backend mode, library lists, WebSocket status,
-// toasts. The Train workspace (wave 3) reads `ws`, `backend`, `robots`,
-// `courses` and `serverReady` from here.
+// App-wide state: the tab (Train or Race), the editor open over it, backend
+// mode, library lists, WebSocket status, toasts.
 import { create } from "zustand";
 import type { CourseSpec, RobotSpec } from "../api/types";
 import { BackendError, detectBackend, type Backend, type BackendKind } from "../api/backend";
 import { WsClient, type HelloMsg, type WsStatus } from "../api/wsClient";
 
-export type Workspace = "build" | "course" | "train" | "run";
+/** The two tabs. */
+export type Workspace = "train" | "race";
+/** A full-screen editor opened from a picker, over the tab it was opened from. */
+export type EditorKind = "robot" | "course";
 
 export interface Toast {
   id: number;
@@ -21,11 +23,14 @@ export interface AppState {
   robots: RobotSpec[];
   courses: CourseSpec[];
   libraryLoading: boolean;
+  /** True once the library has been listed (until then the lists are empty, not known to be empty). */
+  libraryLoaded: boolean;
   wsStatus: WsStatus;
   hello: HelloMsg | null;
   versionMismatch: string | null;
   toasts: Toast[];
-  libraryOpen: boolean;
+  /** The editor open over the tab, if any (see state/editor.ts). */
+  editor: EditorKind | null;
 
   init(): Promise<void>;
   reprobe(): Promise<void>;
@@ -36,22 +41,13 @@ export interface AppState {
   set(p: Partial<AppState>): void;
 }
 
-const LIBRARY_KEY = "tobor.libraryOpen";
-function readLibraryOpen(): boolean {
+const TAB_KEY = "tobor.tab";
+function readTab(): Workspace {
   try {
-    return globalThis.localStorage?.getItem(LIBRARY_KEY) !== "0";
+    return globalThis.localStorage?.getItem(TAB_KEY) === "race" ? "race" : "train";
   } catch {
-    return true;
+    return "train";
   }
-}
-/** Show or hide the library panel, remembering the choice. */
-export function setLibraryOpen(open: boolean): void {
-  try {
-    globalThis.localStorage?.setItem(LIBRARY_KEY, open ? "1" : "0");
-  } catch {
-    /* private mode */
-  }
-  useApp.getState().set({ libraryOpen: open });
 }
 
 /** The one WebSocket connection, shared by every workspace. */
@@ -71,18 +67,18 @@ let toastSeq = 1;
 let initDone = false;
 
 export const useApp = create<AppState>()((set, get) => ({
-  workspace: "build",
+  workspace: readTab(),
   backend: null,
   backendKind: "probing",
   robots: [],
   courses: [],
   libraryLoading: false,
+  libraryLoaded: false,
   wsStatus: "idle",
   hello: null,
   versionMismatch: null,
   toasts: [],
-  // Expanded by default at every width; collapsing is the user's choice and is remembered.
-  libraryOpen: readLibraryOpen(),
+  editor: null,
 
   async init() {
     if (initDone) return;
@@ -112,7 +108,14 @@ export const useApp = create<AppState>()((set, get) => ({
     await get().refreshLibrary();
   },
 
-  setWorkspace: (workspace) => set({ workspace }),
+  setWorkspace: (workspace) => {
+    try {
+      globalThis.localStorage?.setItem(TAB_KEY, workspace);
+    } catch {
+      /* private mode */
+    }
+    set({ workspace });
+  },
 
   async refreshLibrary() {
     const b = get().backend;
@@ -121,7 +124,7 @@ export const useApp = create<AppState>()((set, get) => ({
     try {
       const [robots, courses] = await Promise.all([b.listRobots(), b.listCourses()]);
       const byName = <T extends { name: string }>(a: T, c: T) => a.name.localeCompare(c.name);
-      set({ robots: robots.sort(byName), courses: courses.sort(byName) });
+      set({ robots: robots.sort(byName), courses: courses.sort(byName), libraryLoaded: true });
     } catch (e) {
       get().toast(e instanceof BackendError ? e.message : String(e), "error");
     } finally {

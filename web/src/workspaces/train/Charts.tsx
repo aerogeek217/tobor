@@ -13,8 +13,8 @@ import { learnerWords } from "./learnerWords";
 
 /** Validated categorical slots (dark surface): seen / never-seen validation / never-seen test. */
 export const SERIES = {
-  seen: "#d96a1e",
-  validation: "#2a8fb3",
+  seen: "#f2c14e",
+  validation: "#62c6e3",
   test: "#9a74e8",
   context: "#5d6c76",
 };
@@ -64,11 +64,13 @@ interface ChartProps {
   version: number;
   onPick?(generation: number): void;
   empty?: ReactNode;
+  /** Plot only: no title row or legend (inside a Lab panel, whose header names it). */
+  bare?: boolean;
 }
 
 const PAD = { l: 34, r: 10, t: 6, b: 18 };
 
-function LineChart(p: ChartProps) {
+export function LineChart(p: ChartProps) {
   const wrap = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState({ w: 300, h: 140, dpr: 1 });
@@ -242,17 +244,19 @@ function LineChart(p: ChartProps) {
   const hx = hoverGen === null ? 0 : xs(hoverGen);
 
   return (
-    <div className="chart">
-      <div className="chart-head">
-        <div>
-          <div className="chart-title">
-            {p.title}
-            {p.subtitle && <InfoTip text={p.subtitle} />}
+    <div className={`chart${p.bare ? " bare" : ""}`}>
+      {!p.bare && (
+        <div className="chart-head">
+          <div>
+            <div className="chart-title">
+              {p.title}
+              {p.subtitle && <InfoTip text={p.subtitle} />}
+            </div>
           </div>
+          {p.right}
         </div>
-        {p.right}
-      </div>
-      <div className="chart-legend">
+      )}
+      <div className="chart-legend" style={p.bare ? { display: "none" } : undefined}>
         {p.series
           .filter((s) => !s.hidden && !s.faint)
           .map((s) => (

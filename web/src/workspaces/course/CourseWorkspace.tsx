@@ -6,8 +6,8 @@ import { useCourseEditor, previewTime, setPreviewing, type CourseTool } from "..
 import { FEATURE_HELP } from "../train/configForm";
 import * as M from "../../model/movers";
 import { MoversSection, PreviewControl, deleteSelectedMovers, duplicateSelectedMovers } from "./MoverPanel";
-import { useRobotEditor } from "../../state/robotStore";
 import { useApp } from "../../state/appStore";
+import { resolveRobotId, useSelections } from "../../state/selections";
 import { loadUnsavedCourse } from "../../state/library";
 import { WorldCanvas, isTyping } from "../../components/WorldCanvas";
 import { Icon } from "../../components/icons";
@@ -60,9 +60,7 @@ function fitView() {
 function useSilhouetteRobot(): RobotSpec | null {
   const id = useCourseEditor((s) => s.silhouetteId);
   const robots = useApp((s) => s.robots);
-  const editing = useRobotEditor((s) => s.history.present);
   if (!id) return null;
-  if (id === "__editing__") return editing.parts.length ? editing : null;
   return robots.find((r) => r.id === id) ?? null;
 }
 
@@ -242,15 +240,15 @@ function GeneratePanel() {
   const backend = useApp((s) => s.backend);
   const robots = useApp((s) => s.robots);
   const toast = useApp((s) => s.toast);
-  const editingRobot = useRobotEditor((s) => s.history.present);
   const [seed, setSeed] = useState(1);
   const [difficulty, setDifficulty] = useState(0.4);
-  const [robotId, setRobotId] = useState("__editing__");
+  // Scaled to Race's robot to begin with.
+  const [robotId, setRobotId] = useState(() => resolveRobotId(useSelections.getState().race.robotId, useApp.getState().robots) ?? "");
   const [length, setLength] = useState(30);
   const [features, setFeatures] = useState<TerrainFeature[]>(STATIC_TERRAIN_FEATURES.slice());
   const [busy, setBusy] = useState(false);
   const server = backendKind === "server";
-  const scaleRobot = robotId === "__editing__" ? editingRobot : robots.find((r) => r.id === robotId);
+  const scaleRobot = robots.find((r) => r.id === robotId);
   const scale = scaleRobot && scaleRobot.parts.length ? robotScale(scaleRobot) : 1;
 
   const generate = async () => {
@@ -296,7 +294,7 @@ function GeneratePanel() {
             scale from <span className="mono">{scale.toFixed(2)} m</span>
           </span>
           <select className="text-input" value={robotId} onChange={(e) => setRobotId(e.target.value)}>
-            <option value="__editing__">Robot being edited · {editingRobot.name}</option>
+            {!scaleRobot && <option value={robotId}>1 m</option>}
             {robots.map((r) => (
               <option key={r.id} value={r.id}>
                 {r.name}
@@ -335,8 +333,7 @@ function CourseInspector({ flagged }: { flagged: Set<number> }) {
   const sel = useCourseEditor((s) => s.selection);
   const s = useCourseEditor();
   const robots = useApp((st) => st.robots);
-  const editingRobot = useRobotEditor((st) => st.history.present);
-  const edit = (fn: (c: CourseSpec) => CourseSpec) => s.apply(fn);
+  const edit =(fn: (c: CourseSpec) => CourseSpec) => s.apply(fn);
   const scrub = { onScrubStart: () => s.beginGesture(), onScrubEnd: () => s.endGesture() };
   const pts = c.terrain.reduce((n, pl) => n + pl.points.length, 0);
   const ground = c.terrain.filter((pl) => isXMonotonic(pl.points)).length;
@@ -423,7 +420,6 @@ function CourseInspector({ flagged }: { flagged: Set<number> }) {
         </div>
         <select className="text-input" value={s.silhouetteId} onChange={(e) => s.set({ silhouetteId: e.target.value })}>
           <option value="">No robot</option>
-          <option value="__editing__">Robot being edited · {editingRobot.name}</option>
           {robots.map((r) => (
             <option key={r.id} value={r.id}>
               {r.name}

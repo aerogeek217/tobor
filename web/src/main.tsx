@@ -1,6 +1,8 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
+import "./look.css";
+import "./views.css";
 import { App } from "./App";
 
 if (import.meta.env.DEV) {

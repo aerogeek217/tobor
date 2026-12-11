@@ -1,11 +1,11 @@
-// Window-size breakpoints and the two slide-over drawers used at narrow widths.
+// Window-size breakpoints and the slide-over drawer used at narrow widths.
 //
-//   ≥ 1200 px  everything side by side; the library's remembered
-//              expanded/collapsed preference applies.
-//   < 1200 px  the library is a slide-over drawer (opened from its rail button).
-//   < 1000 px  the right-hand panel is a slide-over drawer too, with a toggle
+//   ≥ 1200 px  everything side by side, full labels in the top bar.
+//   < 1200 px  the top bar shortens its labels (connection badge, training
+//              indicator) to fit.
+//   < 1000 px  the right-hand panel is a slide-over drawer, with a toggle
 //              strip at the right edge; the canvas takes the full width.
-//   <  900 px  top bar: Revert and the next-step button move into a "more" menu.
+//   <  900 px  tighter spacing in the bars.
 // Below 800 px the page falls back to scrolling sideways.
 //
 // The breakpoints are read from the same media queries styles.css uses, so the
@@ -27,8 +27,6 @@ interface Breakpoints {
 }
 
 interface LayoutState extends Breakpoints {
-  /** Library drawer open (only when not wide). */
-  libraryDrawer: boolean;
   /** Right-hand panel drawer open (only when compact). */
   panelDrawer: boolean;
   set(p: Partial<LayoutState>): void;
@@ -46,7 +44,6 @@ function read(): Breakpoints {
 
 export const useLayout = create<LayoutState>()((set) => ({
   ...read(),
-  libraryDrawer: false,
   panelDrawer: false,
   set: (p) => set(p),
 }));
@@ -58,7 +55,6 @@ function sync() {
   // Leaving a drawer's range closes it, so it is not found open later.
   s.set({
     ...now,
-    libraryDrawer: now.wide ? false : s.libraryDrawer,
     panelDrawer: now.compact ? s.panelDrawer : false,
   });
 }

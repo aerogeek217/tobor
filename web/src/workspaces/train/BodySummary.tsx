@@ -4,9 +4,9 @@
 // over the generations, and "Save this body as a new robot".
 import { useMemo } from "react";
 import type { BodyStats, RunDetail } from "../../api/types";
-import { Section } from "../../components/fields";
+import { Panel } from "../../components/Panel";
 import { InfoTip, Tip } from "../../components/Tip";
-import { openRobotCopy } from "../../state/library";
+import { editRobotCopy } from "../../state/editor";
 import { bodyStats } from "../../model/body";
 import { compareBodies, formatAmount, statLines, type StatLine } from "../../model/bodyCompare";
 import { BodyPicture } from "./BodyPicture";
@@ -32,15 +32,11 @@ export function BodySection({ run }: { run: RunDetail }) {
 
   const where = shown ? (shown.generation !== null ? `generation ${shown.generation}` : "newest") : null;
   return (
-    <Section
-      title={
-        <>
-          Tuned body
-          <InfoTip text="This brain's training also tuned the robot's proportions. The design it started from is the dashed outline; the tuned body is drawn over it. When a replay is on screen this is the best brain's body at the generation replayed; otherwise the newest best brain's." />
-        </>
-      }
-      collapsible
-      right={where ? <span className="fps">{where}</span> : null}
+    <Panel
+      id="train.body"
+      title="Body"
+      tip="This brain's training also tuned the robot's proportions. The design it started from is the dashed outline; the tuned body is drawn over it. When a replay is on screen this is the best brain's body at the generation replayed; otherwise the newest best brain's."
+      meta={where ? `tuned · ${where}` : "tuned"}
     >
       {!body || !stats ? (
         <p className="note" style={{ marginTop: 0 }}>
@@ -90,14 +86,14 @@ export function BodySection({ run }: { run: RunDetail }) {
             {changes.length > MAX_CHANGES && <p className="note" style={{ margin: "2px 0 0" }}>and {changes.length - MAX_CHANGES} smaller changes</p>}
           </div>
           <ChangeOverTime run={run} />
-          <Tip text="Open this body as a new, unsaved robot in Robots, named after the design. The trained brain stays with this training run; the new robot starts untrained.">
-            <button className="btn small block" style={{ marginTop: 10 }} onClick={() => openRobotCopy(body, `${run.robot.name} (tuned)`)}>
+          <Tip text="Open this body as a new, unsaved robot in the robot editor, named after the design. The trained brain stays with this training run; the new robot starts untrained.">
+            <button className="btn small block" style={{ marginTop: 10 }} onClick={() => editRobotCopy(body, `${run.robot.name} (tuned)`)}>
               Save this body as a new robot
             </button>
           </Tip>
         </>
       )}
-    </Section>
+    </Panel>
   );
 }
 
@@ -139,7 +135,7 @@ function ChangeOverTime({ run }: { run: RunDetail }) {
         <InfoTip text="How far the best brain's body had moved from the design at each test, over the generations: 0 % is the design, 100 % would be every value at the edge of what it may move." />
       </span>
       <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" className="body-spark">
-        <path d={d} fill="none" stroke="var(--accent)" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
+        <path d={d} fill="none" stroke="var(--cool)" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
       </svg>
     </div>
   );

@@ -6,9 +6,13 @@ import { isXMonotonic } from "../model/geometry";
 import { worldToScreen, type Viewport } from "./viewport";
 import { theme } from "./theme";
 import { drawMovers, type DrawMoversOptions } from "./drawMovers";
+import type { Look } from "./drawRobot";
+import { drawCourseFriendly } from "./friendlyCourse";
 
 export interface DrawCourseOptions {
   view: Viewport;
+  /** Default "precise". "friendly": render/friendlyCourse.ts (no editor extras). */
+  look?: Look;
   showFlags?: boolean;
   showGoalRadius?: boolean;
   alpha?: number;
@@ -57,6 +61,10 @@ function hatch(ctx: CanvasRenderingContext2D, dpr: number): CanvasPattern | stri
 }
 
 export function drawCourse(ctx: CanvasRenderingContext2D, course: CourseSpec, opts: DrawCourseOptions): void {
+  if (opts.look === "friendly") {
+    drawCourseFriendly(ctx, course, opts);
+    return;
+  }
   const v = opts.view;
   ctx.save();
   ctx.setTransform(v.dpr, 0, 0, v.dpr, 0, 0);

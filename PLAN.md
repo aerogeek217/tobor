@@ -306,52 +306,61 @@ Defined in `crates/model/src/protocol.rs`; that file is authoritative.
 
 ## Front end
 
-Four tabs, read left to right as the steps of the workflow, over one shared
-canvas viewport (pan, zoom, y-up, grid). The first two are editors; each tab
-has one "next step" button leading to the tab after it.
+Two tabs, Train and Race, over one shared canvas viewport (pan, zoom, y-up,
+grid), and two editors that open from the pickers. A Play / Lab switch in the
+top bar chooses between a view for watching and a view with every number.
+"Two tabs: Train and Race" below records how this replaced the first design.
 
-- **1 Robots** — tools for bone, wheel, joint, sensor, select/move; inspector for
-  motor type, torque, limits, fragile, core; undo/redo; snapping; live validation;
-  "Test drive" runs the robot in the playground under keyboard control.
-- **2 Courses** — freehand ground drawing with simplification, point editing,
-  stamps (stairs, gap, ramp, bumps), start and goal flags, a "practise on it by
-  default" switch, "Generate" to pull a procedural course at a chosen
-  difficulty, robot silhouette for scale.
-- **3 Train** — the current robot's brains (each one a saved training run).
-  "Train a new brain" opens a dialog: choose what it practises on (generated
-  terrain on or off, and which saved courses), with advanced settings
-  collapsed. Start, pause, stop, "train it more"; live charts; results in
-  three groups (courses it practises on, new terrain it has never practised
-  on, saved courses it has not practised on); an arena replaying the best
-  brain on the current course, variations overlay, generation timeline
-  scrubber, brain view with live activations.
-- **4 Run** — the current robot, one of its brains, and the current course or
-  random terrain; the outcome is stated in plain words; "try every saved
-  course" fills a results table.
+- **Train** — its own robot picker and brain picker, and "New brain", a
+  dialog that chooses what the brain practises on (generated terrain on or
+  off, and which saved courses, as tiles), with advanced settings collapsed.
+  Play shows the arena, one result (new courses: every time, sometimes,
+  never) and Train more, Pause and Stop. Lab shows the rest in collapsible
+  panels: the full arena (variations overlay, generation timeline, the
+  course it is watched on), the run's figures, the latest evaluation as a
+  table, new courses over training, results by difficulty, the training
+  charts, brain activity, the body, and the saved courses with their
+  results. Body searches open from the brain picker.
+- **Race** — its own robot, brain and course. Saved courses are tiles with a
+  thumbnail and the chosen brain's result; "Random terrain" is a tile; Go
+  plays the attempt and states the outcome; "Try them all" writes each
+  result onto its tile.
+- **Robot editor** (the pencil beside a robot, or "New robot") — tools for
+  bone, wheel, joint, sensor, select/move; inspector for motor type, torque,
+  limits, fragile, core; undo/redo; snapping; live validation; "Test drive"
+  runs the robot in the playground under keyboard control.
+- **Course editor** (the pencil, "Edit course" or "New course") — freehand
+  ground drawing with simplification, point editing, stamps (stairs, gap,
+  ramp, bumps), start and goal flags, a "practise on it by default" switch,
+  "Generate" to pull a procedural course at a chosen difficulty, robot
+  silhouette for scale.
 
 Rules the interface keeps:
 
-- **One current robot and one current course** for the whole app. The library
-  highlight shows them and every picker is a view of the same state, so no
-  tab can show a different robot from the one selected.
+- **Each tab has its own choices.** Train and Race each remember their robot
+  and brain, and Race its course; there is no app-wide current robot or
+  course. Both use saved robots and courses; an editor works on a copy and
+  asks before unsaved changes are dropped.
 - **Training and replay are separate things.** Training runs in the background
   on the server; a top-bar indicator shows it on every tab. The arena only
-  ever shows a replay, is labelled as one, plays once and rests on its
-  outcome.
+  ever shows a replay, plays once and rests on its outcome.
 - **Brains are saved automatically** and a new one never replaces another.
   Only one trains at a time; starting another offers to stop the first.
-- **Explanations live in tooltips.** Panels show labels, values, results and
+- **Explanations live in tooltips.** Panels show titles, values, results and
   messages that need action; a small info marker shows where an explanation
   is available.
-- Both editors have Save and an undoable Revert to the saved version.
-- **It fits windows from 800 × 600 up** without sideways scrolling. Below
-  1200 px the library is a slide-over drawer; below 1000 px the right-hand
-  panel is one too; below 900 px the less-used top-bar actions move into a
-  menu. The arena header always stays on one line.
+- Both editors have Save, an undoable Revert to the saved version, Duplicate
+  and Delete.
+- **Two looks for the canvas.** The arenas, pickers and thumbnails draw
+  robots as filled, outlined shapes (core yellow, limbs blue, feet orange)
+  on green-topped ground; the editors keep the precise drawing.
+- **It fits windows from 800 × 600 up** without sideways scrolling. Lab's two
+  columns become one below 1000 px.
 
-Every robot shows its training status wherever it is listed: untrained,
-training now, trained (with how often it reaches the goal on new terrain), or
-trained on an earlier version of its body (`RunSummary::robot_current`).
+The robot picker shows each robot's training status: the standard-test score
+of the brain Train would pick, that brain's generation count where it has not
+been measured, or a dashed bar for a robot with no brain. A brain trained on
+an earlier version of its body is marked (`RunSummary::robot_current`).
 
 The interface uses plain words for the trainer's terms: brain (a run and its
 champion), best brain (champion), variations (population), score (fitness),
@@ -1108,6 +1117,51 @@ histories (evolution seed 2, reinforcement seed 1): with
 apart from fields added since and the two timing fields; with the defaults
 every generation record matches, and every evaluation's standard test
 equals its validation set field for field.
+
+## Two tabs: Train and Race
+
+The interface direction chosen on the ideas board (December 2026). It
+replaced the first design: four tabs (Robots, Courses, Train, Run), a library
+bar, and one app-wide current robot and course. "Front end" above describes
+the result.
+
+- **Two tabs, Train and Race.** No Robots tab, no Courses tab and no library
+  bar. Each tab has its own robot picker and brain picker, and Race its own
+  course; there is no app-wide current robot or course. Each tab remembers
+  its choices.
+- **Pickers carry new and edit.** A pencil beside a robot or a course opens
+  its editor; the picker ends in "New robot" or "New course". The editors
+  are today's Robots and Courses screens as full-screen sub-screens with
+  Back, Save, Revert and a menu holding Duplicate and Delete.
+- **Train and Race use saved robots and courses.** The editor works on a
+  copy; leaving it with unsaved changes asks first.
+- **The robot picker shows training status**: the standard-test score of the
+  brain Train would pick, as a bar and "n/32"; a dashed empty bar for a
+  robot with no brain.
+- **Race** shows the saved courses as tiles (a thumbnail drawn from the
+  course, its name, and the chosen brain's result on it when known), a
+  "Random terrain" tile, and a card for the picked course with Edit and Go.
+  Go plays the attempt in the arena. "Try them all" writes each result onto
+  its tile.
+- **Play and Lab**, a switch in the top bar, remembered. Play is the arena,
+  one result (new courses: every time, sometimes, never) and Train more.
+  Lab is the engineer's view in collapsible panels: arena, the latest
+  evaluation as a table, the charts, results by difficulty, training
+  signals, brain activity, the body, practice courses and body searches.
+- **New brain**: the practice courses are picked as tiles with ticks.
+- **Look**: the dark palette with the orange accent; pill buttons, round
+  cards, 2 px outlines; Outfit for headings, Figtree for text, IBM Plex Mono
+  for Lab data. The arena draws robots as rounded, outlined shapes; the
+  editors keep the precise drawing.
+- **Words**: a title where a graph speaks for itself, no explanatory
+  sentence and no filler labels.
+
+Built in three stages, each checked in the browser at 800 x 600 and at
+1280 x 800: (1) the shell, the pickers, the editors as sub-screens, Race's
+tiles and the look; (2) Play and Lab; (3) the arena's drawing. No change
+to the contract. A later option: carry the standard test's "every time" and
+"at least once" counts in `RunSummary`, so the picker's bar can show three
+parts.
 
 ## One learner
 

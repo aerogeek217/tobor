@@ -8,12 +8,15 @@ import type { MoverShape, MovingPart, Vec2 } from "../api/types";
 import { add, dist } from "../model/geometry";
 import { moverCenter, moverShapeAt, pivotOf, sweepRadius, swungShape } from "../model/movers";
 import { boxCorners, translateMoverShape } from "../model/moverShape";
-import { shapePath } from "./drawRobot";
+import { shapePath, type Look } from "./drawRobot";
+import { drawMoversFriendly } from "./friendlyCourse";
 import { worldTransform, type Viewport } from "./viewport";
 import { theme } from "./theme";
 
 export interface DrawMoversOptions {
   view: Viewport;
+  /** Default "precise". "friendly": cool shapes with the dark outline, no editor extras. */
+  look?: Look;
   /** Per-part transforms from a trajectory, or null/undefined for "as placed". */
   pose?: ArrayLike<number> | null;
   /** The transforms are those of a mirrored run (see protocol.rs). */
@@ -65,6 +68,13 @@ function outline(ctx: CanvasRenderingContext2D, s: MoverShape, inflate = 0) {
 
 export function drawMovers(ctx: CanvasRenderingContext2D, movers: readonly MovingPart[], opts: DrawMoversOptions): void {
   if (!movers.length) return;
+  if (opts.look === "friendly") {
+    ctx.save();
+    ctx.globalAlpha = opts.alpha ?? 1;
+    drawMoversFriendly(ctx, movers, opts.view, opts.pose ?? null, !!opts.mirrored);
+    ctx.restore();
+    return;
+  }
   const v = opts.view;
   const px = 1 / v.scale;
   ctx.save();

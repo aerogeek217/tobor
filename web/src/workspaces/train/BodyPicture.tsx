@@ -4,7 +4,7 @@
 // body). Both robots stand on the same ground line, centred.
 import { useEffect, useRef, useState } from "react";
 import type { RobotSpec, Vec2 } from "../../api/types";
-import { drawRobot, shapePath, contactGlyphPoint } from "../../render/drawRobot";
+import { drawRobot, shapePath, contactGlyphPoint, type Look } from "../../render/drawRobot";
 import { fitBox, makeViewport, screenToWorld, worldTransform, type Viewport } from "../../render/viewport";
 import { theme } from "../../render/theme";
 import { robotBounds, topPartAt } from "../../model/robot";
@@ -17,13 +17,13 @@ export interface Locks {
 }
 
 /** Translation that stands a robot's rest pose on y = 0, centred on x = 0. */
-function standOffset(r: RobotSpec): Vec2 {
+export function standOffset(r: RobotSpec): Vec2 {
   const b = robotBounds(r);
   if (!Number.isFinite(b.minX)) return { x: 0, y: 0 };
   return { x: -(b.minX + b.maxX) / 2, y: -b.minY };
 }
 
-function poseFor(r: RobotSpec, o: Vec2): Float32Array {
+export function poseFor(r: RobotSpec, o: Vec2): Float32Array {
   const p = new Float32Array(r.parts.length * 3);
   for (let i = 0; i < r.parts.length; i++) {
     p[3 * i] = o.x;
@@ -44,7 +44,10 @@ export function BodyPicture({
   height = 150,
   label,
   rays = false,
+  look = "precise",
 }: {
+  /** "friendly" for small pictures beside the arena (the family tree); the forms keep the precise look. */
+  look?: Look;
   robot: RobotSpec;
   /** Drawn first, as an outline (the design under a tuned body). */
   under?: RobotSpec;
@@ -128,7 +131,7 @@ export function BodyPicture({
 
     const sel = new Set(highlight ?? []);
     if (hover) sel.add(hover);
-    drawRobot(ctx, robot, poseFor(robot, off), { view, showLimits: false, showRays: rays, selected: sel, alpha: under ? 0.92 : 1 });
+    drawRobot(ctx, robot, poseFor(robot, off), { view, look, minPartPx: look === "friendly" ? Math.min(3.5, Math.max(1.6, size.h / 15)) : undefined, showLimits: false, showRays: rays, selected: sel, alpha: under ? 0.92 : 1 });
 
     if (locks) {
       ctx.save();

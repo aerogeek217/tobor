@@ -26,20 +26,15 @@ Then open <http://127.0.0.1:7717>. The server listens on this machine only.
 Your robots, courses and trained brains are stored in `./data`; the
 starter robots and courses come from `./presets`. A new library starts with
 all of them. A starter robot or course your library does not have (one added
-in a later version, or one you deleted) can be added with the + button above
-the robot list or the course list.
+in a later version, or one you deleted) can be added from the "New robot"
+menu in the robot picker or the "New course" menu in Race.
 
 ## Use
 
-The four tabs are the steps, left to right:
+There are two tabs, each with its own robot (and Race its own course),
+remembered between visits:
 
-1. **Robots** — design a body (or open a starter one) and test drive it.
-2. **Courses** — draw terrain with a start and a goal and save it. A course
-   can also hold moving parts, placed with the Moving part tool: a bar, a
-   ball or a box that slides back and forth, turns steadily, swings on a pivot (a
-   seesaw) or lies loose. "Preview motion" plays the sliding and turning
-   ones.
-3. **Train** — train a brain for the selected robot. You choose what it
+1. **Train** — pick a robot and one of its brains, or start a new brain. You choose what it
    practises on: generated terrain (fresh every generation, so it learns to
    cope with terrain in general), any of your saved courses, or both. Saved
    courses you leave unticked are never practised on and are used to test it.
@@ -56,14 +51,24 @@ The four tabs are the steps, left to right:
    Choose "Search for a better body" to train several changed copies of the
    robot side by side, your design among them, and compare them round by round.
    A body you like can be adopted as a new robot that arrives with its brain.
-4. **Run** — send a trained robot down any saved course or random terrain and
-   see how it does.
+2. **Race** — pick a robot, a brain and a saved course (or random terrain),
+   then Go. "Try them all" runs the brain on every saved course.
 
-The robot and course highlighted in the left bar are the ones every tab
-uses. Training runs in the background (the top bar shows it); what moves in
-the arena is always a replay of a saved brain. Each robot shows whether it is
-untrained, training, or trained, wherever it is listed. Hover the small info
-markers for explanations; "How it works" in the top bar gives the overview.
+The Play | Lab switch in the top bar applies to both tabs. Play is for
+watching and deciding what to do next: a large arena, how many new courses
+the brain finishes every time, sometimes or never, and the next step. Lab
+shows every number: the full playback controls, the latest evaluation as a
+table, the charts, the brain's activity and its body, in panels you can fold
+away. Body searches open in Lab.
+
+Robots and courses are made and changed in their editors, opened from the
+pickers: the pencil edits one, "New robot" or "New course" starts one (blank
+or a starter). The robot editor designs a body and test drives it; the course
+editor draws terrain with a start, a goal and moving parts (a bar, ball or box
+that slides, turns, swings on a pivot or lies loose). Save, and both tabs use
+the new version. Training runs in the background (the top bar shows it); what
+moves in the arena is always a replay of a saved brain. "?" in the top bar
+gives the overview.
 
 Server options: `--port N`, `--data-dir DIR`, `--presets-dir DIR`,
 `--web-dir DIR`.

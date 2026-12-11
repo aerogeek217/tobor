@@ -7,7 +7,6 @@ import type { CourseSpec, RobotSpec } from "../../api/types";
 import { PlaygroundSession, assignKeys } from "../../api/playground";
 import { markErrorHandled, selectServerReady, useApp, ws } from "../../state/appStore";
 import { useRobotEditor } from "../../state/robotStore";
-import { useCourseEditor } from "../../state/courseStore";
 import { WorldCanvas } from "../../components/WorldCanvas";
 import { isTyping } from "../../components/WorldCanvas";
 import { Icon } from "../../components/icons";
@@ -35,8 +34,6 @@ export function playground(): PlaygroundSession {
   return session;
 }
 
-const EDITING = "__editing__";
-
 interface DriveUi {
   courseId: string;
   follow: boolean;
@@ -46,7 +43,7 @@ interface DriveUi {
   set(p: Partial<DriveUi>): void;
 }
 export const useDrive = create<DriveUi>()((set) => ({
-  courseId: EDITING,
+  courseId: "",
   follow: true,
   latch: false,
   slider: [],
@@ -78,9 +75,9 @@ function useFrameTick(hz = 12) {
   }, [hz]);
 }
 
+/** The saved course to drive on: the one chosen, else Flat run, else the first. */
 function selectedCourse(courseId: string, library: CourseSpec[]): CourseSpec | undefined {
-  if (courseId === EDITING) return useCourseEditor.getState().history.present;
-  return library.find((c) => c.id === courseId);
+  return library.find((c) => c.id === courseId) ?? library.find((c) => c.id === "flat-run") ?? library[0];
 }
 
 // ---------------------------------------------------------------- canvas
@@ -89,8 +86,7 @@ export function DriveCanvas() {
   const robot = useRobotEditor((s) => s.history.present);
   const library = useApp((s) => s.courses);
   const courseId = useDrive((s) => s.courseId);
-  const editing = useCourseEditor((s) => s.history.present);
-  const course = courseId === EDITING ? editing : library.find((c) => c.id === courseId);
+  const course = selectedCourse(courseId, library);
   const s = useSession();
   const backendKind = useApp((st) => st.backendKind);
   const [view, setView] = useState<Viewport>(() => makeViewport({ scale: 120 }));
@@ -203,7 +199,6 @@ export function TestDrivePanel() {
   const backendKind = useApp((s) => s.backendKind);
   const library = useApp((s) => s.courses);
   const robot = useRobotEditor((s) => s.history.present);
-  const editingCourse = useCourseEditor((s) => s.history.present);
   const ui = useDrive();
   const s = useSession();
   useFrameTick(12);
@@ -325,8 +320,7 @@ export function TestDrivePanel() {
         )}
         <div className="field" style={{ marginTop: 10 }}>
           <span className="label">course</span>
-          <select className="text-input" value={ui.courseId} onChange={(e) => ui.set({ courseId: e.target.value })}>
-            <option value={EDITING}>Course being edited · {editingCourse.name}</option>
+          <select className="text-input" value={course?.id ?? ""} onChange={(e) => ui.set({ courseId: e.target.value })}>
             {library.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
