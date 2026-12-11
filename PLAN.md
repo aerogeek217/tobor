@@ -1448,3 +1448,45 @@ of the Walker's misses is steps above about 0.3 heights, hurdles above about
 0.25 and the wider gaps, which it looks at and still fails: a question of
 what this body and its learned gait can do (step 5), and of doing it every
 time (step 4).
+
+**Step 4: reliability (measured; nothing kept).** First, what separates a
+passing try from a failing one on the same course. The three Walker
+controls of step 3 (round 3620) ran every standard course 24 times
+(`crates/train/examples/try_draws.rs`: tries 0–4 are the standard test's
+own, reproduced exactly, and tries 5–23 continue its seed sequence). Over 24
+tries "sometimes" grows from 9, 8 and 11 courses to 13, 13 and 14, with
+pass rates from 4 % to 96 %. Nothing drawn predicts the outcome: within a
+course, the friction of the feet, of all parts, and the mean and lowest
+motor strength each correlate with passing at |r| ≤ 0.09 (about 300 varied
+tries per seed). The plain try, without any randomisation, fails on 2 of
+13, 7 of 13 and 7 of 14 of those courses. With a tenth of the test's
+perturbation (same seeds) the 24-try score is the same to the tenth (21.8,
+20.0, 18.5 of 32) and "sometimes" is 13, 12 and 15: any small disturbance
+gives the same pass rate, so the misses are at the edge of what the
+brain can do, not sensitivity to motor strength or friction. The standard
+test does not follow the run's randomisation (its first try is plain and
+the others use the fixed `EVAL_VARIATION`, whatever the run trains with).
+The curriculum already steps down (when the champion's smoothed
+completion on the harder half of a round's generated courses falls to
+0.3, after at least 10 rounds at the level). So of the review's three
+candidates, wider training randomisation is ruled out by the measurement
+and a curriculum that steps down already exists. That left more tries per
+course, tried two ways, each inherited from the hour-long champions for
+600 rounds on seeds 1–3 and paired with the step-3 controls:
+
+| Walker, round 3620 | Standard test, seeds 1 / 2 / 3 | "Sometimes" over 5 tries | "Sometimes" over 24 tries | 24-try score |
+|---|---|---|---|---|
+| Control | 21.2 / 19.6 / 19.2 | 9 / 8 / 11 | 13 / 13 / 14 | 21.8 / 20.0 / 18.5 |
+| 3 generated courses per round instead of 6 (same 128 attempts, about 26 per course instead of 16) | 19.6 / 19.8 / 19.2 | 9 / 9 / 9 | 15 / 14 / 15 | 21.1 / 19.8 / 18.7 |
+| 256 attempts per round instead of 128 (32 per course) | 22.0 / 20.0 / 18.6 | 7 / 10 / 10 | 10 / 15 / 14 | 22.7 / 20.0 / 18.5 |
+
+Paired with the control (change minus control, mean ± sd over seeds): fewer
+courses per round, standard test −0.5 ± 1.0, "sometimes" −0.3 ± 1.5 over 5
+tries and +1.3 ± 0.6 over 24; more attempts, standard test +0.2 ± 0.7,
+"sometimes" −0.3 ± 2.1 over 5 tries and −0.3 ± 2.5 over 24. Neither shrinks
+the "sometimes" set beyond the spread between the control seeds (sd 1.5
+over 5 tries, 0.6 over 24), so nothing is kept and the dog and the rover
+were not checked. Both are existing settings (`courses_per_gen`,
+`learner.settings.attempts`); no new setting was built. At this round
+count the Walker's misses are not a matter of practice per course or of
+the perturbation: what it fails sometimes, it fails at random.
