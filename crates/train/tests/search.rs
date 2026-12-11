@@ -453,6 +453,33 @@ fn a_child_of_an_unchanging_change_starts_with_its_parents_score() {
 }
 
 #[test]
+fn a_copies_only_search_breeds_unchanged_copies_that_start_from_their_parents() {
+    use tobor_train::search::copy_mutate;
+    let mut s = Search::new("c", robot("rover"), config(reinforcement()), search_config(), vec![], copy_mutate).unwrap();
+    let design = robot("rover");
+    let c = AtomicBool::new(false);
+    // Round 0: every child is the design itself, with its brain and score.
+    let score0 = s.trainer(0).unwrap().validation_score(2);
+    for id in s.living() {
+        assert_eq!(s.robots()[&id], design, "body {id}");
+        assert_eq!(s.trainer(id).unwrap().validation_score(2), score0, "body {id}");
+    }
+    for _ in 0..3 {
+        let rep = s.round(&c, &mut |_, _, _| {}).unwrap();
+        for id in &rep.born {
+            let v = &s.summary().variants[*id as usize];
+            assert!(v.changes.is_empty());
+            let p = v.parent.unwrap();
+            assert_eq!(s.robots()[id], s.robots()[&p]);
+            assert_eq!(s.trainer(*id).unwrap().champion(), s.trainer(p).unwrap().champion());
+        }
+    }
+    assert!(s.summary().variants.len() > search_config().variants as usize, "children were bred after round 0");
+    // Bodies diverge only in their brains.
+    assert!(s.robots().values().all(|r| *r == design));
+}
+
+#[test]
 fn step_by_step_driving_saves_and_resumes_mid_round_exactly() {
     let (whole, _) = run_search(2, 4, reinforcement());
     let mut s = Search::new("s", robot("rover"), config(reinforcement()), search_config(), vec![], test_mutate).unwrap();

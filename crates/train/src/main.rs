@@ -1027,7 +1027,7 @@ tobor-train search: a body search (evolving bodies, stage 2)
 
 USAGE:
   tobor-train search --robot ROBOT.json --rounds N --out DIR [options]
-  tobor-train search --resume DIR --rounds N [--demo-changes]
+  tobor-train search --resume DIR --rounds N [--demo-changes | --copies-only]
 
 OPTIONS:
   --robot PATH          the design (body 0)
@@ -1047,6 +1047,9 @@ OPTIONS:
   --demo-changes        make bodies with a small stand-in change function (a sensor, a bone
                         on a servo, a thicker part) instead of tobor_morph's; for trying the
                         loop, not for real searches
+  --copies-only         every child is an unchanged copy of its parent's body (brain inherited,
+                        trained on): measures selection among brains without any body change;
+                        experimental, give it again when resuming
 
 OUTPUT (in the search's folder):
   search.json           everything needed to resume (summary, every body's robot, living trainers)
@@ -1058,7 +1061,7 @@ OUTPUT (in the search's folder):
 ";
 
 fn search_main(argv: Vec<String>) {
-    use tobor_train::search::{Search, SearchCheckpoint, demo_mutate};
+    use tobor_train::search::{Search, SearchCheckpoint, copy_mutate, demo_mutate};
     use tobor_train::search_page::{change_words, search_html};
     let mut robot_path: Option<PathBuf> = None;
     let mut courses_dir: Option<PathBuf> = None;
@@ -1069,6 +1072,7 @@ fn search_main(argv: Vec<String>) {
     let mut resume: Option<PathBuf> = None;
     let mut threads: Option<usize> = None;
     let mut demo = false;
+    let mut copies = false;
     let mut it = argv.into_iter();
     while let Some(flag) = it.next() {
         let mut val = || it.next().unwrap_or_else(|| die(format!("{flag} needs a value")));
@@ -1105,6 +1109,7 @@ fn search_main(argv: Vec<String>) {
             "--resume" => resume = Some(val().into()),
             "--threads" => threads = Some(val().parse().unwrap_or_else(|_| die("bad --threads"))),
             "--demo-changes" => demo = true,
+            "--copies-only" => copies = true,
             other => die(format!("unknown option {other} (see search --help)")),
         }
     }
@@ -1115,7 +1120,17 @@ fn search_main(argv: Vec<String>) {
             .unwrap_or_else(|e| die(format!("cannot start thread pool: {e}")));
     }
     let rounds = rounds.unwrap_or_else(|| die("--rounds is required (see search --help)"));
-    let mutate: tobor_train::search::MutateFn = if demo { demo_mutate } else { tobor_morph::structure::mutate };
+    if demo && copies {
+        die("--demo-changes and --copies-only exclude each other");
+    }
+    let mutate: tobor_train::search::MutateFn = if demo {
+        demo_mutate
+    } else if copies {
+        eprintln!("experimental: every child is an unchanged copy of its parent's body");
+        copy_mutate
+    } else {
+        tobor_morph::structure::mutate
+    };
     let body_dir = |dir: &Path, id: u32| dir.join("bodies").join(format!("body-{id:03}"));
 
     let (mut search, dir) = if let Some(dir) = resume {

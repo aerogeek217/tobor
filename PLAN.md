@@ -1534,3 +1534,46 @@ were not checked. Both are existing settings (`courses_per_gen`,
 `learner.settings.attempts`); no new setting was built. At this round
 count the Walker's misses are not a matter of practice per course or of
 the perturbation: what it fails sometimes, it fails at random.
+
+**Step 5: the body search compared fairly (measured; no lead that
+survives).** Body searches with the step-by-step learner, seeds 1–8 of the
+Walker (10 rounds) and the dog (6 rounds), default settings (6 bodies, 50
+rounds of training per body per search round, grace 2, 9 tries), each
+selecting on its own validation courses so that the standard test is held
+out; seeds 1–2 are the earlier searches (round 1 reproduced exactly with
+the current trainer). At the last round the design and the best changed
+body by the search's own comparison were scored on the standard test (all
+at the design's scale, as every body is pinned to it) and over 24 tries;
+both lines are at the same training age (500 and 300 rounds).
+
+| Standard test, 5 tries | Design, mean ± sd | Best changed body | Changed − design, mean ± sd | Changed wins | 24 tries: changed − design |
+|---|---|---|---|---|---|
+| Walker | 18.0 ± 2.0 | 20.1 ± 2.0 | +2.1 ± 2.2 | 6 of 8 | +2.1 ± 2.4 |
+| Dog | 24.2 ± 0.6 | 25.4 ± 0.9 | +1.1 ± 1.0 | 6 of 8 (2 ties) | +1.0 ± 0.9 |
+
+On the Walker the differences per seed run from −1.0 to +5.6; the largest
+is seed 6, where the design had learned nothing by round 50 (0 of 32 at
+the first comparison, reproduced on a rerun) and stayed behind. The mean is
+under its spread, so there is no lead by the rule. On the dog the lead
+passes the rule, so stage B took it apart. *Selection alone*: the same eight
+dog searches with every child an unchanged copy of its parent's body
+(`tobor-train search --copies-only`, experimental) give +0.2 ± 0.7 for the
+best copy against the design (+0.2 ± 0.4 over 24 tries). A copy bred from
+an untrained design trains exactly as the design does (same seeds); one
+bred later differs only because its optimiser restarts. So the changed
+bodies beat the best copy by +0.9 ± 0.7 per seed. *Size*: four of the eight
+dog winners are 15–16 % taller than the design on terrain sized to the
+design; they gain +1.4 against +0.85 for the four of the design's height
+(correlation of gain with height 0.3). *Equal compute*: a search spends six
+bodies' training, 3000 rounds on the Walker and 1800 on the dog. The design
+trained alone for that long scores 20.6 ± 1.8 (Walker, the hour-long runs at
+round 3022) and 24.9 ± 0.8 (dog, the three M1 runs continued to round 1800),
+against 20.1 ± 2.0 and 25.4 ± 0.9 for the search's winners. The Walker's
+winners are no better than the design given the same compute; the dog's
+are 0.5 better, inside the spread. So a body search finds dog bodies that
+beat the design at the same training age by about a course, not through
+selection among brains. Part of that goes with being taller, and none of it
+beats spending the same compute on the design. Not measured: the winning
+bodies trained on for as long as the design alone, which is what would show
+whether they are better bodies or only quicker to train. Nothing is built
+for this step.

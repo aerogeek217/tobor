@@ -481,6 +481,18 @@ impl Search {
     }
 }
 
+/// An experimental change function for measuring selection alone: every
+/// child is an unchanged copy of its parent's body (no changes listed). The
+/// child still inherits its parent's brain and trains on, competes and is
+/// retired like any body, so a search with it measures what choosing among
+/// brains gives without any change of body. Not for real searches.
+pub fn copy_mutate(_design: &RobotSpec, body: &RobotSpec, _config: &BodySearchConfig, _seed: u64) -> Option<Mutation> {
+    Some(Mutation {
+        robot: body.clone(),
+        changes: Vec::new(),
+    })
+}
+
 /// A stand-in change function for trying the search before
 /// `tobor_morph::structure::mutate` exists: by the seed, one of a new
 /// rangefinder on the core (`sensors`), a new bone on a new servo standing
