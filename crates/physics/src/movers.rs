@@ -23,7 +23,7 @@
 //! both is a ball; such boxes are simulated as those shapes.
 
 use crate::math::{Vec2, point_segment};
-use crate::model::{ModelError, Shape};
+use crate::model::{ModelError, Shape, far_anchor, hinged_inertia};
 use crate::poly::{Poly, collide_ball_box, collide_polys, ray_box};
 
 /// The shape of a moving part, in course space.
@@ -226,6 +226,8 @@ pub(crate) struct MoverStatic {
     pub extent: f32,
     /// Hinge: pivot relative to the centre of mass, body frame.
     pub pin: Vec2,
+    /// Hinge: see [`crate::model::far_anchor`].
+    pub far_pin: bool,
     pub lo: f32,
     pub hi: f32,
     pub has_limit: bool,
@@ -312,6 +314,7 @@ impl MoverSet {
                 (0.0, 0.0)
             } else {
                 let (mass, inertia) = d.shape.mass_properties(density);
+                let inertia = hinged_inertia(mass, inertia, pin);
                 (1.0 / mass, if inertia > 0.0 { 1.0 / inertia } else { 0.0 })
             };
             let (lo, hi) = limits.unwrap_or((0.0, 0.0));
@@ -330,6 +333,7 @@ impl MoverSet {
                 ax,
                 extent,
                 pin,
+                far_pin: kind == Kind::Hinge && far_anchor(0.0, 0.0, inv_mass, inv_inertia, Vec2::ZERO, pin),
                 lo,
                 hi,
                 has_limit: limits.is_some(),

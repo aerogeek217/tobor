@@ -143,8 +143,10 @@ struct JointDyn {
     rb0: Vec2,
     dc: Vec2,
     axial_mass: f32,
-    /// Inverse of the point constraint's 2×2 effective mass matrix (from
-    /// the step-start anchors): `[i11, i12, i22]`.
+    /// Inverse of the point constraint's 2×2 effective mass matrix:
+    /// `[i11, i12, i22]`. From the step-start anchors, except for a far
+    /// anchor ([`crate::model::far_anchor`]), where it follows the current
+    /// ones.
     kinv: [f32; 3],
     spring_bias_rate: f32,
     spring_mass_scale: f32,
@@ -1063,6 +1065,20 @@ fn collide_movers(mv: &mut MoverWorld, m: &RobotModel, t: &Terrain, st: &mut Sta
     st.touching |= mv.touching;
 }
 
+/// Inverse of the 2×2 effective mass matrix of a point constraint between
+/// two bodies with anchors `ra`, `rb` (from their centres of mass, world
+/// frame): `[i11, i12, i22]`.
+#[inline(always)]
+fn point_kinv(a: InvMass, b: InvMass, ra: Vec2, rb: Vec2) -> [f32; 3] {
+    let (ma, ia, mb, ib) = (a.m, a.i, b.m, b.i);
+    let k11 = ma + mb + ra.y * ra.y * ia + rb.y * rb.y * ib;
+    let k12 = -ra.y * ra.x * ia - rb.y * rb.x * ib;
+    let k22 = ma + mb + ra.x * ra.x * ia + rb.x * rb.x * ib;
+    let det = k11 * k22 - k12 * k12;
+    let inv = if det != 0.0 { 1.0 / det } else { 0.0 };
+    [inv * k22, -inv * k12, inv * k11]
+}
+
 fn prepare(m: &RobotModel, t: &Terrain, st: &mut State, h: f32) {
     // Warm-start impulses scale with the sub-step length.
     let ratio = if st.last_h > 0.0 { h / st.last_h } else { 1.0 };
@@ -1102,16 +1118,7 @@ fn prepare(m: &RobotModel, t: &Terrain, st: &mut State, h: f32) {
         jd.rb = jd.rb0;
         jd.dc = pb.c - pa.c;
         jd.axial_mass = if ka > 0.0 { 1.0 / ka } else { 0.0 };
-        {
-            let (ra, rb) = (jd.ra0, jd.rb0);
-            let (ma, ia, mb, ib) = (st.inv[js.a].m, st.inv[js.a].i, st.inv[js.b].m, st.inv[js.b].i);
-            let k11 = ma + mb + ra.y * ra.y * ia + rb.y * rb.y * ib;
-            let k12 = -ra.y * ra.x * ia - rb.y * rb.x * ib;
-            let k22 = ma + mb + ra.x * ra.x * ia + rb.x * rb.x * ib;
-            let det = k11 * k22 - k12 * k12;
-            let inv = if det != 0.0 { 1.0 / det } else { 0.0 };
-            jd.kinv = [inv * k22, -inv * k12, inv * k11];
-        }
+        jd.kinv = point_kinv(st.inv[js.a], st.inv[js.b], jd.ra0, jd.rb0);
         jd.spring_bias_rate = 0.0;
         jd.spring_mass_scale = 0.0;
         jd.spring_impulse_scale = 0.0;
@@ -1268,7 +1275,8 @@ fn solve_joints<const USE_BIAS: bool>(m: &RobotModel, st: &mut State, inv_h: f32
         }
 
         // Point constraint (soft position bias in the solve pass, rigid in
-        // relax; effective mass from the step-start anchors).
+        // relax; effective mass from the step-start anchors, or the current
+        // ones for a far anchor).
         {
             let da = st.delta[a];
             let db = st.delta[b];
@@ -1423,6 +1431,9 @@ fn integrate_positions(m: &RobotModel, st: &mut State, h: f32) {
         jd.angle += h * (st.vel[b].w - st.vel[a].w);
         jd.ra = st.delta[a].dq.rotate(jd.ra0);
         jd.rb = st.delta[b].dq.rotate(jd.rb0);
+        if js.far_anchor {
+            jd.kinv = point_kinv(st.inv[a], st.inv[b], jd.ra, jd.rb);
+        }
     }
 }
 

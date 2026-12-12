@@ -79,7 +79,14 @@
 //! Joints are visited in an order where consecutive joints share no body
 //! when possible, so the CPU can overlap their dependency chains; the point
 //! constraint's effective mass is factored once per step from the
-//! step-start anchors.
+//! step-start anchors. The exception is a hinge far from the centre of
+//! mass of a body with little rotational inertia of its own (a small
+//! weight on a long rod, in a robot or as a hinged course part): that
+//! constraint is much stiffer across the rod than along it, in a direction
+//! that turns with the rod, so its effective mass is factored again every
+//! sub-step; and the body's inertia is taken to be at least 1/10 000 of
+//! that of its mass about the hinge, which keeps the factoring within
+//! single precision.
 //!
 //! Positions advance as deltas from the step start; constraint anchors are
 //! rotated by the delta rotation, contact separations are updated from the

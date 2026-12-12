@@ -458,3 +458,71 @@ fn unwrapped_limits_beyond_a_full_turn_are_enforced() {
     }
     assert!((w.joint_angle(0) - 6.0).abs() < 0.02, "{}", w.joint_angle(0));
 }
+
+/// A heavy base and a small, light ball on a servo whose hinge is `arm`
+/// metres from the ball (a weightless rod).
+fn ball_on_a_rod(radius: f32, arm: f32, torque: f32) -> Rig {
+    let spec = spec_from(&format!(
+        r#"{{
+        "id": "rod", "name": "rod", "core": 1,
+        "parts": [
+          {{ "id": 1, "shape": {{ "type": "capsule", "a": {{ "x": -0.5, "y": 0.6 }}, "b": {{ "x": 0.5, "y": 0.6 }}, "radius": 0.15 }}, "density": 100, "friction": 1.0, "fragile": false }},
+          {{ "id": 2, "shape": {{ "type": "circle", "center": {{ "x": {arm}, "y": 0.6 }}, "radius": {radius} }}, "density": 40, "friction": 1.0, "fragile": false }}
+        ],
+        "joints": [
+          {{ "id": 1, "a": 1, "b": 2, "anchor": {{ "x": 0.0, "y": 0.6 }}, "limits": {{ "min": -1.5, "max": 1.5 }}, "motor": {{ "type": "servo", "max_torque": {torque}, "max_speed": 8 }} }}
+        ],
+        "sensors": []
+    }}"#
+    ));
+    assert!(!tobor_model::has_errors(&tobor_model::validate_robot(&spec)), "a valid robot");
+    Rig::new(&spec, &flat_course(-20.0, 20.0, 0.0, 0.0, 8.0))
+}
+
+#[test]
+fn a_small_part_hinged_far_from_itself_stays_finite() {
+    // The ball's own inertia is tens to thousands of times smaller than
+    // that of its mass about the hinge, so the point constraint is far
+    // stiffer across the rod than along it, and that direction turns with
+    // the rod as the servo swings it: an effective mass taken once per
+    // step went unstable within a quarter of a second.
+    let rods = [(0.05f32, 0.25f32, 80.0f32), (0.05, 0.4, 80.0), (0.05, 1.5, 80.0), (0.02, 0.4, 300.0), (0.01, 19.0, 300.0)];
+    for (radius, arm, torque) in rods {
+        let rig = ball_on_a_rod(radius, arm, torque);
+        for seed in 1..=8u64 {
+            let mut w = rig.world();
+            let mut policy = RandomPolicy::new(seed, 5);
+            let mut actions = [0.0f32];
+            for k in 0..600 {
+                policy.act(&mut actions);
+                tick(&mut w, &rig.spec, &actions);
+                assert!(w.is_finite(), "radius {radius}, arm {arm}, seed {seed}: not finite at tick {k}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_small_part_hinged_far_from_itself_goes_where_its_servo_sends_it() {
+    // The same ball on a servo that is not slammed about ends where it is
+    // sent. The hinge is softer than one inside its parts: the motor turns
+    // the ball, whose own inertia is tiny, and the hinge then has to drag
+    // its mass along, so it gives on the way and sags a little at rest.
+    let rig = ball_on_a_rod(0.05, 0.4, 5.0);
+    let mut w = rig.world();
+    let mut worst = 0.0f32;
+    for k in 0..240 {
+        tick(&mut w, &rig.spec, &[0.6]);
+        assert!(w.is_finite(), "tick {k}");
+        worst = worst.max(w.joint_separation(0));
+    }
+    assert!(worst < 0.1, "stays near its hinge on the way: {worst} m apart at worst");
+    assert!(w.joint_separation(0) < 0.02, "and at rest: {}", w.joint_separation(0));
+    assert!((w.joint_angle(0) - 0.9).abs() < 0.01, "turned to its target: {}", w.joint_angle(0));
+    assert!(w.joint_speed(0).abs() < 0.01 && w.linear_velocity(1).length() < 0.01, "at rest");
+    // The ball is where the rod puts it: 0.4 m from the hinge, 0.9 rad up.
+    let rod = w.body_center(1) - w.body_point(0, v(0.0, 0.6));
+    assert!((rod.length() - 0.4).abs() < 0.005, "rod {rod:?}");
+    let up = rod.y.atan2(rod.x) - w.body_angle(0);
+    assert!((up - 0.9).abs() < 0.05, "rod at {up}");
+}
