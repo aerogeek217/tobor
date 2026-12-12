@@ -5,7 +5,7 @@ import type { Backend } from "../../api/backend";
 import { presetRobots } from "../../api/presets";
 import { FALLBACK_TRAIN_DEFAULTS } from "./configForm";
 import { FALLBACK_SEARCH_DEFAULTS } from "./searchModel";
-import { connectSearchSync, createSearchStore } from "./searchStore";
+import { connectSearchSync, createSearchStore, nextBody } from "./searchStore";
 
 class FakeSocket implements SocketLike {
   binaryType = "blob";
@@ -172,5 +172,77 @@ describe("search sync", () => {
     t.sock.push({ type: "error", message: "Run r1 is running; stop it before starting a body search", request_id: null, issues: [] });
     expect(t.store.getState().pending).toBeNull();
     expect(t.store.getState().startError?.message).toMatch(/stop it/);
+  });
+});
+
+describe("Live in a search", () => {
+  const open = async (i: SearchInfo) => {
+    const t = setup([i]);
+    t.details.set("s1", detail(i));
+    await t.sync.refresh();
+    t.sync.select("s1");
+    await flush();
+    return t;
+  };
+
+  it("opens a running search on the body in training, live", async () => {
+    const t = await open(info({ training: 1 }));
+    expect(t.store.getState().body).toBe(1);
+    expect(t.store.getState().live).toBe(true);
+    expect(t.selected.at(-1)).toBe("s1-body1");
+    expect(nextBody(t.store.getState())).toBeNull();
+  });
+
+  it("moves on with the search from body to body", async () => {
+    const t = await open(info({ training: 0 }));
+    expect(t.store.getState().body).toBe(0);
+    // Between two bodies there is nothing to move on to.
+    t.sock.push({ type: "search_update", search: info({ training: null }) });
+    expect(nextBody(t.store.getState())).toBeNull();
+    expect(t.sync.followTraining()).toBe(false);
+    t.sock.push({ type: "search_update", search: info({ training: 1 }) });
+    expect(nextBody(t.store.getState())).toBe(1);
+    expect(t.sync.followTraining()).toBe(true);
+    expect(t.store.getState().body).toBe(1);
+    expect(t.store.getState().live).toBe(true);
+    expect(t.selected.at(-1)).toBe("s1-body1");
+  });
+
+  it("holds a body chosen by hand until Live is turned on again", async () => {
+    const t = await open(info({ training: 1 }));
+    t.sync.showBody(0);
+    expect(t.store.getState().body).toBe(0);
+    expect(t.store.getState().live).toBe(false);
+    expect(nextBody(t.store.getState())).toBeNull();
+    expect(t.sync.followTraining()).toBe(false);
+    expect(t.store.getState().body).toBe(0);
+    t.sync.setLive(true);
+    expect(nextBody(t.store.getState())).toBe(1);
+    // Choosing the body in training by hand is going live.
+    t.sync.setLive(false);
+    t.sync.showBody(1);
+    expect(t.store.getState().live).toBe(true);
+  });
+
+  it("opens a stopped search on its best body, not live, and goes live when it is resumed", async () => {
+    const stopped = info({ status: "stopped", round: 1, training: null, best: 1, best_completion: 0.6, design_completion: 0.5 });
+    const t = await open(stopped);
+    expect(t.store.getState().body).toBe(1);
+    expect(t.store.getState().live).toBe(false);
+    const resumed = { ...stopped, status: "running" as const, training: 0 };
+    t.details.set("s1", detail(resumed));
+    t.sock.push({ type: "search_update", search: resumed });
+    expect(t.store.getState().live).toBe(true);
+    expect(nextBody(t.store.getState())).toBe(0);
+    // The family tree fetched again keeps the body on screen and Live.
+    await new Promise((r) => setTimeout(r, 200));
+    expect(t.store.getState().body).toBe(1);
+    expect(t.store.getState().live).toBe(true);
+  });
+
+  it("does not move on to a body the loaded family tree does not have yet", async () => {
+    const t = await open(info({ training: 0 }));
+    t.sock.push({ type: "search_update", search: info({ training: 7 }) });
+    expect(nextBody(t.store.getState())).toBeNull();
   });
 });

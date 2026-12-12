@@ -72,6 +72,9 @@ export function TrainWorkspace() {
   const searchDetail = useSearch((s) => s.detail);
   const searchError = useSearch((s) => s.detailError);
   const searchInfo = useSearch((s) => s.searches.find((x) => x.id === s.selected) ?? null);
+  const searchLive = useSearch((s) => s.live);
+  // A body of the search on screen: Live is the search's, not the body's own.
+  const inSearch = selectedSearch !== null && !!run?.summary.search;
   const searches = useSearch((s) => s.searches);
 
   useEffect(() => {
@@ -119,6 +122,8 @@ export function TrainWorkspace() {
   useEffect(() => {
     const r = trainStore.getState().run?.detail;
     if (r) openRunInArena(r);
+    // A body of a search: live when the search is followed, held when the body was chosen by hand.
+    if (r?.summary.search && searchStore.getState().selected !== null) useArena.getState().set({ follow: searchStore.getState().live });
     replayClient();
     const b = useTryAll.getState().batch;
     if (b && b.sessionId !== runId) cancelBatch();
@@ -126,17 +131,25 @@ export function TrainWorkspace() {
 
   // Training again: go live (the next brain plays when the replay on screen ends).
   useEffect(() => {
+    if (inSearch) return;
     if (status === "running" && useArena.getState().generation === null) useArena.getState().set({ follow: true });
-  }, [status]);
+  }, [status, inSearch]);
+  // In a search the arena's Live is the search's: on, it follows the body in training.
+  useEffect(() => {
+    if (inSearch) useArena.getState().set({ follow: searchLive });
+  }, [inSearch, searchLive]);
 
   // A newer brain while live, training stopped while live (the final brain),
-  // or the brain rolled back (server restarted after a crash): the arena
-  // moves on when the replay on screen ends, or at once if it already has.
+  // the brain rolled back (server restarted after a crash), or a search that
+  // moved on to its next body while live: the arena moves on when the replay
+  // on screen ends, or at once if it already has.
   const runGen = run?.summary.generation ?? null;
   const lastCheckpoint = run?.summary.last_checkpoint ?? null;
+  const searchTraining = searchInfo?.training ?? null;
+  const searchStatus = searchInfo?.status ?? null;
   useEffect(() => {
     trainArena.onRunChanged();
-  }, [status, lastCheckpoint, runGen]);
+  }, [status, lastCheckpoint, runGen, runId, searchTraining, searchStatus, searchDetail, searchLive]);
 
   // K toggles playback.
   useEffect(() => {

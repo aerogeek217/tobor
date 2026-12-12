@@ -59,7 +59,9 @@ its brains, and a course. The choices are remembered between visits.
    chip in Play, the timeline in Lab) to hold and watch that one while
    training carries on, and "Newest" to follow again. "Try them all" in the
    course picker runs the brain on every saved course and writes each result
-   onto its tile.
+   onto its tile. A body search trains one body at a time; while it runs, the
+   arena follows the body in training from one to the next. Choose a body in
+   the family tree to hold on it, and switch Live on to follow again.
 
 The Play | Lab switch in the top bar chooses the view. Play is for
 watching and deciding what to do next: a large arena, how many new courses

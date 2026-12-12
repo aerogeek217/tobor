@@ -9,7 +9,7 @@ import { useStore } from "zustand";
 import type { AdoptResponse, BodySearchConfig, Issue, SearchDetail, SearchInfo, TrainConfig } from "../../api/types";
 import type { Backend, BackendError } from "../../api/backend";
 import type { SyncTransport } from "./trainStore";
-import { FALLBACK_SEARCH_DEFAULTS, copySearch, searchSetSize } from "./searchModel";
+import { FALLBACK_SEARCH_DEFAULTS, bodyToFollow, copySearch, searchSetSize } from "./searchModel";
 
 export interface SearchState {
   searches: SearchInfo[];
@@ -22,6 +22,11 @@ export interface SearchState {
   detailError: string | null;
   /** The body chosen in the selected search. */
   body: number | null;
+  /**
+   * Live: the body on screen is the one in training, and the view moves on
+   * with the search. Off once another body is chosen by hand.
+   */
+  live: boolean;
   /** Validation set size per search id, learned from its detail (for leads in courses). */
   sizes: Record<string, number>;
   defaults: BodySearchConfig | null;
@@ -44,6 +49,7 @@ export function createSearchStore(): SearchStore {
     detailLoading: false,
     detailError: null,
     body: null,
+    live: false,
     sizes: {},
     defaults: null,
     defaultsFromServer: false,
@@ -51,6 +57,13 @@ export function createSearchStore(): SearchStore {
     startError: null,
     set: (p) => set(p),
   }));
+}
+
+/** With Live on: the body the selected search has moved on to, if it is not the one on screen. */
+export function nextBody(s: Pick<SearchState, "live" | "selected" | "detail" | "body" | "searches">): number | null {
+  if (s.selected === null || !s.detail) return null;
+  const info = s.searches.find((x) => x.id === s.selected) ?? s.detail.info;
+  return bodyToFollow({ live: s.live, shown: s.body, info, known: s.detail.bodies.map((b) => b.variant) });
 }
 
 export function upsertSearch(list: SearchInfo[], s: SearchInfo): SearchInfo[] {
@@ -110,10 +123,16 @@ export function connectSearchSync(store: SearchStore, t: SyncTransport, getBacke
     }
   };
 
-  const showBody = (id: number | null) => {
+  /**
+   * Show a body. Chosen by hand (no `live`), Live stays on only when it is
+   * the body in training: any other body is held until Live is turned on.
+   */
+  const showBody = (id: number | null, live?: boolean) => {
     const d = get().detail;
     const body = d && id !== null ? d.bodies.find((b) => b.variant === id) : undefined;
-    set({ body: body ? id : null });
+    const info = get().searches.find((s) => s.id === get().selected) ?? d?.info;
+    const inTraining = !!body && !!info && info.status !== "stopped" && info.training === id;
+    set({ body: body ? id : null, live: !!body && (live ?? inTraining) });
     hooks.selectRun(body ? body.run_id : null);
   };
 
@@ -129,12 +148,16 @@ export function connectSearchSync(store: SearchStore, t: SyncTransport, getBacke
       learnSize(d);
       set({ detail: d, detailLoading: false, searches: upsertSearch(get().searches, d.info) });
       const cur = get().body;
-      const want = keepBody && cur !== null && d.bodies.some((x) => x.variant === cur) ? cur : (d.info.best ?? 0);
-      if (want !== cur || !had) showBody(want);
+      const keep = keepBody && cur !== null && d.bodies.some((x) => x.variant === cur);
+      // A search just opened is live while it searches: it shows the body
+      // in training. Not searching (or between two bodies): its best body.
+      const searching = d.info.status !== "stopped";
+      const want = keep ? cur : !keepBody && searching && d.info.training !== null ? d.info.training : (d.info.best ?? 0);
+      if (want !== cur || !had) showBody(want, keepBody ? get().live : searching);
     } catch (e) {
       if (seq !== detailSeq || get().selected !== id) return;
       if ((e as BackendError).status === 404) {
-        set({ searches: get().searches.filter((s) => s.id !== id), selected: null, detail: null, body: null, detailLoading: false });
+        set({ searches: get().searches.filter((s) => s.id !== id), selected: null, detail: null, body: null, live: false, detailLoading: false });
         return;
       }
       set({ detailLoading: false, detailError: (e as Error).message });
@@ -143,7 +166,7 @@ export function connectSearchSync(store: SearchStore, t: SyncTransport, getBacke
 
   const select = (id: string | null) => {
     if (id === get().selected && (id === null || get().detail)) return;
-    set({ selected: id, detail: null, body: null, detailError: null });
+    set({ selected: id, detail: null, body: null, live: false, detailError: null });
     if (id) void loadDetail(id, false);
   };
 
@@ -167,6 +190,8 @@ export function connectSearchSync(store: SearchStore, t: SyncTransport, getBacke
       return;
     }
     if (get().selected !== info.id) return;
+    // Resumed: follow the training again.
+    if (prev && prev.status === "stopped" && info.status !== "stopped") set({ live: true });
     const d = get().detail;
     // A finished comparison (new family tree), new bodies, or a status change: fetch the detail again.
     if (!d || !prev || prev.round !== info.round || prev.bodies !== info.bodies || prev.status !== info.status || d.info.round !== info.round) scheduleReload(info.id);
@@ -229,6 +254,15 @@ export function connectSearchSync(store: SearchStore, t: SyncTransport, getBacke
     loadDetail,
     select,
     showBody,
+    /** Live on or off: on, the view moves on with the search; off, it holds the body shown. */
+    setLive: (on: boolean) => set({ live: on }),
+    /** Live: show the body the search trains now, if it is not the one shown. True when it moved on. */
+    followTraining(): boolean {
+      const next = nextBody(get());
+      if (next === null) return false;
+      showBody(next, true);
+      return true;
+    },
     loadDefaults,
     stopAndWait,
     start(robotId: string, config: TrainConfig, search: BodySearchConfig, rounds: number | null): boolean {
@@ -254,7 +288,7 @@ export function connectSearchSync(store: SearchStore, t: SyncTransport, getBacke
       }
       set({ searches: get().searches.filter((s) => s.id !== id) });
       if (get().selected === id) {
-        set({ selected: null, detail: null, body: null });
+        set({ selected: null, detail: null, body: null, live: false });
         hooks.selectRun(null);
       }
       return null;

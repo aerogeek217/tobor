@@ -2964,6 +2964,14 @@ input[type="range"] {
   padding: 4px 12px;
   border-bottom: 1px solid var(--line);
   background: var(--panel);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+}
+.search-watch .btn {
+  flex: none;
+  white-space: nowrap;
 }
 .rh-rounds {
   display: inline-flex;
@@ -3063,4 +3071,8 @@ input[type="range"] {
 .tree-badge.lead {
   color: var(--ok);
   border-color: rgba(107, 212, 154, 0.4);
+}
+.tree-badge.now {
+  color: var(--accent);
+  border-color: var(--accent);
 }

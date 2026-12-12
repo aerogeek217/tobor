@@ -17,9 +17,9 @@ import { BudgetMeter, limitText } from "./BodySummary";
 import { LearnerTag, PauseGlyph, Stat } from "./TrainPanels";
 import { activeRun, trainStore, useTrain } from "./trainStore";
 import { upsertSummary } from "./runModel";
-import { useSearch } from "./searchStore";
+import { nextBody, useSearch } from "./searchStore";
 import { getSearchSync, getTrainSync } from "./sync";
-import { ArenaCanvas, PlaybackBar } from "./Arena";
+import { ArenaCanvas, PlaybackBar, type LiveControl } from "./Arena";
 import {
   activeSearch,
   bodyName,
@@ -38,6 +38,7 @@ import {
   searchSetSize,
   searchStatusText,
   treeLayout,
+  watchLine,
 } from "./searchModel";
 
 /**
@@ -324,9 +325,22 @@ function colTitle(key: number): string {
 }
 
 /** Every body drawn small, in columns by when it was made, with lines from parent to child. */
-export function FamilyTree({ detail, chosen, onChoose }: { detail: SearchDetail; chosen: number | null; onChoose(id: number): void }) {
+export function FamilyTree({ detail, chosen, training = null, onChoose }: { detail: SearchDetail; chosen: number | null; training?: number | null; onChoose(id: number): void }) {
   const variants = detail.summary.variants;
   const layout = useMemo(() => treeLayout(variants), [variants]);
+  // The chosen body stays in view: Live moves it from body to body.
+  const scroller = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = scroller.current;
+    const node = chosen !== null ? layout.nodes.find((x) => x.id === chosen) : undefined;
+    if (!el || !node) return;
+    const x = node.col * COL_W;
+    const y = HEAD_H + node.row * ROW_H;
+    if (y - HEAD_H < el.scrollTop) el.scrollTop = y - HEAD_H;
+    else if (y + CARD_H > el.scrollTop + el.clientHeight) el.scrollTop = y + CARD_H - el.clientHeight;
+    if (x < el.scrollLeft) el.scrollLeft = x;
+    else if (x + CARD_W > el.scrollLeft + el.clientWidth) el.scrollLeft = x + CARD_W - el.clientWidth;
+  }, [chosen, layout]);
   const byId = useMemo(() => new Map(variants.map((v) => [v.id, v])), [variants]);
   const robots = useMemo(() => new Map(detail.bodies.map((b) => [b.variant, b.robot])), [detail.bodies]);
   const n = searchSetSize(detail.summary);
@@ -349,7 +363,7 @@ export function FamilyTree({ detail, chosen, onChoose }: { detail: SearchDetail;
           {detail.info.living} living · {variants.length} made
         </span>
       </div>
-      <div className="tree-scroll">
+      <div className="tree-scroll" ref={scroller}>
         <div className="tree" style={{ width: w, height: h }}>
           <svg width={w} height={h} className="tree-lines">
             {layout.edges.map((e) => {
@@ -381,6 +395,7 @@ export function FamilyTree({ detail, chosen, onChoose }: { detail: SearchDetail;
                   <span className="tree-name">
                     {v.id === 0 ? "Your design" : `Body ${v.id}`}
                     {best === v.id && <span className="tree-badge lead">best</span>}
+                    {training === v.id && <span className="tree-badge now">training</span>}
                   </span>
                   <span className="tree-change">{changesShort(v.changes)}</span>
                   <span className="tree-score mono">{s && n !== null ? `${coursesText(inCourses(s.score.completion, n))} of ${n}` : "not compared yet"}</span>
@@ -575,9 +590,22 @@ function AdoptBody({ detail, id }: { detail: SearchDetail; id: number }) {
 
 // ---------------------------------------------------------------- the stage
 
+/** A search's Live: it follows the search from body to body. */
+const SEARCH_LIVE: LiveControl = {
+  offered: true,
+  onSwitch: (on) => getSearchSync().setLive(on),
+  tipOn: "Live: shows the body that is training now, with its newest brain. Each attempt plays to its end, then the newest plays next. Click to stay on the body shown.",
+  tipOff: "Live: show the body that is training now, with its newest brain. Each attempt plays to its end, then the newest plays next.",
+};
+const SEARCH_NOT_LIVE: LiveControl = { ...SEARCH_LIVE, offered: false };
+
 /** The Train tab's main area while a search is selected. */
 export function SearchStage({ detail }: { detail: SearchDetail }) {
   const chosen = useSearch((x) => x.body);
+  const live = useSearch((x) => x.live);
+  const info = useSearch((x) => x.searches.find((s) => s.id === detail.info.id)) ?? detail.info;
+  const training = useSteadyTraining(info);
+  const next = useSearch(nextBody);
   const runData = useTrain((x) => x.run);
   const body = chosen !== null ? detail.bodies.find((b) => b.variant === chosen) : undefined;
   const run = runData && body && runData.detail.summary.id === body.run_id ? runData.detail : null;
@@ -585,13 +613,21 @@ export function SearchStage({ detail }: { detail: SearchDetail }) {
     <>
       <SearchHeader detail={detail} />
       <div className="search-watch note">
-        {chosen === null ? "Choose a body in the family tree to watch it." : `Watching ${bodyNameLower(chosen)}: attempts by its own brain, as for any brain.`}
+        <span>{watchLine({ chosen, status: info.status, training, live })}</span>
+        {/* Live waits for the attempt on screen to end: the way out of a long one. */}
+        {next !== null && (
+          <button type="button" className="btn small ghost" onClick={() => getSearchSync().followTraining()}>
+            Show {bodyNameLower(next)} now
+          </button>
+        )}
       </div>
-      <div className="arena">{run ? <ArenaCanvas robot={run.robot} runId={run.summary.id} status={run.summary.status} /> : <div className="chart-empty">Loading the body…</div>}</div>
+      <div className="arena">
+        {run ? <ArenaCanvas robot={run.robot} runId={run.summary.id} status={run.summary.status} live={info.status === "stopped" ? SEARCH_NOT_LIVE : SEARCH_LIVE} /> : <div className="chart-empty">Loading the body…</div>}
+      </div>
       <PlaybackBar />
       <div className="charts search-bottom">
         <SearchChart detail={detail} />
-        <FamilyTree detail={detail} chosen={chosen} onChoose={(id) => getSearchSync().showBody(id)} />
+        <FamilyTree detail={detail} chosen={chosen} training={training} onChoose={(id) => getSearchSync().showBody(id)} />
       </div>
     </>
   );

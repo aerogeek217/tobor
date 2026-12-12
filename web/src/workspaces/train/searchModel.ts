@@ -110,6 +110,35 @@ export function searchStatusText(s: Pick<SearchInfo, "status" | "training">): st
   return s.training !== null ? `Training ${bodyNameLower(s.training)}` : "Comparing the bodies";
 }
 
+/**
+ * Live in a search: the body to move on to, when the search trains another
+ * body than the one on screen. Null when there is nothing to move on to
+ * (Live off, not searching, between two bodies, or that body is not in the
+ * loaded family tree yet).
+ */
+export function bodyToFollow(p: { live: boolean; shown: number | null; info: Pick<SearchInfo, "status" | "training"> | null | undefined; known: readonly number[] }): number | null {
+  if (!p.live || !p.info || p.info.status === "stopped") return null;
+  const t = p.info.training;
+  if (t === null || t === p.shown || !p.known.includes(t)) return null;
+  return t;
+}
+
+/** The line above a search's arena: which body is on screen, and why that one. */
+export function watchLine(p: { chosen: number | null; status: SearchInfo["status"]; training: number | null; live: boolean }): string {
+  if (p.chosen === null) return "Choose a body in the family tree to watch it.";
+  const name = bodyNameLower(p.chosen);
+  if (p.status === "stopped") return `Watching ${name}: attempts by its own brain, as for any brain.`;
+  const paused = p.status === "paused";
+  const doing = paused ? "paused in its training" : "which is training now";
+  if (p.training === p.chosen) return p.live ? `Watching ${name}, ${doing}: attempts by its newest brain.` : `Holding on ${name}, ${doing}. Turn Live on to follow its newest brain.`;
+  if (p.live) {
+    if (p.training === null) return `Watching ${name} while the bodies are compared. The next body to train plays here.`;
+    return `Watching ${name} to the end of this attempt, then ${bodyNameLower(p.training)}, ${doing}.`;
+  }
+  if (p.training === null) return `Holding on ${name}. Turn Live on to follow the training.`;
+  return `Holding on ${name}. ${bodyName(p.training)} ${paused ? "is paused in its training" : "is training now"}: turn Live on to follow it.`;
+}
+
 /** The round being worked on (rounds completed + 1) while it runs; rounds completed when stopped. */
 export function roundText(s: Pick<SearchInfo, "status" | "round">): string {
   if (s.status === "stopped") return s.round === 0 ? "no round finished yet" : `${s.round} round${s.round === 1 ? "" : "s"} done`;

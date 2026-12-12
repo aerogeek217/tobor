@@ -58,11 +58,25 @@ function useTicker(hz: number, on = true) {
 // ---------------------------------------------------------------- canvas
 
 /**
+ * The Live switch when it is not the session's own: a body search offers it
+ * for as long as the search runs, and Live there follows the search from
+ * body to body. Keep the object stable (the canvas is memoised).
+ */
+export interface LiveControl {
+  /** Whether the switch is offered. */
+  offered: boolean;
+  /** Live was switched (the arena's own flag is already set). */
+  onSwitch(on: boolean): void;
+  tipOn: string;
+  tipOff: string;
+}
+
+/**
  * Memoised with narrow props so per-generation updates do not re-render it.
  * `simple` (Play): no view switch, arena tag, Live switch or gait notes;
  * the end card keeps its title, one line and Play again.
  */
-export const ArenaCanvas = memo(function ArenaCanvas({ robot, runId, status, simple = false }: { robot: RobotSpec; runId: string; status: RunStatus; simple?: boolean }) {
+export const ArenaCanvas = memo(function ArenaCanvas({ robot, runId, status, simple = false, live }: { robot: RobotSpec; runId: string; status: RunStatus; simple?: boolean; live?: LiveControl }) {
   const { useArena, clock, liveFrame, onPlaybackEnd, autoChangePending } = useArenaHandle();
   const replay = useArena((s) => s.replay);
   const followCam = useArena((s) => s.followCam);
@@ -223,7 +237,7 @@ export const ArenaCanvas = memo(function ArenaCanvas({ robot, runId, status, sim
       draw={draw}
       continuous
     >
-      {simple ? <SimpleOverlays followCam={followCam} /> : <ArenaOverlays training={status !== "stopped"} followCam={followCam} />}
+      {simple ? <SimpleOverlays followCam={followCam} /> : <ArenaOverlays training={live ? live.offered : status !== "stopped"} followCam={followCam} live={live} />}
     </WorldCanvas>
   );
 });
@@ -339,8 +353,11 @@ function SimpleOverlays({ followCam }: { followCam: boolean }) {
   );
 }
 
-function ArenaOverlays({ training, followCam }: { training: boolean; followCam: boolean }) {
-  const { useArena, updateArena, pickGeneration, useRunMeta } = useArenaHandle();
+const LIVE_TIP_ON = "Live: show the newest brain. Each attempt plays to its end, then the newest brain plays next. Click to stay on the generation shown.";
+const LIVE_TIP_OFF = "Live: show the newest brain. Each attempt plays to its end, then the newest brain plays next.";
+
+function ArenaOverlays({ training, followCam, live }: { training: boolean; followCam: boolean; live?: LiveControl }) {
+  const { useArena, updateArena, pickGeneration, useRunMeta, onRunChanged } = useArenaHandle();
   const meta = useRunMeta();
   const words = learnerWords(meta.learner);
   const newest = newestGeneration(meta.status, meta.generation, meta.lastCheckpoint);
@@ -403,13 +420,7 @@ function ArenaOverlays({ training, followCam }: { training: boolean; followCam: 
           {!loading && h && <NewerNote shown={h.generation} newest={newest} follow={follow} status={meta.status} />}
           {!loading && !follow && training && <ShowNewest />}
           {training && (
-            <Tip
-              text={
-                follow
-                  ? "Live: show the newest brain. Each attempt plays to its end, then the newest brain plays next. Click to stay on the generation shown."
-                  : "Live: show the newest brain. Each attempt plays to its end, then the newest brain plays next."
-              }
-            >
+            <Tip text={follow ? (live?.tipOn ?? LIVE_TIP_ON) : (live?.tipOff ?? LIVE_TIP_OFF)}>
               <button
                 className={`floating live-switch${follow ? " on" : ""}`}
                 role="switch"
@@ -418,6 +429,9 @@ function ArenaOverlays({ training, followCam }: { training: boolean; followCam: 
                   const on = !follow;
                   if (on) pickGeneration(null);
                   useArena.getState().set({ follow: on });
+                  live?.onSwitch(on);
+                  // What Live was waiting for may be due already (the attempt on screen has ended).
+                  if (on) onRunChanged();
                 }}
               >
                 <span className="live-track">

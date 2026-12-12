@@ -24,7 +24,7 @@ import { Icon } from "../../components/icons";
 
 /** "Brain activity": the network of the brain on screen, live with the replay. */
 export function BrainActivityPanel({ id = "train.brain" }: { id?: string }) {
-  const { useArena } = useArenaHandle();
+  const { useArena, updateArena } = useArenaHandle();
   const replay = useArena((s) => s.replay);
   const who = useArena((s) => s.who);
   const brain = replay?.header.brain ?? null;
@@ -37,7 +37,16 @@ export function BrainActivityPanel({ id = "train.brain" }: { id?: string }) {
       defaultOpen={false}
       tip="Each dot is a neuron, coloured by its value this frame (blue negative, orange positive); lines are the strongest connections. Hover a dot to see its connections and the joint or sensor it belongs to. Shown for the best brain only."
     >
-      {who === "swarm" ? <p className="panel-empty mono">best brain only</p> : <BrainView brain={brain} />}
+      {who === "swarm" ? (
+        <p className="panel-empty">
+          Shown for one brain at a time.{" "}
+          <button type="button" className="btn small ghost" onClick={() => updateArena({ who: "champion" })}>
+            Show the best brain
+          </button>
+        </p>
+      ) : (
+        <BrainView brain={brain} />
+      )}
     </Panel>
   );
 }

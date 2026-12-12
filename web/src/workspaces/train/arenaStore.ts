@@ -13,6 +13,8 @@ import { useApp, ws } from "../../state/appStore";
 import { PlaybackClock, replayDuration } from "./playback";
 import { ReplayClient, type Replay } from "./replay";
 import { trainStore, useTrain } from "./trainStore";
+import { nextBody, searchStore } from "./searchStore";
+import { getSearchSync } from "./sync";
 
 export type CourseChoice =
   | { kind: "library"; id: string }
@@ -94,7 +96,8 @@ export interface ArenaHandle {
   /**
    * True when an automatic change is waiting for the replay on screen to
    * end: Live and a newer brain exists, training stopped and the final brain
-   * is not the one shown, or the brain shown was rolled back.
+   * is not the one shown, the brain shown was rolled back, or (a body search)
+   * Live and the search trains another body than the one shown.
    */
   autoChangePending(): boolean;
   /** The replay on screen reached its end (or looped): make a waiting automatic change. */
@@ -112,7 +115,19 @@ export interface ArenaHandle {
   resetArenaForRun(run: RunDetail, course?: CourseChoice): void;
 }
 
-export function createArena(opts: { getRun: () => RunDetail | null; useRunMeta: () => RunMeta; idBase: number }): ArenaHandle {
+export interface ArenaOptions {
+  getRun: () => RunDetail | null;
+  useRunMeta: () => RunMeta;
+  idBase: number;
+  /**
+   * Another session to move on to (a body search, live: the body it trains
+   * now). Like every automatic change it waits for the replay on screen to
+   * end; `go` then opens that session, which resets the arena for it.
+   */
+  next?: { pending(): boolean; go(): void };
+}
+
+export function createArena(opts: ArenaOptions): ArenaHandle {
   const useArena = create<ArenaState>()((set) => ({
     course: null,
     who: "champion",
@@ -202,6 +217,7 @@ export function createArena(opts: { getRun: () => RunDetail | null; useRunMeta: 
     const a = useArena.getState();
     const run = opts.getRun();
     if (!run || !a.course) return false;
+    if (opts.next?.pending()) return true;
     const shown = a.replay?.header.generation ?? null;
     // The brain shown no longer exists (server restarted after a crash).
     if (shown !== null && shown > run.summary.generation) return true;
@@ -227,6 +243,11 @@ export function createArena(opts: { getRun: () => RunDetail | null; useRunMeta: 
     if (!autoChangePending()) return false;
     const a = useArena.getState();
     if (a.replay && !clock.ended) return true; // still playing: wait for its end
+    // Another session takes over (the next body of a search): open it.
+    if (opts.next?.pending()) {
+      opts.next.go();
+      return true;
+    }
     // A replay already on its way is shown when it arrives.
     if (replayClient().isLoading) return true;
     const run = opts.getRun();
@@ -308,6 +329,11 @@ export const trainArena = createArena({
     return { status, generation, lastCheckpoint, learner };
   },
   idBase: 1,
+  // A body search, live: move on to the body it trains now.
+  next: {
+    pending: () => nextBody(searchStore.getState()) !== null,
+    go: () => void getSearchSync().followTraining(),
+  },
 });
 
 /** Which arena the components below a provider drive (Train's by default). */

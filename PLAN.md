@@ -680,6 +680,12 @@ one seed and late on the other.
   design round by round, the family tree with every body drawn, and for a
   chosen body its change, size, scores, its replays, and "adopt". Runs that
   belong to a search stay out of the ordinary brain lists.
+- The search view is live while the search runs: it shows the body that is
+  training now with its newest brain, and moves on to the next body when the
+  attempt on screen has played to its end. Choosing another body in the
+  family tree holds on it; the arena's Live switch goes back to the
+  training. Opening a running search shows the body in training; a stopped
+  one, its best body.
 - Not built: racing bodies of different structure in one replay (a
   trajectory has one part count), and combining a search with body tuning.
 

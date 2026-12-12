@@ -3,6 +3,7 @@ import type { BodySearchSummary, BodyVariant, RunSummary, SearchInfo, SetScore, 
 import {
   FALLBACK_SEARCH_DEFAULTS,
   activeSearch,
+  bodyToFollow,
   changeWords,
   changesSentence,
   changesShort,
@@ -22,6 +23,7 @@ import {
   stopAtText,
   treeLayout,
   validateSearch,
+  watchLine,
 } from "./searchModel";
 import { defaultBrain, pickBrainFor, robotTraining, sessionsFor } from "./robotStatus";
 import { activeRun } from "./trainStore";
@@ -277,5 +279,31 @@ describe("search settings", () => {
     expect(parseRounds("")).toBeNull();
     expect(parseRounds("  ")).toBeNull();
     expect(parseRounds("4")).toBe(4);
+  });
+});
+
+describe("the line above a search's arena", () => {
+  it("says which body is on screen and why", () => {
+    expect(watchLine({ chosen: null, status: "running", training: 2, live: true })).toMatch(/Choose a body/);
+    expect(watchLine({ chosen: 0, status: "stopped", training: null, live: false })).toBe("Watching your design: attempts by its own brain, as for any brain.");
+    expect(watchLine({ chosen: 3, status: "running", training: 3, live: true })).toBe("Watching body 3, which is training now: attempts by its newest brain.");
+    expect(watchLine({ chosen: 3, status: "paused", training: 3, live: true })).toMatch(/paused in its training/);
+    expect(watchLine({ chosen: 2, status: "running", training: 3, live: true })).toBe("Watching body 2 to the end of this attempt, then body 3, which is training now.");
+    expect(watchLine({ chosen: 2, status: "running", training: null, live: true })).toMatch(/while the bodies are compared/);
+    expect(watchLine({ chosen: 0, status: "running", training: 3, live: false })).toBe("Holding on your design. Body 3 is training now: turn Live on to follow it.");
+    expect(watchLine({ chosen: 3, status: "running", training: 3, live: false })).toMatch(/^Holding on body 3, which is training now/);
+    expect(watchLine({ chosen: 0, status: "running", training: null, live: false })).toMatch(/^Holding on your design\. Turn Live on/);
+  });
+
+  it("moves on only with Live on, while searching, to a known body that is not on screen", () => {
+    const p = { live: true, shown: 0, info: { status: "running" as const, training: 2 }, known: [0, 1, 2] };
+    expect(bodyToFollow(p)).toBe(2);
+    expect(bodyToFollow({ ...p, live: false })).toBeNull();
+    expect(bodyToFollow({ ...p, shown: 2 })).toBeNull();
+    expect(bodyToFollow({ ...p, info: { status: "stopped", training: 2 } })).toBeNull();
+    expect(bodyToFollow({ ...p, info: { status: "running", training: null } })).toBeNull();
+    expect(bodyToFollow({ ...p, known: [0, 1] })).toBeNull();
+    expect(bodyToFollow({ ...p, info: { status: "paused", training: 2 } })).toBe(2);
+    expect(bodyToFollow({ ...p, info: null })).toBeNull();
   });
 });

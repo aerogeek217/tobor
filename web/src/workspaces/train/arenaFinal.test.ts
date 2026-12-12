@@ -218,3 +218,65 @@ describe("training stops while the arena is live", () => {
     expect(shown()).toBe(5);
   });
 });
+
+describe("Live in a body search: moving on to the body in training", () => {
+  let want: boolean;
+  let went: number;
+  beforeEach(() => {
+    want = false;
+    went = 0;
+    arena = createArena({
+      getRun: () => run as unknown as RunDetail,
+      useRunMeta: () => ({ status: null, generation: null }),
+      idBase: 95_000,
+      next: {
+        pending: () => want,
+        go: () => {
+          went++;
+          want = false;
+        },
+      },
+    });
+    // On screen: the final brain of a body whose training for the round is over, part way through.
+    run.summary = { ...run.summary, status: "stopped", generation: 5, last_checkpoint: 5 };
+    arena.replayClient().cache.put(fakeReplay("r1", 5));
+    arena.useArena.getState().set({ course: { kind: "library", id: "c1" } });
+    arena.updateArena({ generation: null });
+    arena.seekClock(6);
+    sent = 0;
+  });
+
+  it("lets the attempt on screen play to its end first", () => {
+    expect(arena.autoChangePending()).toBe(false);
+    want = true;
+    expect(arena.autoChangePending()).toBe(true);
+    arena.onRunChanged();
+    arena.onPlaybackEnd(); // as on a loop: not at the end
+    vi.advanceTimersByTime(20_000);
+    expect(went).toBe(0);
+    toEnd();
+    arena.onPlaybackEnd();
+    expect(went).toBe(1);
+    expect(sent).toBe(0); // the body's own arena asks for its attempt, not this one
+    expect(arena.autoChangePending()).toBe(false);
+  });
+
+  it("moves on at once when the attempt had already ended", () => {
+    toEnd();
+    arena.onPlaybackEnd();
+    expect(went).toBe(0);
+    want = true;
+    arena.onRunChanged();
+    expect(went).toBe(1);
+  });
+
+  it("goes before a newer brain of the body on screen", () => {
+    run.summary = { ...run.summary, status: "running", generation: 9 };
+    arena.useArena.getState().set({ follow: true });
+    want = true;
+    toEnd();
+    arena.onPlaybackEnd();
+    expect(went).toBe(1);
+    expect(sent).toBe(0);
+  });
+});
