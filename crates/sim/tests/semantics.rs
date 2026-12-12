@@ -35,6 +35,20 @@ fn blueprints_reject_invalid_specs() {
         CourseBlueprint::new(&c),
         Err(SimError::InvalidCourse(_))
     ));
+
+    // Three points that are one: the last two are more than the merging
+    // distance from each other, but each is within it of the first.
+    let mut c = course("flat-run");
+    c.terrain[0].points = vec![Vec2::new(0.0, 0.0), Vec2::new(6e-6, 0.0), Vec2::new(-5e-6, 0.0)];
+    assert!(!has_errors(&validate_course(&c)), "{:?}", validate_course(&c));
+    let err = CourseBlueprint::new(&c).unwrap_err();
+    assert!(matches!(err, SimError::InvalidCourse(_)));
+    assert!(err.to_string().contains("no segment of non-zero length"), "{err}");
+    // The same three with a real segment in another line are fine.
+    c.terrain.push(Polyline {
+        points: vec![Vec2::new(-5.0, 0.0), Vec2::new(60.0, 0.0)],
+    });
+    assert!(CourseBlueprint::new(&c).is_ok());
 }
 
 #[test]

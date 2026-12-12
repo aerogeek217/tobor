@@ -304,19 +304,16 @@ impl CourseBlueprint {
         let canon = if mirrored { spec.mirrored() } else { spec.clone() };
 
         // Every segment of non-zero length becomes a thick capsule (see the
-        // crate docs); a course needs at least one.
-        let any_segment = canon
-            .terrain
-            .iter()
-            .any(|pl| pl.points.windows(2).any(|w| w[0].distance(w[1]) >= 1e-5));
-        if !any_segment {
+        // crate docs); a course needs at least one. The backend, which
+        // builds them, says whether there is one: it merges points that are
+        // too close together, and not only neighbours.
+        let Some(terrain) = backend::CourseProto::new(&canon) else {
             return Err(SimError::InvalidCourse(vec![tobor_model::Issue {
                 severity: tobor_model::Severity::Error,
                 target: tobor_model::IssueTarget::Course,
                 message: "The terrain has no segment of non-zero length.".into(),
             }]));
-        }
-        let terrain = backend::CourseProto::new(&canon);
+        };
 
         Ok(Self {
             data: Arc::new(CourseData {
