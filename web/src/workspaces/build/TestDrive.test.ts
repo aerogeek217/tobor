@@ -54,6 +54,13 @@ describe("the drive keys", () => {
     expect(held()).toEqual([]);
   });
 
+  it("still drive after a slider was touched and has the focus", () => {
+    focus({ tagName: "INPUT", type: "range" });
+    expect(isTyping()).toBe(false);
+    target.dispatchEvent(key("keydown", "e"));
+    expect(held()).toEqual(["e"]);
+  });
+
   it("are left alone while a text field has the focus", () => {
     for (const el of [{ tagName: "INPUT", type: "text" }, { tagName: "INPUT", type: "number" }, { tagName: "TEXTAREA" }, { tagName: "SELECT" }]) {
       focus(el);
