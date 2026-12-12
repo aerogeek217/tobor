@@ -61,7 +61,7 @@ export function BrainActivityPanel({ id = "train.brain" }: { id?: string }) {
   );
 }
 
-/** A robot without a brain: standing at rest, and one big Train. (A body search starts from the pick bar.) */
+/** A robot without a brain: standing at rest, and one big Train. (A body search starts from the top bar.) */
 export function NoBrainCard({ robot, onTrain, canStart }: { robot: RobotSpec; onTrain(): void; canStart: boolean }) {
   const off = canStart ? undefined : "Training needs the Tobor server";
   return (
@@ -309,7 +309,7 @@ export function TrainLab({ run, version, sync, onPick, banner }: { run: RunDetai
 /** Remembered height of the family tree's place (the divider between it and the arena). */
 const TREE_SIZE = "search.tree";
 /** What a window holds besides the tree and the arena in the search view, px (views.css uses the same number). */
-const ARENA_CHROME = 326;
+const ARENA_CHROME = 276;
 /** The least the arena is drawn at, px (views.css), and what it keeps before the tree's usual height gives way. */
 const ARENA_MIN = 224;
 const ARENA_ROOM = 260;

@@ -15,6 +15,7 @@ import { HowItWorks, useHowItWorks } from "./components/HowItWorks";
 import { startTrainingSync } from "./workspaces/train/sync";
 import { startTrainSelectionSync } from "./workspaces/train/trainSelection";
 import { startCourseSync } from "./workspaces/train/courseChoice";
+import { TopBarSlot } from "./components/TopBarSlot";
 
 /** Play | Lab: watching and deciding, or every number. */
 function ViewSwitch() {
@@ -99,6 +100,8 @@ export function App() {
             <div className="wordmark" aria-label="Tobor">
               tobor
             </div>
+            {/* The Train workspace's robot picker and "Body search". */}
+            <TopBarSlot />
             <div className="spacer" />
             <TrainingIndicator />
             <Tip text="How it works">

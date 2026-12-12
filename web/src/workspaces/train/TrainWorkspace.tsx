@@ -1,4 +1,4 @@
-// The one screen: the pick bar (the robot and its pencil; "Body search" for a
+// The one screen: in the top bar the robot and its pencil ("Body search" for a
 // robot without one), then the robot in one of two views (TrainViews.tsx):
 // Play, to watch its own brain and decide what next, or Lab, with every panel.
 // A robot has one training (oneBrain.ts): its brain, and its body search when
@@ -32,6 +32,7 @@ import { SettingsDialog } from "./NewRunForm";
 import { brainOf, searchOf } from "./oneBrain";
 import { NoBrainCard, SearchLab, TrainLab, TrainPlay } from "./TrainViews";
 import { cancelBatch, openRunInArena, useTryAll } from "./courseChoice";
+import { InTopBar } from "../../components/TopBarSlot";
 
 function useSync() {
   return useMemo(() => getTrainSync(), []);
@@ -213,12 +214,12 @@ export function TrainWorkspace() {
 
   return (
     <div className="tab-screen">
-      <div className="pick-bar">
+      {/* The robot, its pencil and "Body search" sit in the top bar, beside the name. */}
+      <InTopBar>
         <span className="pick-group">
           <RobotPicker robot={robot} onPick={(id) => setRobot(id)} />
           {robot && <EditButton name={robot.name} onClick={() => void editRobot(robot.id)} />}
         </span>
-        <div className="spacer" />
         {robot && !search && (
           <Tip
             text={
@@ -236,7 +237,7 @@ export function TrainWorkspace() {
             </button>
           </Tip>
         )}
-      </div>
+      </InTopBar>
       {reconnecting && (
         <div className="conn-banner">
           <span className="spinner" /> Reconnecting to the server…

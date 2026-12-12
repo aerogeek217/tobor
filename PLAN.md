@@ -2082,3 +2082,22 @@ revert in the middle of a round or for a retired body whose saved state is
 missing (the engine tests cover both refusals); "Save as" does not wait
 for a revert in progress; Play shows a search as the one robot and has no
 revert.
+
+### The robot picker in the top bar (December 2026)
+
+The owner: "the robot selector and body search button row takes up a lot
+of space. seems like these would fit in the top row".
+
+The row under the top bar held only the robot picker, its pencil and, for
+a robot without a search, "Body search". They now sit in the top bar
+beside the name (`TopBarSlot`: the bar offers a place, the Train workspace
+draws in it), and the 68 px row is gone: the arena and the family tree get
+the height. In a narrow window the robot's name is what gives way; the
+rest of the bar stays whole down to 800 px. Checked in the browser at
+1440, 1000 and 800 px wide, in Play and Lab, with and without a search and
+with another robot's search running (the widest bar).
+
+Read as the picker's row. The Body search panel keeps its own header
+(Train more, Pause, Stop, Discard): those act on the search and sit with
+its status.
+

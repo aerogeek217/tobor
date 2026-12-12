@@ -225,13 +225,20 @@ body {
   flex: 1;
   min-height: 0;
 }
-.pick-bar {
+/* The place in the top bar the Train workspace fills: the robot, its pencil, "Body search". */
+.topbar-slot {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 12px 18px;
-  flex: none;
   min-width: 0;
+}
+/* In a narrow window the bar keeps to the window's width, and the robot's
+   name is what gives way: it is cut short, and everything else stays whole. */
+.topbar {
+  min-width: 0;
+}
+.topbar-slot .pk-btn {
+  flex-shrink: 1;
 }
 /* Robot + pencil + brain, and course + pencil: each group stays together. */
 .pick-group {
@@ -803,19 +810,10 @@ body {
   .pk-btn {
     max-width: 200px;
   }
-  /* The pick bar in two rows: robot and brain with New brain, then the course. */
-  .pick-bar {
-    flex-wrap: wrap;
-    row-gap: 8px;
-  }
-  .pick-bar .course-group {
-    order: 3;
-    flex-basis: 100%;
-  }
   .course-pk .pk-btn {
     max-width: min(460px, calc(100vw - 100px));
   }
-  /* Below the second row of the pick bar. */
+  /* A narrow window: the course list keeps clear of the bars above it. */
   .pk-pop.course-pop {
     max-height: calc(100vh - 200px);
   }
@@ -828,12 +826,9 @@ body {
     font-size: 22px;
     margin-right: 0;
   }
-  .pick-bar,
+  .topbar-slot,
   .pick-group {
     gap: 6px;
-  }
-  .pick-bar {
-    padding: 10px 12px;
   }
   .pill {
     padding: 0 12px;

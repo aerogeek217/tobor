@@ -31,8 +31,9 @@ menu in the robot picker or from the course picker.
 
 ## Use
 
-There is one screen. The robot picker chooses what is on it; the robot and
-the course are remembered between visits. A robot has one training: its one
+There is one screen. The robot picker, in the top bar beside the name,
+chooses what is on it; the robot and the course are remembered between
+visits. A robot has one training: its one
 brain, and at most one body search, which is part of that brain's training.
 (Data from before this rule is moved under it the first time the server
 starts: every extra brain or search gets a robot of its own, named like
