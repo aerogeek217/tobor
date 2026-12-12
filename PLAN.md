@@ -1637,6 +1637,9 @@ as the direction above says, the evolution strategy leaves the interface.
 
 ## One robot, one brain
 
+(What this section says about a robot's brain and its body search being two
+things side by side is replaced by "One training" below. The rest stands.)
+
 Seen in use, the list of brains and the list of body searches under each
 robot read as separately saved sessions that had to be managed: "No brains
 yet" over a robot whose searches held brains, a drop-down to say which
@@ -1752,11 +1755,131 @@ search from the pick bar.
 - Continuing a brain with changed training settings (other practice
   courses, other terrain): the settings are fixed when training starts, as
   before. To change them: reset the brain.
-- Starting a search from the robot's trained brain: every body of a search
-  starts untrained, as before, so the starting design's brain in a search
-  is not the robot's brain trained further.
+- Starting a search from the robot's trained brain. (Built since: see
+  "One training" below.)
 - Keeping a brain through a small edit of the body. A brain whose inputs
   and outputs still fit could carry on; for now any change to the body is
   "Save as a new robot" or "Save and reset".
 - Two brains for one body side by side. Duplicate the robot instead; the
   copy starts without a brain.
+
+## One training
+
+The owner's question on the built result: "why are body search and brain
+still separate? how can it assess new body types without also evolving
+their brains?" It cannot, and it does not: every body of a search trains a
+brain. The two were separate only because a search trained its starting
+design from nothing, beside the brain the robot already had. A robot with
+both held two brains for one body, and the screen needed a switch between
+them. Adopted (December 2026): **a robot has one training. A body search is
+that training with changed bodies tried alongside. Its starting design is
+the robot, and the starting design's brain is the robot's brain.**
+
+- **Starting a search.** On a robot with a brain the search starts from
+  that brain: the starting design carries on from the brain's newest saved
+  state, and the first changed bodies are bred from it and inherit it. The
+  training settings are the brain's and are not asked again; only the
+  search's own settings are. On a robot without a brain the search makes
+  the brain, untrained, with the settings chosen then.
+- **While a robot has a search, its brain trains only as part of it.**
+  "Train more" is the search's Resume. So the starting design stays the
+  control: at every round it has had the same training as the other bodies
+  since the search began.
+- **Rounds count from where the brain stood.** A search started at
+  generation G ends round r at G + r × the generations per round. A changed
+  body inherits its parent's training age, as before.
+- **Discard** ends the search: the changed bodies go with their brains, and
+  the robot keeps its brain as the search trained it. Robots saved from the
+  search stay. After that the brain trains alone again, and a new search
+  can start from it.
+- **Reset brain** deletes the brain, and the search with it when there is
+  one: the search is built on that brain.
+- **"Save as"** on a changed body makes a new robot with that body and its
+  brain, as before. "Save this brain" on the starting design is gone: that
+  brain is the robot's already.
+- Editing and deleting a robot follow "One robot, one brain" unchanged.
+
+### The screen
+
+- **Pick bar**: the robot picker and its pencil. The "Brain | Body search"
+  switch is gone. "Body search" on the right stays for a robot without a
+  search; it is off while that robot's brain is training or paused.
+- **Lab, a robot with a search**: one view. The Body search panel stays on
+  top as built (its state, the round, its controls, the strip of living
+  bodies), then the arena and the family tree. Below and beside them are
+  the panels every brain has (Run, the evaluations, the charts, brain
+  activity) and the search's own (the body on screen with "Save as", "Best
+  body vs start"). **The strip chooses the body; every panel shows that
+  body's training.** The starting design is the robot itself.
+- **The Run panel, with a search**: the figures of the body on screen. The
+  state and Pause / Stop / Resume are said once, in the Body search panel.
+  "Reset brain" is offered when the search is stopped and the starting
+  design is on screen; its question says the search goes too.
+- **Play** shows the robot's own brain, as before. With a search, its state
+  and its buttons are the search's: "Train more" resumes it, Pause and Stop
+  act on it, and the state chip names the round.
+- **The settings dialog** for a search on a robot with a brain shows only
+  the search's own settings and says where it starts ("from its brain,
+  1500 generations"). On a robot without a brain it is as built.
+- **Questions.** Discard: how many changed bodies go, and that the robot
+  keeps its brain, with its generations. Reset with a search: that the
+  brain and the body search are both deleted.
+- The robot picker's tiles, the top-bar status and the no-brain card are
+  as built.
+
+### Contract
+
+- `ClientMsg::SearchStart::config` is optional: absent for a robot that has
+  a brain (the search uses the brain's settings), required for one that has
+  none. Refused when the brain tunes its body, has no saved state yet, or
+  anything is training.
+- The robot's brain is its run whose `RunSummary::search` is `None` or
+  names body 0. While a robot has a search, its brain's run carries
+  `SearchRef { body: 0 }`, and `SearchBody::run_id` of body 0 is that run.
+- `BodySearchSummary::start_generation`: the starting design's training age
+  when the search began (0 for a search saved before this).
+- `DELETE /searches/{id}` keeps body 0's run, which becomes an ordinary run
+  again. `DELETE /runs/{id}` on the brain of a robot with a search deletes
+  the search and every body with it. `TrainResume`, `TrainPause`,
+  `TrainUnpause` and `TrainStop` are refused for body 0's run as for every
+  body's run.
+- `AdoptRequest` is the new robot's name only; body 0 is refused.
+
+### Engine and server
+
+- `tobor_train::search::Search` can start from a saved trainer state as
+  body 0 (the brain's run keeps its own id and, if it has one, its pinned
+  scale; changed bodies pin to the same scale, as they do now). The round's
+  target counts from `start_generation`.
+- The search's worker finds a body's run through the search's record, not
+  by deriving its id.
+- A discard is safe to interrupt: body 0's run is made ordinary first, then
+  the other bodies go, then the search's folder. Start-up finishes a
+  discard that was cut short.
+- While here, three findings of the code review that sit in this code: a
+  search whose thread fails is rolled back to its last saved state like one
+  cut short by a crash (C1); a body the saved state knows but the record
+  does not list is put back in the record at start-up (C2); the standard
+  test is refused for a body of a search that is running (C6).
+
+### What happens to what is already saved
+
+Body 0 of a saved search already has a run of its own marked as body 0, so
+a robot that has a search and no other brain needs nothing: that run is its
+brain. Only a robot that has **both** a brain and a search holds two brains
+for one body. At start-up, in the same pass and with the same care as
+before (in place, nothing trained deleted, logged, safe to run again):
+
+- The robot keeps its own brain. Its search moves to a new robot with the
+  search's starting design, named after it: "Rover (search)". That robot's
+  brain is the search's starting-design brain.
+- When several searches leave a robot in the same pass they are named
+  "Rover (search)", "Rover (search 2)" and so on. A robot without a brain
+  of its own keeps its best search (most rounds, then newest), as before.
+
+### Not built
+
+- Training the brain alone while the robot has a search. Discard the search
+  first.
+- Making a changed body the robot's own body. "Save as" makes a new robot.
+- Changing a search's settings when it is resumed.
