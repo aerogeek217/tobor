@@ -5,13 +5,6 @@
  */
 export type AdoptRequest = { 
 /**
- * Name of the new library robot. Ignored for body 0, which is the
- * design: no robot is made for it.
+ * Name of the new library robot.
  */
-name: string, 
-/**
- * Body 0 only: the design robot may already have a brain (a robot has
- * at most one). Without `replace` the request is then refused; with it
- * that brain is deleted and the body's brain takes its place.
- */
-replace: boolean, };
+name: string, };

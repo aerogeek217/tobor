@@ -14,28 +14,32 @@
 //! | `GET /body-defaults` | → `BodyTuning` (the starting values for `TrainConfig::body`) |
 //! | `POST /body-plan` | `BodyPlanRequest` → `BodyPlan` (what a tuning would change; nothing is saved) |
 //! | `GET /reinforcement-defaults` | → `ReinforcementConfig` (the starting values for `Learner::Reinforcement`) |
-//! | `GET /runs` | → `RunSummary[]`. A robot has at most one run that is not a body of a search: its brain (see "One robot, one brain" below). |
+//! | `GET /runs` | → `RunSummary[]`. A robot's brain is its run whose `search` is `None` or names body 0; it has at most one (see "One robot, one training" below). |
 //! | `GET /runs/{id}` | → `RunDetail` |
-//! | `DELETE /runs/{id}` | → 204 (refused for a run that belongs to a body search). This is "Reset brain". |
+//! | `DELETE /runs/{id}` | → 204. This is "Reset brain". For the brain of a robot that has a body search (body 0's run) it deletes the search and every body's run with it; refused while that search is active. Refused for a changed body's run. |
 //! | `POST /runs/{id}/benchmark` | → `RunSummary` with `benchmark` set: scores the run's newest saved brain on the standard test and keeps the result in its summary (its history is not changed). 409 while the run trains: its next evaluation measures it |
 //! | `GET /search-defaults` | → `BodySearchConfig` |
 //! | `GET /searches` | → `SearchInfo[]`. A robot has at most one. |
 //! | `GET /searches/{id}` | → `SearchDetail` |
-//! | `DELETE /searches/{id}` | → 204 (the search and the runs of all its bodies; adopted copies stay). This is "Discard". |
-//! | `POST /searches/{id}/bodies/{body}/adopt` | `AdoptRequest` → `AdoptResponse` |
+//! | `DELETE /searches/{id}` | → 204. This is "Discard": the search and the runs of its changed bodies are deleted; body 0's run stays as the robot's brain, an ordinary run again. Adopted copies stay. Refused while the search is active. |
+//! | `POST /searches/{id}/bodies/{body}/adopt` | `AdoptRequest` → `AdoptResponse` (a changed body only; body 0 is refused) |
 //!
 //! Errors are a non-2xx status with an [`ApiError`] body.
 //!
-//! # One robot, one brain
+//! # One robot, one training
 //!
-//! A library robot has at most one brain (a run whose `RunSummary::search`
-//! is `None`) and at most one body search, and both are for the robot's
-//! current body. The server keeps this: [`ClientMsg::TrainStart`] is refused
-//! for a robot that has a brain, [`ClientMsg::SearchStart`] for a robot that
-//! has a search, and a robot's body cannot be changed under them (see
-//! `PUT /robots/{id}`). Data saved before these rules is moved under them
-//! when the server starts: every extra brain and search gets a robot of its
-//! own, with the body it was trained on; nothing trained is deleted.
+//! A library robot has at most one brain and at most one body search, both
+//! for the robot's current body, and the search is part of the brain's
+//! training: body 0 of the search is the robot, and body 0's run is the
+//! robot's brain (see `search.rs`). So a robot's brain is its run whose
+//! `RunSummary::search` is `None` or names body 0. The server keeps this:
+//! [`ClientMsg::TrainStart`] is refused for a robot that has a brain,
+//! [`ClientMsg::SearchStart`] for a robot that has a search, a brain that is
+//! body 0 of a search trains only through that search, and a robot's body
+//! cannot be changed under them (see `PUT /robots/{id}`). Data saved before
+//! these rules is moved under them when the server starts: every extra
+//! brain gets a robot of its own with the body it was trained on, and so
+//! does a search whose robot has another brain; nothing trained is deleted.
 //!
 //! # WebSocket `/ws`
 //!
@@ -287,7 +291,10 @@ pub enum ClientMsg {
         robot_id: String,
         config: TrainConfig,
     },
-    /// Continue a stopped run. `TrainStop` and a graceful server shutdown
+    /// Continue a stopped run. Refused for a body's run of a search, body 0
+    /// (the brain of a robot that has a search) included: resume the search
+    /// instead; the same holds for `TrainPause`, `TrainUnpause` and
+    /// `TrainStop`. `TrainStop` and a graceful server shutdown
     /// checkpoint the exact current state first, so a resumed run carries on
     /// with the next generation and its history is unchanged. Only after a
     /// crash is a run rolled back (history truncated) to its last periodic
@@ -300,13 +307,20 @@ pub enum ClientMsg {
     TrainStop { run_id: String },
 
     /// Start a body search from a library robot (the design). Refused for
-    /// a robot that already has a search (delete it first). `config` is
-    /// the run settings every body trains with (`config.body` must be
-    /// `None`); `search` the search's own settings. `rounds`: stop by
-    /// itself after this many rounds; `None` = until stopped.
+    /// a robot that already has a search (delete it first).
+    ///
+    /// `config` is the run settings every body trains with. For a robot
+    /// that has a brain it must be absent: the search starts from that
+    /// brain (its newest saved state) and uses its settings. It is refused
+    /// if the brain tunes its body or has no saved state yet. For a robot
+    /// without a brain it is required (`config.body` must be `None`): the
+    /// search makes the robot's brain. `search` is the search's own
+    /// settings. `rounds`: stop by itself after this many rounds; `None` =
+    /// until stopped.
     SearchStart {
         robot_id: String,
-        config: TrainConfig,
+        #[serde(default)]
+        config: Option<TrainConfig>,
         search: BodySearchConfig,
         #[serde(default)]
         rounds: Option<u32>,

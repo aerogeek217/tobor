@@ -4,7 +4,7 @@
 //! then broadcast.
 
 use super::storage::{BodyRun, SearchDir, SearchMeta};
-use super::{Cmd, SearchManager, SearchShared, create_body_run, fill_info};
+use super::{Cmd, SearchManager, SearchShared, create_body_run, fill_info, recover, relist_bodies};
 use crate::runs::storage::{HistoryEntry, RunDir, RunMeta};
 use crate::runs::{LiveChampion, RunManager, Shared, lock};
 use crate::state::Broadcast;
@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex};
 use tobor_model::{RunStatus, ServerMsg};
-use tobor_train::search::{Search, body_run_id};
+use tobor_train::search::Search;
 use tokio::sync::oneshot;
 
 pub(super) struct Ctx {
@@ -71,9 +71,7 @@ pub(super) fn run(ctx: Ctx) {
         Ok(r) => r,
         Err(_) => {
             eprintln!("tobor-server: body search {id} crashed");
-            w.leave_body();
-            w.set_status(RunStatus::Stopped);
-            runs.set_search_body(None);
+            w.crashed();
             let _ = manager.broadcast.send(Broadcast::Msg(Arc::new(ServerMsg::Error {
                 message: format!("Body search {id} crashed and was stopped."),
                 request_id: None,
@@ -146,9 +144,44 @@ impl Worker {
         *lock(&b.shared.champion) = Some(Arc::new(c));
     }
 
-    /// Makes `variant`'s run the active run.
+    /// After a panic: the search in memory cannot be trusted, so it is
+    /// rolled back on disk to its last consistent state (`state.json`)
+    /// exactly as start-up recovers a search cut short by a crash (the
+    /// bodies' histories cut back, later checkpoints removed), so a resume
+    /// does not train those generations into the history twice. Then the
+    /// search and its bodies are announced as stored.
+    fn crashed(&mut self) {
+        // Nothing of the live state is written: the body's run is rolled
+        // back with the rest.
+        self.body = None;
+        self.runs.set_search_body(None);
+        lock(&self.shared.info).training = None;
+        if let Err(e) = recover(&self.runs, &self.dir).and_then(|()| relist_bodies(&self.runs, &self.dir)) {
+            eprintln!("tobor-server: body search {}: cannot roll it back: {e}", self.shared.id);
+            self.set_status(RunStatus::Stopped);
+            return;
+        }
+        match self.dir.read_meta() {
+            Ok(meta) => {
+                *lock(&self.shared.info) = meta.info.clone();
+                for b in &meta.bodies {
+                    if let Ok(m) = RunDir::new(&self.runs.runs_dir, &b.run_id).read_meta() {
+                        self.runs.announce(&m);
+                    }
+                }
+                self.manager.send(self.manager.report(meta.info, &meta.design));
+            }
+            Err(e) => eprintln!("tobor-server: body search {}: cannot read search.json: {e}", self.shared.id),
+        }
+    }
+
+    /// Makes `variant`'s run the active run. The run is found through the
+    /// search's record: body 0's run keeps the id of the brain it was.
     fn enter_body(&mut self, variant: u32) {
-        let run_id = body_run_id(&self.shared.id, variant);
+        let Some(run_id) = self.meta.run_of(variant).map(str::to_owned) else {
+            eprintln!("tobor-server: body search {}: body {variant} has no run", self.shared.id);
+            return;
+        };
         let dir = RunDir::new(&self.runs.runs_dir, &run_id);
         let mut meta = match dir.read_meta() {
             Ok(m) => m,
@@ -297,12 +330,10 @@ impl Worker {
                     for v in &report.born {
                         let robot = self.search.robot(*v).expect("a new body has a robot").clone();
                         let t = self.search.trainer_mut(*v).expect("a new body has a trainer");
+                        let run_id = t.run_id().to_string();
                         let r = create_body_run(&self.runs, &self.shared.id, *v, t, &robot);
                         self.log_err("create a body's run", r);
-                        self.meta.bodies.push(BodyRun {
-                            variant: *v,
-                            run_id: body_run_id(&self.shared.id, *v),
-                        });
+                        self.meta.bodies.push(BodyRun { variant: *v, run_id });
                     }
                     self.save_state();
                     fill_info(&mut lock(&self.shared.info), self.search.summary());

@@ -1,10 +1,10 @@
 // The remembered robot follows the brain on screen: a brain shown by any
 // means (a new brain started, a body saved as a new robot) brings its robot
-// with it, on its brain side. A robot's brain is its one brain, so nothing
-// else is remembered. The course stays.
+// with it. A robot's brain is its one brain, so nothing else is remembered.
+// The course stays.
 import type { RobotSpec, RunSummary } from "../../api/types";
 import { useApp } from "../../state/appStore";
-import { currentSelections, setRobot, setSide } from "../../state/selections";
+import { currentSelections, setRobot } from "../../state/selections";
 import { trainStore } from "./trainStore";
 
 /** The robot to choose once `shown` is on screen; null to leave the choice as it is. */
@@ -26,6 +26,5 @@ export function startTrainSelectionSync(): void {
     );
     if (id === null) return;
     setRobot(id);
-    setSide(id, "brain");
   });
 }

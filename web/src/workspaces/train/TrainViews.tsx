@@ -1,9 +1,12 @@
-// The robot's brain in its two views. Play: one large arena with the course
-// picker on it and a simple playback bar, the "New courses" card and the
-// buttons for what to do next. Lab: every panel, collapsible, in two columns
-// (one below 1000 px), the course picker in the arena's header.
-import { useEffect, type ReactNode } from "react";
-import type { RobotSpec, RunDetail } from "../../api/types";
+// The robot in its two views. Play: the robot's own brain in one large arena
+// with the course picker on it and a simple playback bar, the "New courses"
+// card and the buttons for what to do next (its training's: the body search's
+// when it has one). Lab: every panel, collapsible, in two columns (one below
+// 1000 px), the course picker in the arena's header; for a robot with a body
+// search one view, the search's panels on top and every brain panel showing
+// the body chosen in the search's strip.
+import { useEffect, useRef, type ReactNode } from "react";
+import type { RobotSpec, RunDetail, SearchDetail } from "../../api/types";
 import { Panel } from "../../components/Panel";
 import { RobotIcon } from "../../components/thumbs";
 import { Picker } from "../../components/Picker";
@@ -12,13 +15,17 @@ import { useArenaHandle, clock, trainArena, useArena } from "./arenaStore";
 import { ArenaCanvas, GenTimeline, PlaybackBar, SimplePlaybackBar } from "./Arena";
 import { TrainCharts } from "./Charts";
 import { BrainView } from "./BrainView";
-import { PauseGlyph, ResetBrainButton, RunHeader, STATUS_LABEL, useRunControls } from "./TrainPanels";
+import { PauseGlyph, ResetBrainButton, RunHeader, STATUS_LABEL, useTrainingControls, type TrainingControls } from "./TrainPanels";
 import { ByDifficultyPanel, EvalTablePanel, HeldOutSection, NewCoursesPanel, PracticeSection } from "./TrainResults";
 import { BodySection } from "./BodySummary";
 import { newCourseSplit } from "./evalModel";
 import { CoursePicker, RandomTerrainControls } from "../pickers/CoursePicker";
-import type { TrainSync } from "./trainStore";
+import { useTrain, type TrainSync } from "./trainStore";
+import type { RunData } from "./runModel";
 import { Icon } from "../../components/icons";
+import { FamilyTreePanel, SearchArenaPanel, SearchBodySection, SearchChartPanel, SearchPanel } from "./SearchPanels";
+import { useSearch } from "./searchStore";
+import { bodyName, roundText } from "./searchModel";
 
 // ---------------------------------------------------------------- shared
 
@@ -51,8 +58,8 @@ export function BrainActivityPanel({ id = "train.brain" }: { id?: string }) {
   );
 }
 
-/** A robot without a brain: standing at rest, one big Train, and a body search beside it (when it has none). */
-export function NoBrainCard({ robot, onTrain, onSearch, canStart }: { robot: RobotSpec; onTrain(): void; onSearch?: () => void; canStart: boolean }) {
+/** A robot without a brain: standing at rest, and one big Train. (A body search starts from the pick bar.) */
+export function NoBrainCard({ robot, onTrain, canStart }: { robot: RobotSpec; onTrain(): void; canStart: boolean }) {
   const off = canStart ? undefined : "Training needs the Tobor server";
   return (
     <div className="play-card no-brain">
@@ -61,13 +68,6 @@ export function NoBrainCard({ robot, onTrain, onSearch, canStart }: { robot: Rob
       <button type="button" className="big-btn" disabled={!canStart} onClick={onTrain} title={off}>
         {Icon.play} Train
       </button>
-      {onSearch && (
-        <Tip text={off ?? "Search for a better body: changed bodies side by side, each with its own brain"}>
-          <button type="button" className="pill" disabled={!canStart} onClick={onSearch}>
-            Body search
-          </button>
-        </Tip>
-      )}
     </div>
   );
 }
@@ -126,8 +126,7 @@ function NewCoursesCard({ run }: { run: RunDetail }) {
   );
 }
 
-function PlayButtons({ run, sync }: { run: RunDetail; sync: TrainSync }) {
-  const c = useRunControls(run, sync);
+function PlayButtons({ c, brainId }: { c: TrainingControls; brainId: string }) {
   return (
     <div className="play-buttons">
       {c.status === "stopped" && (
@@ -137,15 +136,17 @@ function PlayButtons({ run, sync }: { run: RunDetail; sync: TrainSync }) {
               {c.busy ? "Stopping…" : "Train more"}
             </button>
           </Tip>
-          <ResetBrainButton run={run} sync={sync} className="pill big-pill" />
+          {c.brain && <ResetBrainButton robotId={c.brain.robot_id} shownRunId={brainId} className="pill big-pill" />}
         </div>
       )}
       {c.status === "running" && (
         <div className="play-pair">
-          <button type="button" className="big-btn" disabled={!c.ready} onClick={c.pause}>
-            <PauseGlyph /> Pause
-          </button>
-          <Tip text="Stop training. The brain is kept and can be trained more later.">
+          <Tip text={c.pauseTip}>
+            <button type="button" className="big-btn" disabled={!c.ready} onClick={c.pause}>
+              <PauseGlyph /> Pause
+            </button>
+          </Tip>
+          <Tip text={c.stopTip}>
             <button type="button" className="pill big-pill" disabled={!c.ready} onClick={c.stop}>
               {Icon.stop} Stop
             </button>
@@ -154,10 +155,10 @@ function PlayButtons({ run, sync }: { run: RunDetail; sync: TrainSync }) {
       )}
       {c.status === "paused" && (
         <div className="play-pair">
-          <button type="button" className="big-btn" disabled={!c.ready} onClick={c.resume}>
+          <button type="button" className="big-btn" disabled={!c.ready} onClick={c.unpause}>
             {Icon.play} Resume
           </button>
-          <Tip text="Stop training. The brain is kept and can be trained more later.">
+          <Tip text={c.stopTip}>
             <button type="button" className="pill big-pill" disabled={!c.ready} onClick={c.stop}>
               {Icon.stop} Stop
             </button>
@@ -207,17 +208,19 @@ function GenChip({ run }: { run: RunDetail }) {
   );
 }
 
-export function TrainPlay({ run, sync }: { run: RunDetail; sync: TrainSync }) {
+/** Play: the robot's own brain (body 0's run when it has a body search); the state and the buttons are its training's. */
+export function TrainPlay({ run }: { run: RunDetail }) {
   usePlainPlayback();
   const s = run.summary;
+  const c = useTrainingControls(s.robot_id);
   return (
     <div className="play-body">
       <div className="play-card play-arena">
         <div className="play-chips">
-          <span className={`play-chip state ${s.status}`}>
+          <span className={`play-chip state ${c.status}`}>
             <i />
-            {STATUS_LABEL[s.status]}
-            {s.status !== "stopped" && <span className="mono"> · gen {s.generation}</span>}
+            {STATUS_LABEL[c.status]}
+            {c.status !== "stopped" && <span className="mono"> · {c.search ? roundText(c.search) : `gen ${s.generation}`}</span>}
           </span>
           <GenChip run={run} />
           <span className="play-course">
@@ -232,13 +235,50 @@ export function TrainPlay({ run, sync }: { run: RunDetail; sync: TrainSync }) {
       <div className="play-side">
         <RandomTerrainControls className="play-card" />
         <NewCoursesCard run={run} />
-        <PlayButtons run={run} sync={sync} />
+        <PlayButtons c={c} brainId={s.id} />
       </div>
     </div>
   );
 }
 
 // ---------------------------------------------------------------- Lab
+
+/** The Run panel: for a robot with a body search the meta names the body on screen, whose figures it shows. */
+function RunPanel({ run, sync, body }: { run: RunDetail; sync: TrainSync; body: number | null }) {
+  const s = run.summary;
+  return (
+    <Panel id="train.run" title="Run" meta={body !== null ? `${bodyName(body)} · gen ${s.generation}` : `${STATUS_LABEL[s.status].toLowerCase()} · gen ${s.generation}`}>
+      <RunHeader run={run} sync={sync} />
+    </Panel>
+  );
+}
+
+/** The panels every brain has, in Lab's main column. */
+function BrainMain({ run, sync, body }: { run: RunDetail; sync: TrainSync; body: number | null }) {
+  return (
+    <>
+      <RunPanel run={run} sync={sync} body={body} />
+      <EvalTablePanel run={run} />
+      <PracticeSection run={run} />
+      <HeldOutSection run={run} />
+    </>
+  );
+}
+
+/** The panels every brain has, in Lab's side column. */
+function BrainSide({ run, version, onPick }: { run: RunDetail; version: number; onPick(g: number): void }) {
+  return (
+    <>
+      <NewCoursesPanel run={run} version={version} onPick={onPick} />
+      <ByDifficultyPanel run={run} />
+      <Panel id="train.signals" title="Training signals" defaultOpen={false} tip="Practice and new-terrain success, the score, and the difficulty of its practice terrain, by generation. Click a chart to watch the best brain from that point.">
+        <TrainCharts run={run} version={version} onPick={onPick} />
+      </Panel>
+      <BrainActivityPanel />
+      <BodySection run={run} />
+    </>
+  );
+}
 
 export function TrainLab({ run, version, sync, onPick, banner }: { run: RunDetail; version: number; sync: TrainSync; onPick(g: number): void; banner?: ReactNode }) {
   const s = run.summary;
@@ -254,21 +294,49 @@ export function TrainLab({ run, version, sync, onPick, banner }: { run: RunDetai
           <GenTimeline checkpoints={run.checkpoints} generation={s.generation} status={s.status} />
           <RandomTerrainControls className="arena-random" />
         </Panel>
-        <Panel id="train.run" title="Run" meta={`${STATUS_LABEL[s.status].toLowerCase()} · gen ${s.generation}`}>
-          <RunHeader run={run} sync={sync} />
-        </Panel>
-        <EvalTablePanel run={run} />
-        <PracticeSection run={run} />
-        <HeldOutSection run={run} />
+        <BrainMain run={run} sync={sync} body={null} />
       </div>
       <div className="lab-col side">
-        <NewCoursesPanel run={run} version={version} onPick={onPick} />
-        <ByDifficultyPanel run={run} />
-        <Panel id="train.signals" title="Training signals" defaultOpen={false} tip="Practice and new-terrain success, the score, and the difficulty of its practice terrain, by generation. Click a chart to watch the best brain from that point.">
-          <TrainCharts run={run} version={version} onPick={onPick} />
-        </Panel>
-        <BrainActivityPanel />
-        <BodySection run={run} />
+        <BrainSide run={run} version={version} onPick={onPick} />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Lab for a robot with a body search, one view: the Body search panel (its
+ * state, round, controls and the strip of living bodies), the arena and the
+ * family tree; then every brain panel, showing the body chosen in the strip
+ * (its run is the one the train store holds), and beside them the chosen
+ * body with "Save as" and "Best body vs start".
+ */
+export function SearchLab({ detail, sync, onPick }: { detail: SearchDetail; sync: TrainSync; onPick(g: number): void }) {
+  const runData = useTrain((s) => s.run);
+  const chosen = useSearch((s) => s.body);
+  const isBody = (d: RunData | null): d is RunData => !!d && detail.bodies.some((b) => b.run_id === d.detail.summary.id);
+  // While the next body loads, the one before stays on screen (as in the arena).
+  const last = useRef<RunData | null>(null);
+  if (isBody(runData)) last.current = runData;
+  const shown = isBody(runData) ? runData : isBody(last.current) ? last.current : null;
+  const run = shown?.detail ?? null;
+  const body = run ? (detail.bodies.find((b) => b.run_id === run.summary.id)?.variant ?? 0) : null;
+  return (
+    <div className="lab-body">
+      <div className="lab-col main">
+        <SearchPanel detail={detail} />
+        <SearchArenaPanel detail={detail} />
+        <FamilyTreePanel detail={detail} />
+        {run && <BrainMain run={run} sync={sync} body={body} />}
+      </div>
+      <div className="lab-col side">
+        {chosen !== null && <SearchBodySection detail={detail} id={chosen} />}
+        <SearchChartPanel detail={detail} />
+        {run && shown && (
+          <>
+            <RandomTerrainControls className="side-random" />
+            <BrainSide run={run} version={shown.version} onPick={onPick} />
+          </>
+        )}
       </div>
     </div>
   );

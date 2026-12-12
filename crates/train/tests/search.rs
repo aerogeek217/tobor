@@ -503,3 +503,126 @@ fn step_by_step_driving_saves_and_resumes_mid_round_exactly() {
     assert_eq!(r.summary(), whole.summary());
     assert_eq!(brains(&r), brains(&whole));
 }
+
+/// A brain of rover trained for `generations` generations, as saved.
+fn trained_brain(learner: Learner, generations: u32) -> Checkpoint {
+    let mut t = Trainer::new("brain", robot("rover"), config(learner), vec![]).unwrap();
+    let c = AtomicBool::new(false);
+    for _ in 0..generations {
+        t.step(&c).unwrap();
+    }
+    t.checkpoint()
+}
+
+fn from_brain_rounds(cp: &Checkpoint, rounds: u32, threads: usize) -> (Search, Vec<(u32, u32)>) {
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+    pool.install(|| {
+        let mut s = Search::from_brain("fb", cp.clone(), search_config(), vec![], test_mutate).unwrap();
+        let mut gens = Vec::new();
+        let c = AtomicBool::new(false);
+        for _ in 0..rounds {
+            s.round(&c, &mut |id, t, _| gens.push((id, t.generation()))).unwrap();
+        }
+        (s, gens)
+    })
+}
+
+#[test]
+fn a_search_from_a_brain_continues_it_as_body_0_and_counts_rounds_from_its_generation() {
+    let g = 3;
+    let stage = search_config().stage_generations;
+    let cp = trained_brain(Learner::Evolution, g);
+    let s = Search::from_brain("fb", cp.clone(), search_config(), vec![], test_mutate).unwrap();
+    assert_eq!(s.summary().start_generation, g);
+    assert_eq!(s.summary().variants[0].generations, g);
+    assert_eq!(s.round_target(), g + stage);
+    assert_eq!(s.design(), cp.robot());
+    assert_eq!(s.train_config(), cp.config());
+    // Body 0 is the brain's run itself: its id and its (absent) pin.
+    let body0 = s.trainer(0).unwrap();
+    assert_eq!(body0.run_id(), "brain");
+    assert_eq!(body0.reference_scale(), None);
+    assert_eq!(body0.generation(), g);
+    // The first changed bodies are bred from it and inherit its age and scale.
+    assert_eq!(s.living().len(), search_config().variants as usize);
+    for id in s.living().into_iter().skip(1) {
+        let v = &s.summary().variants[id as usize];
+        assert_eq!((v.parent, v.born, v.generations), (Some(0), 0, g), "body {id}");
+        let t = s.trainer(id).unwrap();
+        assert_eq!(t.generation(), g);
+        assert_eq!(t.reference_scale(), Some(robot("rover").scale()));
+    }
+
+    // Round 1 trains every living body from G to G + stage, one generation at a time.
+    let (s, gens) = from_brain_rounds(&cp, 1, 4);
+    for id in 0..search_config().variants {
+        let mine: Vec<u32> = gens.iter().filter(|(b, _)| *b == id).map(|(_, x)| *x).collect();
+        assert_eq!(mine, (g + 1..=g + stage).collect::<Vec<_>>(), "body {id}");
+    }
+    for v in s.summary().variants.iter().filter(|v| v.born == 0) {
+        assert_eq!(v.scores[0].generations, g + stage, "body {}", v.id);
+    }
+    // Children bred after round 1 carry the training age of their parent.
+    for v in s.summary().variants.iter().filter(|v| v.born == 1) {
+        assert_eq!(v.generations, g + stage);
+    }
+    assert_eq!(s.round_target(), g + 2 * stage);
+    // Body 0 trained exactly as the brain would have alone.
+    let mut alone = Trainer::restore(cp, vec![]).unwrap();
+    let c = AtomicBool::new(false);
+    for _ in 0..stage {
+        alone.step(&c).unwrap();
+    }
+    assert_eq!(s.trainer(0).unwrap().champion(), alone.champion());
+    assert_eq!(s.trainer(0).unwrap().checkpoint().run_id(), "brain");
+}
+
+#[test]
+fn a_search_from_a_brain_is_deterministic_and_resumes_exactly() {
+    for learner in [Learner::Evolution, reinforcement()] {
+        let cp = trained_brain(learner, 2);
+        let (a, ga) = from_brain_rounds(&cp, 2, 1);
+        let (b, gb) = from_brain_rounds(&cp, 2, 8);
+        assert_eq!(a.summary(), b.summary());
+        assert_eq!(brains(&a), brains(&b));
+        assert_eq!(ga, gb);
+        // Saved after round 1 and restored.
+        let (s1, _) = from_brain_rounds(&cp, 1, 4);
+        let json = serde_json::to_string(&s1.checkpoint()).unwrap();
+        drop(s1);
+        let mut r = Search::restore(serde_json::from_str(&json).unwrap(), vec![], test_mutate).unwrap();
+        assert_eq!(r.summary().start_generation, 2);
+        r.round(&AtomicBool::new(false), &mut |_, _, _| {}).unwrap();
+        assert_eq!(r.summary(), a.summary());
+        assert_eq!(brains(&r), brains(&a));
+    }
+}
+
+#[test]
+fn a_search_saved_before_start_generation_continues_as_before() {
+    let (s, _) = run_search(1, 4, Learner::Evolution);
+    let mut v = serde_json::to_value(s.checkpoint()).unwrap();
+    v["summary"].as_object_mut().unwrap().remove("start_generation");
+    let r = Search::restore(serde_json::from_value(v).unwrap(), vec![], test_mutate).unwrap();
+    assert_eq!(r.summary().start_generation, 0);
+    assert_eq!(r.round_target(), 2 * search_config().stage_generations);
+    assert_eq!(r.summary(), s.summary());
+}
+
+#[test]
+fn a_brain_that_tunes_its_body_cannot_start_a_search() {
+    let mut cfg = config(Learner::Evolution);
+    cfg.body = Some(BodyTuning::default());
+    let t = Trainer::new("tuned", robot("rover"), cfg, vec![]).unwrap();
+    let e = match Search::from_brain("x", t.checkpoint(), search_config(), vec![], test_mutate) {
+        Err(e) => e,
+        Ok(_) => panic!("a body-tuning brain was accepted"),
+    };
+    match e {
+        TrainError::InvalidConfig(issues) => {
+            assert_eq!(issues.len(), 1);
+            assert!(issues[0].message.contains("tuning its body"), "{}", issues[0].message);
+        }
+        other => panic!("{other:?}"),
+    }
+}

@@ -4,10 +4,13 @@
 //! |---|---|
 //! | `search.json` | [`SearchMeta`]: the reported `SearchInfo`, the run settings, the design, the search settings, the round limit and which run holds which body (rewritten atomically) |
 //! | `state.json` | `tobor_train::search::SearchCheckpoint`: the family tree, every body's robot and every living body's trainer, at the last consistent point (rewritten atomically) |
+//! | `discarding` | present only while a Discard is in progress: written first, so a Discard cut short is recognised at start-up and finished |
 //!
 //! Each body's brain, history and checkpoints live in an ordinary run
 //! folder (`<data-dir>/runs/<search-id>-bodyNNN/`, see `crate::runs`) whose
-//! `RunSummary::search` names the search. `state.json` is written whenever
+//! `RunSummary::search` names the search. Body 0's run is the robot's brain
+//! and, for a search started from that brain, keeps the brain's own id:
+//! `search.json` says which run holds which body. `state.json` is written whenever
 //! a body finishes its training for a round, after every comparison and
 //! when the search stops, and every living body's run then has a checkpoint
 //! at the generation `state.json` holds for it: that is what crash recovery
@@ -57,6 +60,10 @@ pub struct SearchDir {
     pub dir: PathBuf,
 }
 
+/// The marker a Discard writes in the search's folder before it changes
+/// anything (see `crate::searches`).
+pub const DISCARD_MARKER: &str = "discarding";
+
 impl SearchDir {
     pub fn new(searches_dir: &Path, id: &str) -> SearchDir {
         SearchDir {
@@ -91,7 +98,32 @@ impl SearchDir {
         write_atomic(&self.dir.join("state.json"), &bytes)
     }
 
+    /// Removes the folder, `search.json` first: a removal cut short leaves
+    /// a folder without a record, which start-up recognises.
     pub fn delete(&self) -> io::Result<()> {
+        match fs::remove_file(self.dir.join("search.json")) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
         fs::remove_dir_all(&self.dir)
+    }
+
+    /// Writes the Discard marker (atomically).
+    pub fn mark_discarding(&self) -> io::Result<()> {
+        write_atomic(&self.dir.join(DISCARD_MARKER), b"discard in progress\n")
+    }
+
+    /// Removes the Discard marker (a Discard that failed before it changed
+    /// anything).
+    pub fn unmark_discarding(&self) -> io::Result<()> {
+        match fs::remove_file(self.dir.join(DISCARD_MARKER)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    /// True while a Discard of this search is in progress or was cut short.
+    pub fn is_discarding(&self) -> bool {
+        self.dir.join(DISCARD_MARKER).is_file()
     }
 }

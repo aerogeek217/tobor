@@ -762,7 +762,7 @@ fn body_search_settings_are_validated_and_round_trip() {
 fn search_messages_are_tagged_and_old_messages_still_read() {
     let start = ClientMsg::SearchStart {
         robot_id: "dog".into(),
-        config: TrainConfig::default(),
+        config: Some(TrainConfig::default()),
         search: BodySearchConfig::default(),
         rounds: Some(10),
     };
@@ -770,6 +770,28 @@ fn search_messages_are_tagged_and_old_messages_still_read() {
     assert_eq!(json["type"], "search_start");
     assert_eq!(json["search"]["variants"], 6);
     assert_eq!(serde_json::from_value::<ClientMsg>(json).unwrap(), start);
+    // `config` is left out for a robot that has a brain: the search uses the brain's settings.
+    let from_brain: ClientMsg = serde_json::from_str(&format!(
+        r#"{{"type":"search_start","robot_id":"dog","search":{}}}"#,
+        serde_json::to_string(&BodySearchConfig::default()).unwrap()
+    ))
+    .unwrap();
+    assert_eq!(
+        from_brain,
+        ClientMsg::SearchStart {
+            robot_id: "dog".into(),
+            config: None,
+            search: BodySearchConfig::default(),
+            rounds: None
+        }
+    );
+    // A search saved before `start_generation` reads as one that began at 0.
+    let old: BodySearchSummary = serde_json::from_str(&format!(
+        r#"{{"config":{},"round":2,"variants":[],"best":0}}"#,
+        serde_json::to_string(&BodySearchConfig::default()).unwrap()
+    ))
+    .unwrap();
+    assert_eq!(old.start_generation, 0);
     // `rounds` may be left out: until stopped.
     let resume: ClientMsg = serde_json::from_str(r#"{"type":"search_resume","search_id":"s1"}"#).unwrap();
     assert_eq!(

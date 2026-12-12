@@ -488,11 +488,14 @@ if (!START_EMPTY) {
 // ------------------------------------------------------------------ body searches
 //
 // crates/model/src/search.rs in miniature: every body is an ordinary run with
-// `summary.search` set, trained `stage_generations` generations a round one
-// body after another; then all living bodies are compared on the whole
-// validation set with `tries` tries per course, the worst are retired and
-// changed copies of better ones (mock/structure.ts) take their places,
-// inheriting their parent's training age and level.
+// `summary.search` set, trained one body after another up to the round's
+// target, `start_generation + round × stage_generations`; then all living
+// bodies are compared on the whole validation set with `tries` tries per
+// course, the worst are retired and changed copies of better ones
+// (mock/structure.ts) take their places, inheriting their parent's training
+// age and level. Body 0 is the robot itself and its run is the robot's brain:
+// a search on a robot with a brain continues that run (same id), one on a
+// robot without a brain makes it.
 
 const SEARCH_DEFAULTS: BodySearchConfig = {
   variants: 6,
@@ -516,24 +519,35 @@ interface Search {
   rnd: () => number;
   /** Living bodies still to train in the current round, in order (empty = the round has not started). */
   queue: number[];
-  /** Generations the body at the head of the queue has trained this round. */
-  trained: number;
 }
 
 const searches = new Map<string, Search>();
 
 const activeSearch = (): Search | undefined => [...searches.values()].find((s) => s.info.status !== "stopped");
 
-// One robot, one brain (protocol.rs): a library robot has at most one brain
-// (an ordinary run) and at most one body search.
-const brainOf = (robotId: string): Run | undefined => [...runs.values()].find((r) => r.detail.summary.robot_id === robotId && !r.detail.summary.search);
+// One robot, one training (protocol.rs): a library robot has at most one brain
+// (its run whose `search` is null or names body 0) and at most one body search.
+const brainOf = (robotId: string): Run | undefined =>
+  [...runs.values()].find((r) => r.detail.summary.robot_id === robotId && (!r.detail.summary.search || r.detail.summary.search.body === 0));
 const searchOf = (robotId: string): Search | undefined => [...searches.values()].find((s) => s.info.robot_id === robotId);
 const isActive = (status: RunSummary["status"]) => status !== "stopped";
 
-/** Delete a search with the runs of all its bodies (adopted copies stay). */
+/** Delete a search with the runs of all its bodies, body 0's (the robot's brain) included; adopted copies stay. */
 function dropSearch(s: Search) {
   for (const b of s.bodies.values()) runs.delete(b.runId);
   searches.delete(s.info.id);
+}
+
+/** Discard: the search and its changed bodies go; body 0's run stays as the robot's brain, an ordinary run again. */
+function discardSearch(s: Search) {
+  const brain = runs.get(s.bodies.get(0)!.runId);
+  for (const [id, b] of s.bodies) if (id !== 0) runs.delete(b.runId);
+  searches.delete(s.info.id);
+  if (brain) {
+    brain.bias = 0;
+    brain.detail.summary = { ...brain.detail.summary, search: null };
+    broadcast({ type: "run_update", run: brain.detail.summary });
+  }
 }
 
 function searchInfo(s: Search): SearchInfo {
@@ -584,11 +598,20 @@ function bodyRun(s: Search, body: number, robot: RobotSpec, parent: Run | null, 
   return run;
 }
 
-function addBody(s: Search, parent: BodyVariant | null, robot: RobotSpec, changes: StructureChange[]): BodyVariant {
+/** `brain`: for body 0 of a search on a robot with a brain, that brain's run, which carries on as body 0. */
+function addBody(s: Search, parent: BodyVariant | null, robot: RobotSpec, changes: StructureChange[], brain?: Run): BodyVariant {
   const id = s.summary.variants.length;
   const parentRun = parent ? runs.get(s.bodies.get(parent.id)!.runId)! : null;
   const bias = parentRun ? Math.max(-0.3, Math.min(0.15, (parentRun.bias ?? 0) + changeBias(changes, s.rnd))) : 0;
-  const run = bodyRun(s, id, robot, parentRun, bias);
+  let run: Run;
+  if (brain) {
+    run = brain;
+    run.bias = 0;
+    run.detail.summary = { ...run.detail.summary, search: { search: s.info.id, body: 0 } };
+    broadcast({ type: "run_update", run: run.detail.summary });
+  } else {
+    run = bodyRun(s, id, robot, parentRun, bias);
+  }
   s.bodies.set(id, { runId: run.detail.summary.id, robot });
   const v: BodyVariant = {
     id,
@@ -648,7 +671,6 @@ function compare(s: Search) {
   breed(s, scored.map((x) => x.v));
   refreshInfo(s);
   s.queue = [];
-  s.trained = 0;
   // The round limit (`stop_at_round`): stop by itself once that round is compared.
   if (s.info.stop_at_round !== null && s.summary.round >= s.info.stop_at_round) s.info = { ...s.info, status: "stopped", training: null };
   broadcastSearch(s);
@@ -659,24 +681,25 @@ function setBodyStatus(s: Search, body: number, status: RunSummary["status"]) {
   if (run && run.detail.summary.status !== status) setStatus(run, status);
 }
 
-/** One generation of the search: the body at the head of the queue trains; a finished round is compared. */
+/** Where the round being trained ends: every living body trains to `start_generation + (rounds done + 1) × stage_generations`. */
+const roundTarget = (s: Search): number => s.summary.start_generation + (s.summary.round + 1) * s.summary.config.stage_generations;
+
+/** One generation of the search: the body at the head of the queue trains to the round's target; a finished round is compared. */
 function searchTick(s: Search) {
   if (s.info.status !== "running") return;
-  const cfg = s.summary.config;
-  if (!s.queue.length) {
-    s.queue = living(s).map((v) => v.id);
-    s.trained = 0;
-  }
+  if (!s.queue.length) s.queue = living(s).map((v) => v.id);
   const body = s.queue[0];
-  if (s.info.training !== body) {
-    s.info = { ...s.info, training: body };
-    broadcastSearch(s);
-  }
-  setBodyStatus(s, body, "running");
   const run = runs.get(s.bodies.get(body)!.runId)!;
-  for (const m of step(run)) broadcast(m);
-  s.trained++;
-  if (s.trained < cfg.stage_generations) return;
+  const target = roundTarget(s);
+  if (run.detail.summary.generation < target) {
+    if (s.info.training !== body) {
+      s.info = { ...s.info, training: body };
+      broadcastSearch(s);
+    }
+    setBodyStatus(s, body, "running");
+    for (const m of step(run)) broadcast(m);
+    if (run.detail.summary.generation < target) return;
+  }
   // This body's share of the round is done: checkpoint it exactly, then the next body.
   const g = run.detail.summary.generation;
   if (!run.detail.checkpoints.includes(g)) run.detail.checkpoints.push(g);
@@ -685,16 +708,19 @@ function searchTick(s: Search) {
   v.generations = g;
   setBodyStatus(s, body, "stopped");
   s.queue.shift();
-  s.trained = 0;
   // As the real server: leaving a body says `training: null`; entering the next says its id (next tick).
   s.info = { ...s.info, training: null };
   broadcastSearch(s);
   if (s.queue.length) return;
-  s.info = { ...s.info, training: null };
   compare(s);
 }
 
-function newSearch(robot: RobotSpec, config: TrainConfig, cfg: BodySearchConfig, rounds: number | null, createdAt = Date.now() / 1000): Search {
+/**
+ * A new search on `robot`. `brain`: the robot's brain, which carries on as
+ * body 0 with its own settings from its newest saved state; without one the
+ * search makes the brain with `config`.
+ */
+function newSearch(robot: RobotSpec, config: TrainConfig, cfg: BodySearchConfig, rounds: number | null, createdAt = Date.now() / 1000, brain?: Run): Search {
   // As the real server names them: 20261209-162131-rover-search.
   const d = new Date(createdAt * 1000);
   const p2 = (n: number) => String(n).padStart(2, "0");
@@ -721,14 +747,21 @@ function newSearch(robot: RobotSpec, config: TrainConfig, cfg: BodySearchConfig,
     },
     config: { ...config, body: null },
     design: JSON.parse(JSON.stringify(robot)) as RobotSpec,
-    summary: { config: cfg, round: 0, variants: [], best: 0 },
+    summary: { config: cfg, round: 0, variants: [], best: 0, start_generation: 0 },
     bodies: new Map(),
     rnd: rng(hash(id)),
     queue: [],
-    trained: 0,
   };
   searches.set(id, s);
-  addBody(s, null, s.design, []);
+  if (brain) {
+    // From the brain's newest saved state (stopping keeps the exact state, as the real server's stop does).
+    const d = brain.detail;
+    const g = d.summary.generation;
+    if (!d.checkpoints.includes(g)) d.checkpoints.push(g);
+    d.summary = { ...d.summary, last_checkpoint: g };
+    s.summary.start_generation = g;
+  }
+  addBody(s, null, s.design, [], brain);
   // Bodies made before the first round: changed copies of the design.
   breed(s, []);
   refreshInfo(s);
@@ -745,10 +778,11 @@ function searchDetail(s: Search): SearchDetail {
   };
 }
 
-function validateSearchStart(robotId: string, config: TrainConfig, cfg: BodySearchConfig, rounds: number | null): Issue[] {
-  const issues = validateStart(robotId, { ...config, body: null });
+/** `config` null: the search starts from the robot's brain and only its own settings are checked. */
+function validateSearchStart(robotId: string, config: TrainConfig | null, cfg: BodySearchConfig, rounds: number | null): Issue[] {
+  const issues = config ? validateStart(robotId, { ...config, body: null }) : [];
   const bad = (message: string) => issues.push({ severity: "error", target: { type: "config" }, message });
-  if (config.body) bad("A body search cannot also tune the body's proportions.");
+  if (config?.body) bad("A body search cannot also tune the body's proportions.");
   if (!Number.isInteger(cfg.variants) || cfg.variants < 2 || cfg.variants > 16) bad("Bodies at once must be a whole number from 2 to 16.");
   if (!Number.isInteger(cfg.stage_generations) || cfg.stage_generations < 1 || cfg.stage_generations > 10_000) bad("Generations per round must be from 1 to 10000.");
   if (!Number.isInteger(cfg.grace) || cfg.grace < 0 || cfg.grace > 20) bad("Protection for a new body must be from 0 to 20 comparisons.");
@@ -967,9 +1001,16 @@ function onMessage(sock: MockSocket, text: string) {
       if (busy) return error(`Run ${busy.detail.summary.id} is running; stop it before starting a body search`);
       if (searchBusy) return error(`Body search ${searchBusy.info.id} is running; stop it before starting another`);
       if (searchOf(m.robot_id)) return error(`Robot "${m.robot_id}" already has a body search; discard it before starting another`);
+      if (!robots.has(m.robot_id)) return error(`No robot "${m.robot_id}" in the library.`);
+      // With a brain the search starts from it, with its settings; without one it makes the brain.
+      const brain = brainOf(m.robot_id);
+      if (brain && m.config) return error(`Robot "${m.robot_id}" has a brain: the body search starts from it with its settings, so send no training settings`);
+      if (!brain && !m.config) return error(`Robot "${m.robot_id}" has no brain yet: send the training settings for the brain the body search makes`);
+      if (brain && brain.detail.config.body) return error(`Robot "${m.robot_id}"'s brain tunes its body's proportions; a body search cannot start from it. Reset the brain first`);
+      if (brain && brain.detail.summary.last_checkpoint === null) return error(`Robot "${m.robot_id}"'s brain has no saved state yet`);
       const issues = validateSearchStart(m.robot_id, m.config, m.search, m.rounds);
       if (issues.length) return error("The body search settings are not valid.", issues);
-      const s = newSearch(robots.get(m.robot_id)!, m.config, m.search, m.rounds);
+      const s = brain ? newSearch(robots.get(m.robot_id)!, brain.detail.config, m.search, m.rounds, undefined, brain) : newSearch(robots.get(m.robot_id)!, m.config!, m.search, m.rounds);
       broadcastSearch(s);
       ensureTimer();
       return;
@@ -1193,7 +1234,16 @@ const server = createServer((req, res) => {
           return json(res, 200, run.detail.summary);
         }
         if (method === "DELETE") {
-          if (run.detail.summary.search) return json(res, 409, { message: "This run belongs to a body search: delete the search instead.", issues: [] });
+          const ref = run.detail.summary.search;
+          if (ref && ref.body !== 0) return json(res, 409, { message: "This run is a changed body of a body search: it goes when the search is discarded.", issues: [] });
+          if (ref) {
+            // "Reset brain" on the brain of a robot with a search: the search goes with it.
+            const s = searches.get(ref.search);
+            if (s && s.info.status !== "stopped") return json(res, 409, { message: "Stop the body search before resetting the brain.", issues: [] });
+            if (s) dropSearch(s);
+            runs.delete(id);
+            return json(res, 204);
+          }
           if (run.detail.summary.status !== "stopped") return json(res, 409, { message: "Stop the run before deleting it.", issues: [] });
           runs.delete(id);
           return json(res, 204);
@@ -1211,27 +1261,18 @@ const server = createServer((req, res) => {
           const body = Number(parts[4]);
           const b = s.bodies.get(body);
           if (!b) return json(res, 404, { message: `No body ${parts[4]} in this search.`, issues: [] });
+          if (body === 0) return json(res, 409, { message: "The starting design is the robot itself: its brain is the robot's brain already.", issues: [] });
           return void readBody(req).then((q) => {
             const name = String((q as AdoptRequest | undefined)?.name ?? "").trim();
-            const replace = (q as AdoptRequest | undefined)?.replace === true;
-            if (body !== 0 && !name) return json(res, 400, { message: "Give the new robot a name.", issues: [] });
-            if (body === 0) {
-              // The design gets this brain as its one brain.
-              const lib = robots.get(s.design.id);
-              if (!lib || bodyKey(lib) !== bodyKey(s.design)) return json(res, 409, { message: "The robot is no longer the design this search started from.", issues: [] });
-              const own = brainOf(s.design.id);
-              if (own && isActive(own.detail.summary.status)) return json(res, 409, { message: `${lib.name}'s brain is training; stop it first.`, issues: [] });
-              if (own && !replace) return json(res, 409, { message: `${lib.name} already has a brain; send replace to put this one in its place.`, issues: [] });
-              if (own) runs.delete(own.detail.summary.id);
-            }
+            if (!name) return json(res, 400, { message: "Give the new robot a name.", issues: [] });
             const src = runs.get(b.runId)!;
-            // For body 0 the design itself; otherwise a new library robot with this body.
-            // The real server makes the id from the name: "Rover Plus" → rover-plus, then -2, -3 if taken.
+            // A new library robot with this body. The real server makes the id
+            // from the name: "Rover Plus" → rover-plus, then -2, -3 if taken.
             const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "robot";
             let rid = slug;
             for (let k = 2; robots.has(rid); k++) rid = `${slug}-${k}`;
-            const robot: RobotSpec = body === 0 ? JSON.parse(JSON.stringify(s.design)) : { ...JSON.parse(JSON.stringify(b.robot)), id: rid, name };
-            if (body !== 0) robots.set(robot.id, robot);
+            const robot: RobotSpec = { ...JSON.parse(JSON.stringify(b.robot)), id: rid, name };
+            robots.set(robot.id, robot);
             const copy = JSON.parse(JSON.stringify(src.detail)) as RunDetail;
             const runId = `run-${robot.id}-${Date.now().toString(36)}a${body}`;
             copy.summary = { ...copy.summary, id: runId, robot_id: robot.id, robot_name: robot.name, status: "stopped", search: null, robot_current: true, created_at: Date.now() / 1000 };
@@ -1245,7 +1286,7 @@ const server = createServer((req, res) => {
         }
         if (method === "DELETE") {
           if (s.info.status !== "stopped") return json(res, 409, { message: "Stop the body search before deleting it.", issues: [] });
-          dropSearch(s);
+          discardSearch(s);
           return json(res, 204);
         }
         return json(res, 200, searchDetail(s));

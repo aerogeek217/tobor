@@ -1,16 +1,23 @@
-//! One robot, one brain: brings data saved before the rule under it, at
-//! start-up, before the server serves anything (PLAN.md, "What happens to
-//! what is already saved").
+//! One robot, one brain, and one training: brings data saved before these
+//! rules under them, at start-up, before the server serves anything
+//! (PLAN.md, "What happens to what is already saved" under "One robot, one
+//! brain" and "One training").
 //!
 //! - **Brains.** Ordinary runs (not bodies of a search) are grouped by
 //!   robot id. The robot keeps, among the runs whose snapshot body equals
 //!   its current body, the best one ([`brain_rank`]). Every other run gets a
 //!   robot of its own: a new library robot with the run's snapshot body, a
 //!   fresh id, named "<robot> (brain 2)", "(brain 3)", … in rank order.
-//! - **Searches.** Grouped by design robot id; the robot keeps, among the
-//!   searches whose design is its current body, the one with the most
-//!   rounds done (ties: newest). Every other search moves to a new robot
-//!   with its own design, "<robot> (search 2)", ….
+//! - **Searches.** Grouped by design robot id. Body 0's run of a search is
+//!   a brain too (the search's starting design), so a robot that keeps an
+//!   ordinary brain keeps no search: every search of it moves to a new
+//!   robot with that search's design, whose brain is the search's body 0.
+//!   A robot without an ordinary brain keeps, among the searches whose
+//!   design is its current body, the one with the most rounds done (ties:
+//!   newest), and its body 0 is the robot's brain. The searches that leave
+//!   a robot are named "<robot> (search)", "<robot> (search 2)", … in rank
+//!   order, skipping names the library already has. A robot whose only
+//!   brain is body 0 of its one search is the normal state: nothing moves.
 //!
 //! Nothing is copied or deleted: a move re-points the run or search in
 //! place, file by file with atomic writes (the run's checkpoints, then its
@@ -258,6 +265,11 @@ fn plan(library: &Library, runs_dir: &Path, searches_dir: &Path) -> io::Result<V
     // brain while its own brain still names it).
     let mut reserved: HashSet<String> = robots.keys().cloned().collect();
 
+    // Robot names not to give a new robot.
+    let mut names: HashSet<String> = robots.values().map(|r| r.name.clone()).collect();
+    // What every run says about its place in a search.
+    let mut search_of_run: HashMap<String, Option<tobor_model::SearchRef>> = HashMap::new();
+
     let mut brains: BTreeMap<String, Vec<RunMeta>> = BTreeMap::new();
     for id in ids_in(runs_dir)? {
         let dir = RunDir::new(runs_dir, &id);
@@ -265,6 +277,7 @@ fn plan(library: &Library, runs_dir: &Path, searches_dir: &Path) -> io::Result<V
             Ok(m) => {
                 reserved.insert(m.summary.robot_id.clone());
                 reserved.insert(m.robot.id.clone());
+                search_of_run.insert(id.clone(), m.summary.search.clone());
                 if m.summary.search.is_none() {
                     brains.entry(m.summary.robot_id.clone()).or_default().push(m);
                 }
@@ -300,10 +313,28 @@ fn plan(library: &Library, runs_dir: &Path, searches_dir: &Path) -> io::Result<V
         Ok((robot, note))
     };
 
+    // A name for the `k`-th thing (from 1) of `kind` leaving robot `base`
+    // that no robot has: "Rover (search)", "Rover (search 2)", … (brains
+    // count from 2: "Rover (brain 2)").
+    let mut fresh_name = |base: &str, kind: &str, k: &mut u32| -> String {
+        loop {
+            let name = if *k == 1 { format!("{base} ({kind})") } else { format!("{base} ({kind} {k})") };
+            *k += 1;
+            if names.insert(name.clone()) {
+                return name;
+            }
+        }
+    };
+
+    // Robots that keep an ordinary brain: their searches all move.
+    let mut keeps_brain: HashSet<String> = HashSet::new();
     for (robot_id, mut runs) in brains {
         let lib = robots.get(&robot_id);
         runs.sort_by(brain_rank);
         let kept = lib.and_then(|r| runs.iter().position(|m| same_body(r, &m.robot)));
+        if kept.is_some() {
+            keeps_brain.insert(robot_id.clone());
+        }
         let base = lib.map(|r| r.name.clone()).unwrap_or_else(|| runs[0].summary.robot_name.clone());
         let mut k = 2;
         for (i, m) in runs.iter().enumerate() {
@@ -315,8 +346,7 @@ fn plan(library: &Library, runs_dir: &Path, searches_dir: &Path) -> io::Result<V
                 Some(r) if !same_body(r, &m.robot) => "trained on an earlier body of the robot",
                 Some(_) => "the robot keeps a better brain",
             };
-            let (robot, note) = new_robot(&m.robot, format!("{base} (brain {k})"), &mut reserved)?;
-            k += 1;
+            let (robot, note) = new_robot(&m.robot, fresh_name(&base, "brain", &mut k), &mut reserved)?;
             out.push(Planned {
                 record: Move {
                     kind: MoveKind::Brain,
@@ -335,11 +365,33 @@ fn plan(library: &Library, runs_dir: &Path, searches_dir: &Path) -> io::Result<V
     }
 
     for (robot_id, mut list) in searches {
+        // A search whose body 0 run does not name it (the searches are
+        // opened and repaired before this, so such a run names another
+        // search) is left alone rather than moved away from its brain.
+        list.retain(|m| {
+            let body0 = m.run_of(0).and_then(|r| search_of_run.get(r));
+            let ok = body0.is_none_or(|s| s.as_ref().is_some_and(|s| s.search == m.info.id && s.body == 0));
+            if !ok {
+                eprintln!(
+                    "tobor-server: one robot, one training: leaving search {} alone (its starting design's run is not marked as its body 0)",
+                    m.info.id
+                );
+            }
+            ok
+        });
+        if list.is_empty() {
+            continue;
+        }
         let lib = robots.get(&robot_id);
         list.sort_by(search_rank);
-        let kept = lib.and_then(|r| list.iter().position(|m| same_body(r, &m.design)));
+        let own_brain = keeps_brain.contains(&robot_id);
+        let kept = if own_brain {
+            None
+        } else {
+            lib.and_then(|r| list.iter().position(|m| same_body(r, &m.design)))
+        };
         let base = lib.map(|r| r.name.clone()).unwrap_or_else(|| list[0].info.robot_name.clone());
-        let mut k = 2;
+        let mut k = 1;
         for (i, m) in list.iter().enumerate() {
             if Some(i) == kept {
                 continue;
@@ -347,10 +399,10 @@ fn plan(library: &Library, runs_dir: &Path, searches_dir: &Path) -> io::Result<V
             let reason = match lib {
                 None => "its robot is no longer in the library",
                 Some(r) if !same_body(r, &m.design) => "started from an earlier body of the robot",
+                Some(_) if own_brain => "the robot keeps its own brain; this search's starting design has a brain of its own",
                 Some(_) => "the robot keeps a search with more rounds",
             };
-            let (robot, note) = new_robot(&m.design, format!("{base} (search {k})"), &mut reserved)?;
-            k += 1;
+            let (robot, note) = new_robot(&m.design, fresh_name(&base, "search", &mut k), &mut reserved)?;
             out.push(Planned {
                 record: Move {
                     kind: MoveKind::Search,

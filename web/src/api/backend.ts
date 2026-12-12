@@ -67,11 +67,10 @@ export interface Backend {
   getSearch(id: string): Promise<SearchDetail>;
   deleteSearch(id: string): Promise<void>;
   /**
-   * Save one body of a search (`POST /api/searches/{id}/bodies/{body}/adopt`):
-   * "Save as" a new robot, or for body 0 "Save this brain" as the design's
-   * brain (`replace` when the design already has one).
+   * "Save as" on a changed body of a search (`POST /api/searches/{id}/bodies/{body}/adopt`):
+   * a new robot named `name` with that body and its brain. Body 0 is refused.
    */
-  adoptBody(searchId: string, body: number, name: string, replace?: boolean): Promise<AdoptResponse>;
+  adoptBody(searchId: string, body: number, name: string): Promise<AdoptResponse>;
 }
 
 // ---------------------------------------------------------------------------
@@ -132,8 +131,8 @@ export class HttpBackend implements Backend {
   listSearches = () => this.req<SearchInfo[]>("GET", "/searches");
   getSearch = (id: string) => this.req<SearchDetail>("GET", `/searches/${encodeURIComponent(id)}`);
   deleteSearch = (id: string) => this.req<void>("DELETE", `/searches/${encodeURIComponent(id)}`);
-  adoptBody = (searchId: string, body: number, name: string, replace = false) =>
-    this.req<AdoptResponse>("POST", `/searches/${encodeURIComponent(searchId)}/bodies/${body}/adopt`, { name, replace } satisfies AdoptRequest);
+  adoptBody = (searchId: string, body: number, name: string) =>
+    this.req<AdoptResponse>("POST", `/searches/${encodeURIComponent(searchId)}/bodies/${body}/adopt`, { name } satisfies AdoptRequest);
 }
 
 // ---------------------------------------------------------------------------

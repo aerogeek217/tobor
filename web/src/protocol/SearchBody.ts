@@ -10,7 +10,8 @@ export type SearchBody = {
  */
 variant: number, 
 /**
- * The run that holds this body's brain, history and checkpoints.
+ * The run that holds this body's brain, history and checkpoints. For
+ * body 0 this is the robot's brain.
  */
 run_id: string, 
 /**

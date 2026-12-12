@@ -12,8 +12,8 @@ import {
   changesShort,
   copySearch,
   isProportionsOnly,
+  isBrainRun,
   lineage,
-  ordinaryRuns,
   proportionsOnly,
   roundProgress,
   protectedFor,
@@ -87,20 +87,23 @@ const variant = (p: Partial<BodyVariant>): BodyVariant => ({
 });
 
 describe("runs that belong to a body search", () => {
-  const brain = run({ id: "b1", created_at: 1 });
   const body0 = run({ id: "s1-body0", created_at: 5, search: { search: "s1", body: 0 } });
   const body3 = run({ id: "s1-body3", created_at: 6, status: "running", search: { search: "s1", body: 3 }, robot_current: false });
-  const runs = [brain, body0, body3];
+  const runs = [body0, body3];
 
-  it("stay out of the brain lists, the default brain and the robot's status", () => {
-    expect(ordinaryRuns(runs).map((r) => r.id)).toEqual(["b1"]);
-    expect(sessionsFor("dog", runs).map((r) => r.id)).toEqual(["b1"]);
-    expect(defaultBrain("dog", runs)?.id).toBe("b1");
-    expect(brainOf("dog", runs)?.id).toBe("b1");
-    // A body in training does not make the robot "training now".
+  it("body 0's run is the robot's brain; a changed body's run is not", () => {
+    expect(isBrainRun(body0)).toBe(true);
+    expect(isBrainRun(body3)).toBe(false);
+    expect(isBrainRun(run({ search: null }))).toBe(true);
+    expect(sessionsFor("dog", runs).map((r) => r.id)).toEqual(["s1-body0"]);
+    expect(defaultBrain("dog", runs)?.id).toBe("s1-body0");
+    expect(brainOf("dog", runs)?.id).toBe("s1-body0");
+    // A changed body in training does not make the robot's brain "training now"; body 0 in training does.
     expect(robotTraining("dog", runs).kind).toBe("trained");
-    expect(robotTraining("dog", [body0, body3]).kind).toBe("untrained");
-    expect(activeRun(runs)).toBeUndefined();
+    expect(robotTraining("dog", [{ ...body0, status: "running" }, body3]).kind).toBe("training");
+    expect(robotTraining("dog", [body3]).kind).toBe("untrained");
+    // The search is the one thing training: no body's run is an ordinary run that trains.
+    expect(activeRun([{ ...body0, status: "running" }, body3])).toBeUndefined();
   });
 });
 
@@ -127,6 +130,7 @@ describe("rounds and the bodies", () => {
     config: FALLBACK_SEARCH_DEFAULTS,
     round: 2,
     best: 2,
+    start_generation: 0,
     variants: [
       variant({ id: 0, scores: [score(1, 0.5, 2), score(2, 0.55, 2)] }),
       variant({ id: 1, parent: 0, born: 0, changes: [{ type: "remove", part: 6 }], retired: 2, scores: [score(1, 0.3, 3), score(2, 0.25, 3)] }),
@@ -187,14 +191,24 @@ describe("rounds and the bodies", () => {
 
   it("says how far a body is through the round", () => {
     // Round 3 of a search with 50 generations per round: every body starts it at generation 100.
-    expect(roundProgress(100, 2, 50)).toBe(0);
-    expect(roundProgress(125, 2, 50)).toBe(0.5);
-    expect(roundProgress(150, 2, 50)).toBe(1);
+    expect(roundProgress(100, 2, 50, 0)).toBe(0);
+    expect(roundProgress(125, 2, 50, 0)).toBe(0.5);
+    expect(roundProgress(150, 2, 50, 0)).toBe(1);
     // Never outside 0..1, and nothing without a generation.
-    expect(roundProgress(90, 2, 50)).toBe(0);
-    expect(roundProgress(175, 2, 50)).toBe(1);
-    expect(roundProgress(null, 2, 50)).toBeNull();
-    expect(roundProgress(10, 0, 0)).toBeNull();
+    expect(roundProgress(90, 2, 50, 0)).toBe(0);
+    expect(roundProgress(175, 2, 50, 0)).toBe(1);
+    expect(roundProgress(null, 2, 50, 0)).toBeNull();
+    expect(roundProgress(10, 0, 0, 0)).toBeNull();
+  });
+
+  it("counts the rounds from where the brain stood when the search began", () => {
+    // Started from a brain at generation 1500, 50 per round: round 1 runs 1500 to 1550, round 3 1600 to 1650.
+    expect(roundProgress(1500, 0, 50, 1500)).toBe(0);
+    expect(roundProgress(1525, 0, 50, 1500)).toBe(0.5);
+    expect(roundProgress(1625, 2, 50, 1500)).toBe(0.5);
+    expect(roundProgress(1650, 2, 50, 1500)).toBe(1);
+    // Counted from 0 it would look finished long ago.
+    expect(roundProgress(1525, 0, 50, 0)).toBe(1);
   });
 
   it("knows a body's line and its protection", () => {

@@ -1,5 +1,5 @@
 // Body searches in plain words, and the pure parts of the search screens:
-// which runs are ordinary brains, the lead of the best body over the
+// which runs can be a robot's brain, the lead of the best body over the
 // starting design in courses, the round by round series, the family tree's
 // layout, a body's progress through the round, the words for each change,
 // and the search settings' defaults and checks. The contract
@@ -16,13 +16,12 @@ export const MAX_SEARCH_GRACE = 20;
 
 // ---------------------------------------------------------------- which runs are brains
 
-/** A run that holds one body of a body search: trained, stopped and deleted by its search, never on its own. */
-export const isSearchRun = (r: Pick<RunSummary, "search">): boolean => r.search !== null && r.search !== undefined;
-
-/** The runs that are ordinary brains: the ones brain lists, robot status and the default brain use. */
-export function ordinaryRuns<T extends Pick<RunSummary, "search">>(runs: T[]): T[] {
-  return runs.filter((r) => !isSearchRun(r));
-}
+/**
+ * A run that can be a robot's brain: an ordinary run, or body 0 of a body
+ * search (the starting design is the robot, and its brain the robot's brain).
+ * The runs of changed bodies are not: they belong to their search.
+ */
+export const isBrainRun = (r: Pick<RunSummary, "search">): boolean => !r.search || r.search.body === 0;
 
 /** The search that is training or paused right now, if any (one thing trains at a time). */
 export function activeSearch(searches: SearchInfo[]): SearchInfo | undefined {
@@ -237,13 +236,14 @@ export function familyTree(variants: ReadonlyArray<Pick<BodyVariant, "id" | "par
 // ---------------------------------------------------------------- the round, the line of parents
 
 /**
- * How far a living body is through the round being trained, 0 to 1. Every
- * body starts a round at (rounds done × generations per round): a new body
- * starts with its parent's brain, at its parent's generation.
+ * How far a living body is through the round being trained, 0 to 1. Rounds
+ * count from where the brain stood when the search began: every body starts
+ * round r + 1 at `start + r × stage` (`BodySearchSummary::start_generation`);
+ * a new body starts with its parent's brain, at its parent's generation.
  */
-export function roundProgress(generation: number | null, roundsDone: number, stage: number): number | null {
+export function roundProgress(generation: number | null, roundsDone: number, stage: number, start: number): number | null {
   if (generation === null || !(stage > 0)) return null;
-  return Math.max(0, Math.min(1, (generation - roundsDone * stage) / stage));
+  return Math.max(0, Math.min(1, (generation - start - roundsDone * stage) / stage));
 }
 
 /** The bodies from the design down to `id`, design first (for "made from …"). */

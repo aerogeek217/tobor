@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RobotSpec, RunSummary, SearchInfo } from "../../api/types";
-import { brainFacts, brainOf, changedBodyQuestion, deleteQuestion, discardQuestion, replaceQuestion, resetQuestion, searchOf, whatItHas } from "./oneBrain";
+import { brainFacts, brainOf, changedBodyQuestion, deleteQuestion, discardQuestion, resetOffered, resetQuestion, searchOf, startsFromText, trainingOf, whatItHas } from "./oneBrain";
 import { sameBody, uniqueName } from "../../model/robot";
 
 const run = (p: Partial<RunSummary>): RunSummary => ({
@@ -45,12 +45,15 @@ const info = (p: Partial<SearchInfo>): SearchInfo => ({
 });
 
 describe("a robot's brain", () => {
-  it("is its one ordinary run; bodies of a search and other robots' brains are not", () => {
+  it("is its ordinary run, or body 0's run of its search; changed bodies and other robots' brains are not", () => {
     const own = run({ id: "own" });
-    const body = run({ id: "body", search: { search: "s", body: 0 }, created_at: 9, benchmark: 0.9 });
+    const body0 = run({ id: "body0", search: { search: "s", body: 0 } });
+    const body3 = run({ id: "body3", search: { search: "s", body: 3 }, created_at: 9, benchmark: 0.9 });
     const dog = run({ id: "dog", robot_id: "dog", benchmark: 0.9 });
-    expect(brainOf("rover", [body, dog, own])?.id).toBe("own");
-    expect(brainOf("rover", [body, dog])).toBeNull();
+    expect(brainOf("rover", [body3, dog, own])?.id).toBe("own");
+    // With a search the starting design's run is the brain: a robot with a search always has one.
+    expect(brainOf("rover", [body3, dog, body0])?.id).toBe("body0");
+    expect(brainOf("rover", [body3, dog])).toBeNull();
     expect(brainOf("rover", [])).toBeNull();
   });
 
@@ -80,6 +83,49 @@ describe("a robot's body search", () => {
     expect(searchOf("rover", [older, many, newer])?.id).toBe("many");
     expect(searchOf("rover", [older, newer])?.id).toBe("newer");
     expect(searchOf("rover", [many, running, older])?.id).toBe("running");
+  });
+});
+
+describe("the robot's training", () => {
+  const brain = run({ id: "b", status: "stopped" });
+  const body0 = run({ id: "s-body0", search: { search: "s", body: 0 }, status: "running" });
+
+  it("is its brain without a search: its state, and train more once it has a saved brain", () => {
+    const t = trainingOf("rover", [brain], [], undefined);
+    expect(t.search).toBeNull();
+    expect(t.brain?.id).toBe("b");
+    expect(t.status).toBe("stopped");
+    expect(t.resumable).toBe(true);
+    expect(trainingOf("rover", [run({ last_checkpoint: null })], [], undefined).resumable).toBe(false);
+    expect(trainingOf("rover", [run({ status: "paused" })], [], undefined).status).toBe("paused");
+  });
+
+  it("is its search when it has one: the search's state, whatever body 0's run says", () => {
+    const t = trainingOf("rover", [body0], [info({ status: "paused" })], undefined);
+    expect(t.search?.id).toBe("s");
+    expect(t.brain?.id).toBe("s-body0");
+    expect(t.status).toBe("paused");
+    expect(trainingOf("rover", [run({ id: "s-body0", search: { search: "s", body: 0 }, last_checkpoint: null })], [info({ status: "stopped" })], undefined).resumable).toBe(true);
+  });
+
+  it("names what else trains, which train more stops first", () => {
+    const dogRun = run({ id: "d", robot_id: "dog", robot_name: "Dog", status: "running" });
+    expect(trainingOf("rover", [brain, dogRun], [], dogRun).blocker).toBe("Dog's brain");
+    // Its own brain is not something else.
+    expect(trainingOf("rover", [run({ id: "b", status: "running" })], [], run({ id: "b", status: "running" })).blocker).toBeNull();
+    const dogSearch = info({ id: "ds", robot_id: "dog", robot_name: "Dog", status: "running" });
+    expect(trainingOf("rover", [brain], [dogSearch], undefined).blocker).toBe("Dog's body search");
+    expect(trainingOf("rover", [body0], [info({ status: "running" })], undefined).blocker).toBeNull();
+  });
+
+  it("offers Reset brain while nothing trains; with a search only when it is stopped and the starting design is on screen", () => {
+    expect(resetOffered({ brain, search: null }, null)).toBe(true);
+    expect(resetOffered({ brain: run({ status: "running" }), search: null }, "x")).toBe(false);
+    expect(resetOffered({ brain: null, search: null }, null)).toBe(false);
+    const stopped = info({ status: "stopped" });
+    expect(resetOffered({ brain: body0, search: stopped }, "s-body0")).toBe(true);
+    expect(resetOffered({ brain: body0, search: stopped }, "s-body3")).toBe(false);
+    expect(resetOffered({ brain: body0, search: info({ status: "paused" }) }, "s-body0")).toBe(false);
   });
 });
 
@@ -128,9 +174,27 @@ describe("the questions before something goes", () => {
     expect(r.title).toBe("Reset Rover's brain?");
     expect(r.lines!.join(" ")).toContain("120 generations");
     expect(r.lines!.join(" ")).toContain("cannot be undone");
-    expect(discardQuestion("Rover", 9).lines![0]).toBe("9 bodies go with their brains. Robots saved from it stay.");
-    const rep = replaceQuestion("Rover", { generation: 300, benchmark: 0.25 }, { generation: 200, benchmark: null });
-    expect(rep.lines!.slice(0, 2)).toEqual(["Its brain now: 300 generations, 8.0 of 32 on the standard test.", "This brain: 200 generations."]);
+    expect(r.lines).toEqual(["Its brain is deleted: 120 generations.", "This cannot be undone."]);
+  });
+
+  it("with a body search, Reset says the brain and the search are both deleted", () => {
+    const r = resetQuestion("Rover", { generation: 1650, benchmark: 0.25 }, true);
+    expect(r.title).toBe("Reset Rover's brain?");
+    expect(r.lines).toEqual(["Its brain and its body search are both deleted. The brain: 1650 generations, 8.0 of 32 on the standard test.", "Robots saved from the search stay. This cannot be undone."]);
+  });
+
+  it("the search settings say where a search from the brain starts: its newest saved state", () => {
+    expect(startsFromText({ generation: 1500, last_checkpoint: 1500 })).toBe("Starts from its brain: 1500 generations");
+    expect(startsFromText({ generation: 1503, last_checkpoint: 1500 })).toBe("Starts from its brain: 1500 generations");
+    expect(startsFromText({ generation: 1, last_checkpoint: null })).toBe("Starts from its brain: 1 generation");
+  });
+
+  it("Discard says how many changed bodies go and that the robot keeps its brain with its generations", () => {
+    const d = discardQuestion("Rover", 8, 1650);
+    expect(d.title).toBe("Discard Rover's body search?");
+    expect(d.lines).toEqual(["8 changed bodies go with their brains.", "Rover keeps its brain, with its 1650 generations. Robots saved from the search stay.", "This cannot be undone."]);
+    expect(discardQuestion("Rover", 1, 1).lines!.slice(0, 2)).toEqual(["1 changed body goes with its brain.", "Rover keeps its brain, with its 1 generation. Robots saved from the search stay."]);
+    expect(discardQuestion("Rover", 0, 0).lines![0]).toBe("No changed body goes.");
   });
 
   it("say what goes with a robot", () => {
@@ -144,8 +208,8 @@ describe("the questions before something goes", () => {
   it("use no dashes as punctuation and never say adopt", () => {
     const qs = [
       resetQuestion("Rover", { generation: 3, benchmark: 0.1 }),
-      discardQuestion("Rover", 1),
-      replaceQuestion("Rover", { generation: 3, benchmark: null }, { generation: 4, benchmark: 1 }),
+      resetQuestion("Rover", { generation: 3, benchmark: null }, true),
+      discardQuestion("Rover", 1, 3),
       changedBodyQuestion("Rover", "its body search", "Rover 2"),
       deleteQuestion("Rover", null),
     ];

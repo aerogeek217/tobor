@@ -30,18 +30,6 @@
   background: var(--text);
   color: var(--bg);
 }
-/* Brain | Body search, beside the robot: the side shown is orange. */
-.side-switch {
-  height: 40px;
-}
-.side-switch button {
-  height: 30px;
-  padding: 0 14px;
-}
-.side-switch button.on {
-  background: var(--accent);
-  color: var(--bg);
-}
 
 /* ---------- the body below the picker row ---------- */
 .train-body {
@@ -619,10 +607,10 @@
 }
 /* The arena takes what the bodies above it and the family tree below it leave of the window. */
 .search-arena .arena {
-  height: clamp(260px, calc(100vh - 664px), 560px);
+  height: clamp(260px, calc(100vh - 674px), 560px);
 }
 .lab-col:has(.tree-panel:not(.open)) .search-arena .arena {
-  height: clamp(260px, calc(100vh - 506px), 560px);
+  height: clamp(260px, calc(100vh - 516px), 560px);
 }
 
 /* ---------- narrower windows ---------- */

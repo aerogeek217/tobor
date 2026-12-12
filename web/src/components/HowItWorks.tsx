@@ -72,7 +72,7 @@ export function HowItWorks({ onClose }: { onClose(): void }) {
             Each test course is <b>tried several times</b>, each a little different.
           </li>
           <li>
-            A <b>body search</b> trains changed copies of the body side by side.
+            A <b>body search</b> tries changed copies of the body alongside the robot, starting from its brain.
           </li>
           <li>
             The arena shows <b>one recorded attempt</b> by a saved brain.

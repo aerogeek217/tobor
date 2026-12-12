@@ -37,13 +37,24 @@
 //! Before the first round, body 0 is the design and the other places are
 //! bred from it the same way ("round 0").
 //!
+//! # Starting from a brain
+//!
+//! [`Search::new`] trains the design from nothing. [`Search::from_brain`]
+//! starts from a saved trainer state instead: body 0 is that trainer,
+//! restored exactly (same run id, generation, curriculum and pinned scale,
+//! if any), and the first changed bodies are bred from it. Rounds count from
+//! its generation ([`BodySearchSummary::start_generation`]): round `r` ends
+//! at `start_generation + r × stage_generations`.
+//!
 //! # A new body
 //!
 //! [`Trainer::inherit`]: the parent's brain matched by id (new inputs and
 //! outputs start at zero weight), the learner's state, the parent's
-//! curriculum and generation count. Every body runs pinned to the design's
-//! scale ([`Trainer::new_pinned`]), body 0 included (for which that is its
-//! own scale, so body 0 is exactly an ordinary run of the design).
+//! curriculum and generation count. Every body runs pinned to body 0's
+//! scale ([`Trainer::new_pinned`]). A new search pins body 0 to the design's
+//! own scale, so body 0 is exactly an ordinary run of the design; a search
+//! from a brain keeps the brain's run as it was (unpinned, its scale is the
+//! design's own).
 //!
 //! # Saving and resuming
 //!
@@ -210,13 +221,57 @@ impl Search {
         }
         let scale = design.scale();
         let body0 = Trainer::new_pinned(&body_run_id(run_id, 0), design.clone(), train.clone(), library.clone(), Some(scale))?;
+        Ok(Search::with_design(run_id, design, train, config, body0, library, mutate))
+    }
+
+    /// A search whose body 0 continues the saved trainer `brain` (a robot's
+    /// brain): the design is the brain's robot, the run settings are the
+    /// brain's, and body 0 keeps the brain's run id, generation and pinned
+    /// scale. Rounds count from the brain's generation (see the module
+    /// docs). Refused for a brain that tunes its body.
+    pub fn from_brain(
+        run_id: &str,
+        brain: Checkpoint,
+        config: BodySearchConfig,
+        library: Vec<CourseSpec>,
+        mutate: MutateFn,
+    ) -> Result<Search, TrainError> {
+        let train = brain.config().clone();
+        if train.body.is_some() {
+            return Err(config_error(
+                "This brain was trained while tuning its body, so a body search cannot start from it. Reset the brain first to start a body search."
+                    .into(),
+            ));
+        }
+        let issues = validate_body_search(&config, &train);
+        if has_errors(&issues) {
+            return Err(TrainError::InvalidConfig(issues));
+        }
+        let design = brain.robot().clone();
+        let body0 = Trainer::restore(brain, library.clone())?;
+        Ok(Search::with_design(run_id, design, train, config, body0, library, mutate))
+    }
+
+    /// Body 0 is `body0`, at whatever generation it stands; the other places
+    /// are bred from it.
+    fn with_design(
+        run_id: &str,
+        design: RobotSpec,
+        train: TrainConfig,
+        config: BodySearchConfig,
+        body0: Trainer,
+        library: Vec<CourseSpec>,
+        mutate: MutateFn,
+    ) -> Search {
+        let start = body0.generation();
         let mut s = Search {
             run_id: run_id.to_string(),
             summary: BodySearchSummary {
                 config,
                 round: 0,
-                variants: vec![variant_of(0, None, 0, &design, 0)],
+                variants: vec![variant_of(0, None, 0, &design, start)],
                 best: 0,
+                start_generation: start,
             },
             robots: BTreeMap::from([(0, design.clone())]),
             trainers: BTreeMap::from([(0, body0)]),
@@ -226,7 +281,7 @@ impl Search {
             mutate,
         };
         s.breed(0, &[0]);
-        Ok(s)
+        s
     }
 
     pub fn summary(&self) -> &BodySearchSummary {
@@ -278,11 +333,11 @@ impl Search {
     }
 
     /// The generation every living body trains to in the current round:
-    /// `(rounds completed + 1) × stage_generations`. Every living body has
-    /// the same training age at a round boundary (a new body inherits its
-    /// parent's), so this is where each one stops.
+    /// `start_generation + (rounds completed + 1) × stage_generations`.
+    /// Every living body has the same training age at a round boundary (a
+    /// new body inherits its parent's), so this is where each one stops.
     pub fn round_target(&self) -> u32 {
-        (self.summary.round + 1) * self.summary.config.stage_generations
+        self.summary.start_generation + (self.summary.round + 1) * self.summary.config.stage_generations
     }
 
     /// Step-by-step driving (for the server): the body that trains next in

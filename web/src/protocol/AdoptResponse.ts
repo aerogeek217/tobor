@@ -3,15 +3,11 @@ import type { RobotSpec } from "./RobotSpec";
 import type { RunSummary } from "./RunSummary";
 
 /**
- * What adopting a body made ("Save as", or "Save this brain" for body 0).
- *
- * For a changed body: a new library robot with that body (a fresh id, the
- * requested name) and an ordinary run of it holding a copy of the body's
- * brain, history and checkpoints, so the robot arrives trained. For body 0:
- * an ordinary run of the design itself, which becomes that robot's one
- * brain (see `AdoptRequest::replace`), and `robot` is the design. Body 0 is
- * refused when the library no longer holds the design with the body the
- * search started from.
+ * What adopting a changed body made ("Save as"): a new library robot with
+ * that body (a fresh id, the requested name) and an ordinary run of it
+ * holding a copy of the body's brain, history and checkpoints, so the
+ * robot arrives trained. Body 0 is refused: it is the robot itself, and
+ * its brain is the robot's brain already.
  *
  * The copied run stays pinned to the design's scale (as the body was
  * trained and tested), so its brain keeps working exactly as in the search

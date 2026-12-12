@@ -24,6 +24,16 @@
 //!    motor at rest. It also inherits its parent's training age and
 //!    difficulty level.
 //!
+//! A search is part of a robot's training, not a thing beside it. **Body 0
+//! is the robot itself, and its brain is the robot's brain.** A search
+//! started on a robot that has a brain continues that brain as body 0: the
+//! first changed bodies are bred from it and inherit it. A search started on
+//! a robot without a brain makes the brain. Rounds count from the brain's
+//! training age at that moment ([`BodySearchSummary::start_generation`]):
+//! round `r` ends when every living body has trained to
+//! `start_generation + r × stage_generations`. While a robot has a search,
+//! its brain trains only as part of it.
+//!
 //! Rules that keep the comparison honest:
 //!
 //! - **Terrain is pinned to the design.** Obstacle sizes, time limits and
@@ -35,7 +45,8 @@
 //!   break one is not made.
 //! - **The design is the control.** Body 0 is the design, trained like every
 //!   other body and never retired, so "the best body against the design at
-//!   the same training" can be read off at every round.
+//!   the same training since the search began" can be read off at every
+//!   round.
 //! - Every body passes the same validation and limits as a hand-built robot.
 //!
 //! Everything is a function of the run's seed: the same search gives the
@@ -237,6 +248,12 @@ pub struct BodySearchSummary {
     pub variants: Vec<BodyVariant>,
     /// The best-ranked body of the latest comparison (0 before the first).
     pub best: u32,
+    /// The design's training age (generations) when the search began: 0
+    /// when the search made the robot's brain, the brain's generation when
+    /// it started from one. Round `r` ends at
+    /// `start_generation + r × config.stage_generations`.
+    #[serde(default)]
+    pub start_generation: u32,
 }
 
 /// A body with the robot it is, for tools that list a search's bodies.
@@ -259,11 +276,20 @@ pub struct BodyVariantRobot {
 // `SearchUpdate` says where the search stands. One thing trains at a time:
 // a search and an ordinary run exclude each other.
 //
-// A body's run cannot be trained, paused, stopped or deleted on its own
-// (`TrainResume`, `TrainPause`, `TrainUnpause`, `TrainStop` and
-// `DELETE /runs/{id}` are refused for it): the search does that. Adopting a
-// body (`POST /searches/{id}/bodies/{body}/adopt`) makes an independent
-// copy that is an ordinary run.
+// Body 0's run is the robot's brain. If the robot had a brain when the
+// search started, it is that same run (same id, history and checkpoints),
+// now with `RunSummary::search` naming body 0; otherwise the search made
+// it. When the search is deleted (`DELETE /searches/{id}`, "Discard") that
+// run stays and is an ordinary run again (`search` is `None`); the other
+// bodies' runs are deleted.
+//
+// A body's run cannot be trained, paused or stopped on its own
+// (`TrainResume`, `TrainPause`, `TrainUnpause` and `TrainStop` are refused
+// for it, body 0 included): the search does that. `DELETE /runs/{id}` is
+// refused for a changed body's run; for body 0's run it is "Reset brain"
+// and deletes the whole search with it. Adopting a changed body
+// (`POST /searches/{id}/bodies/{body}/adopt`) makes an independent copy
+// that is an ordinary run of a new robot.
 
 /// A run's place in a body search (`RunSummary::search`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -271,7 +297,8 @@ pub struct BodyVariantRobot {
 pub struct SearchRef {
     /// The search's id.
     pub search: String,
-    /// The body this run trains (`BodyVariant::id`; 0 = the design).
+    /// The body this run trains (`BodyVariant::id`). 0 = the design: that
+    /// run is the robot's brain.
     pub body: u32,
 }
 
@@ -330,7 +357,8 @@ pub struct SearchInfo {
 pub struct SearchBody {
     /// `BodyVariant::id`.
     pub variant: u32,
-    /// The run that holds this body's brain, history and checkpoints.
+    /// The run that holds this body's brain, history and checkpoints. For
+    /// body 0 this is the robot's brain.
     pub run_id: String,
     /// The body. Same `id` and `name` as the design; parts, joints and
     /// sensors differ.
@@ -342,7 +370,7 @@ pub struct SearchBody {
 #[ts(export)]
 pub struct SearchDetail {
     pub info: SearchInfo,
-    /// The run settings every body trains with.
+    /// The run settings every body trains with: the brain's.
     pub config: TrainConfig,
     /// The design, exactly as it was when the search started.
     pub design: RobotSpec,
@@ -357,25 +385,15 @@ pub struct SearchDetail {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct AdoptRequest {
-    /// Name of the new library robot. Ignored for body 0, which is the
-    /// design: no robot is made for it.
+    /// Name of the new library robot.
     pub name: String,
-    /// Body 0 only: the design robot may already have a brain (a robot has
-    /// at most one). Without `replace` the request is then refused; with it
-    /// that brain is deleted and the body's brain takes its place.
-    #[serde(default)]
-    pub replace: bool,
 }
 
-/// What adopting a body made ("Save as", or "Save this brain" for body 0).
-///
-/// For a changed body: a new library robot with that body (a fresh id, the
-/// requested name) and an ordinary run of it holding a copy of the body's
-/// brain, history and checkpoints, so the robot arrives trained. For body 0:
-/// an ordinary run of the design itself, which becomes that robot's one
-/// brain (see `AdoptRequest::replace`), and `robot` is the design. Body 0 is
-/// refused when the library no longer holds the design with the body the
-/// search started from.
+/// What adopting a changed body made ("Save as"): a new library robot with
+/// that body (a fresh id, the requested name) and an ordinary run of it
+/// holding a copy of the body's brain, history and checkpoints, so the
+/// robot arrives trained. Body 0 is refused: it is the robot itself, and
+/// its brain is the robot's brain already.
 ///
 /// The copied run stays pinned to the design's scale (as the body was
 /// trained and tested), so its brain keeps working exactly as in the search

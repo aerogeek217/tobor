@@ -42,7 +42,7 @@ fn tiny_search() -> BodySearchConfig {
 fn start_msg(rounds: Option<u32>) -> ClientMsg {
     ClientMsg::SearchStart {
         robot_id: "rover".into(),
-        config: tiny(),
+        config: Some(tiny()),
         search: tiny_search(),
         rounds,
     }
@@ -217,19 +217,29 @@ async fn pause_exclusion_live_replays_and_adopting_while_running() {
     assert!(wait_error(&mut c).await.contains("Body search"));
     c.send(&start_msg(None)).await;
     assert!(wait_error(&mut c).await.contains("Body search"));
-    // Adopting works while it runs (body 0: the design, no new robot).
-    let r: AdoptResponse = reqwest::Client::new()
+    // Body 0 is the robot itself: it cannot be saved as another robot.
+    let r = reqwest::Client::new()
         .post(s.url(&format!("/api/searches/{id}/bodies/0/adopt")))
-        .json(&AdoptRequest { name: "ignored".into(), replace: false })
+        .json(&AdoptRequest { name: "Copy".into() })
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let msg = r.json::<tobor_model::ApiError>().await.unwrap().message;
+    assert!(msg.contains("starting design") && msg.contains("Save as"), "{msg}");
+    // A changed body is saved while the search runs.
+    let d: SearchDetail = get(&s, &format!("/api/searches/{id}")).await;
+    let r: AdoptResponse = reqwest::Client::new()
+        .post(s.url(&format!("/api/searches/{id}/bodies/{}/adopt", d.bodies[1].variant)))
+        .json(&AdoptRequest { name: "Rover Two".into() })
         .send()
         .await
         .unwrap()
         .json()
         .await
         .unwrap();
-    assert_eq!(r.robot.id, "rover");
+    assert_eq!(r.robot.id, "rover-two");
     assert_eq!(r.run.search, None);
-    assert_eq!(r.run.robot_id, "rover");
     // Pause and unpause.
     c.send(&ClientMsg::SearchPause { search_id: id.clone() }).await;
     wait_search(&mut c, |i| i.id == id && i.status == RunStatus::Paused).await;
@@ -243,14 +253,15 @@ async fn pause_exclusion_live_replays_and_adopting_while_running() {
     wait_search(&mut c, |i| i.id == id && i.status == RunStatus::Running).await;
     c.send(&ClientMsg::SearchStop { search_id: id.clone() }).await;
     wait_search(&mut c, |i| i.id == id && i.status == RunStatus::Stopped).await;
-    // An ordinary run excludes a search the other way round. The adopted
-    // run is rover's one brain, so it is continued, not started anew.
+    // Body 0's run is rover's brain: it trains only through the search.
     c.send(&ClientMsg::TrainStart {
         robot_id: "rover".into(),
         config: tiny(),
     })
     .await;
-    assert!(wait_error(&mut c).await.contains("already has a brain"));
+    let e = wait_error(&mut c).await;
+    assert!(e.contains("already has a brain") && e.contains("body search"), "{e}");
+    // An ordinary run excludes a search the other way round.
     c.send(&ClientMsg::TrainResume { run_id: r.run.id.clone() }).await;
     let run = c
         .until(T, |m| match m {
@@ -265,16 +276,6 @@ async fn pause_exclusion_live_replays_and_adopting_while_running() {
     })
     .await;
     assert!(wait_error(&mut c).await.contains("stop it"));
-    // Replacing a brain that trains is refused.
-    let busy = reqwest::Client::new()
-        .post(s.url(&format!("/api/searches/{id}/bodies/0/adopt")))
-        .json(&AdoptRequest { name: String::new(), replace: true })
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(busy.status(), StatusCode::CONFLICT);
-    let msg = busy.json::<tobor_model::ApiError>().await.unwrap().message;
-    assert!(msg.contains("brain is training; stop it"), "{msg}");
     c.send(&ClientMsg::TrainStop { run_id: run.id.clone() }).await;
     c.until(T, |m| match m {
         ServerMsg::RunUpdate { run: r } if r.id == run.id && r.status == RunStatus::Stopped => Some(()),
@@ -335,7 +336,7 @@ async fn adopting_a_changed_body_and_deleting_the_search() {
     let body = d.bodies.iter().find(|b| b.robot.parts != d.design.parts).expect("a changed body").clone();
     let resp = reqwest::Client::new()
         .post(s.url(&format!("/api/searches/{id}/bodies/{}/adopt", body.variant)))
-        .json(&AdoptRequest { name: "Rover Plus".into(), replace: false })
+        .json(&AdoptRequest { name: "Rover Plus".into(), })
         .send()
         .await
         .unwrap();
@@ -384,7 +385,7 @@ async fn adopting_a_changed_body_and_deleting_the_search() {
     // A second adoption with the same name gets a fresh id.
     let r2: AdoptResponse = reqwest::Client::new()
         .post(s.url(&format!("/api/searches/{id}/bodies/{}/adopt", body.variant)))
-        .json(&AdoptRequest { name: "Rover Plus".into(), replace: false })
+        .json(&AdoptRequest { name: "Rover Plus".into(), })
         .send()
         .await
         .unwrap()
@@ -395,26 +396,33 @@ async fn adopting_a_changed_body_and_deleting_the_search() {
     // Unknown body / search.
     let bad = reqwest::Client::new()
         .post(s.url(&format!("/api/searches/{id}/bodies/999/adopt")))
-        .json(&AdoptRequest { name: "x".into(), replace: false })
+        .json(&AdoptRequest { name: "x".into(), })
         .send()
         .await
         .unwrap();
     assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
     let bad = reqwest::Client::new()
         .post(s.url("/api/searches/nope/bodies/0/adopt"))
-        .json(&AdoptRequest { name: "x".into(), replace: false })
+        .json(&AdoptRequest { name: "x".into(), })
         .send()
         .await
         .unwrap();
     assert_eq!(bad.status(), StatusCode::NOT_FOUND);
 
-    // Delete: the search and its bodies' runs go; the adopted copies stay.
+    // Discard: the search and its changed bodies' runs go; body 0's run
+    // stays as rover's brain, and the adopted copies stay.
     let r = reqwest::Client::new().delete(s.url(&format!("/api/searches/{id}"))).send().await.unwrap();
     assert_eq!(r.status(), StatusCode::NO_CONTENT);
     let runs: Vec<RunSummary> = get(&s, "/api/runs").await;
     assert!(runs.iter().all(|x| x.search.is_none()));
     assert!(runs.iter().any(|x| x.id == r2.run.id));
     assert!(runs.iter().any(|x| x.id == dst.summary.id));
+    let body0 = &d.bodies[0];
+    assert_eq!(body0.variant, 0);
+    assert!(runs.iter().any(|x| x.id == body0.run_id && x.robot_id == "rover"));
+    for b in d.bodies.iter().skip(1) {
+        assert!(runs.iter().all(|x| x.id != b.run_id), "body {} is gone", b.variant);
+    }
     let list: Vec<SearchInfo> = get(&s, "/api/searches").await;
     assert!(list.is_empty());
     assert_eq!(

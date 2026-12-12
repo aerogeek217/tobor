@@ -68,7 +68,7 @@ describe("HttpBackend", () => {
 });
 
 describe("HttpBackend under one robot, one brain", () => {
-  it("saves with reset=true only when asked, and sends replace when saving a body", async () => {
+  it("saves with reset=true only when asked, and sends only the name when saving a body", async () => {
     const calls: Array<[string, string | undefined, string | undefined]> = [];
     const fake = (async (url: string, init?: RequestInit) => {
       calls.push([url, init?.method, init?.body as string | undefined]);
@@ -77,10 +77,8 @@ describe("HttpBackend under one robot, one brain", () => {
     const b = new HttpBackend("/api", fake);
     await b.putRobot(emptyRobot("rover", "Rover"));
     await b.putRobot(emptyRobot("rover", "Rover"), { reset: true });
-    await b.adoptBody("s1", 0, "", true);
     await b.adoptBody("s1", 4, "Rover body 4");
-    expect(calls.map((c) => c[0])).toEqual(["/api/robots/rover", "/api/robots/rover?reset=true", "/api/searches/s1/bodies/0/adopt", "/api/searches/s1/bodies/4/adopt"]);
-    expect(JSON.parse(calls[2][2]!)).toEqual({ name: "", replace: true });
-    expect(JSON.parse(calls[3][2]!)).toEqual({ name: "Rover body 4", replace: false });
+    expect(calls.map((c) => c[0])).toEqual(["/api/robots/rover", "/api/robots/rover?reset=true", "/api/searches/s1/bodies/4/adopt"]);
+    expect(JSON.parse(calls[2][2]!)).toEqual({ name: "Rover body 4" });
   });
 });

@@ -10,7 +10,7 @@ import type { TrainConfig } from "./TrainConfig";
  */
 export type SearchDetail = { info: SearchInfo, 
 /**
- * The run settings every body trains with.
+ * The run settings every body trains with: the brain's.
  */
 config: TrainConfig, 
 /**

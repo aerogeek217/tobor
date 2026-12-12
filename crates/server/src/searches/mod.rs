@@ -11,6 +11,34 @@
 //! (so replays of the live champion, `Hello::active_run` and the run
 //! messages work unchanged); while a search is running or paused, nothing
 //! else may start training, and the other way round.
+//!
+//! Body 0's run is the robot's brain ("One robot, one training" in
+//! `tobor_model::protocol`). A search started on a robot that has a brain
+//! continues that run as body 0 (same id, history and checkpoints); one
+//! started on a robot without a brain makes it. So a body's run is always
+//! found through the search's record ([`SearchMeta::run_of`]), never derived
+//! from the search's id.
+//!
+//! Start-up repairs delete trained data only on positive evidence:
+//!
+//! - Discard ([`SearchManager::delete`]) keeps body 0's run as an ordinary
+//!   run. It first writes a marker in the search's folder
+//!   ([`storage::DISCARD_MARKER`]), then makes body 0's run ordinary, then
+//!   deletes the changed bodies' runs, then the folder. Start-up finishes a
+//!   Discard only where the marker is.
+//! - A start writes the changed bodies' runs, `state.json`, flags the
+//!   brain's run as body 0, and writes `search.json` last. A start cut short
+//!   leaves a folder without a record: start-up deletes the changed bodies'
+//!   runs that name it and the folder, and makes a body 0 run that names it
+//!   ordinary again.
+//! - Deleting a search with its brain (Reset, a robot deleted or its body
+//!   changed) goes: changed bodies, the folder (marker and all), body 0's
+//!   run last, so an interruption leaves at worst the brain as an ordinary
+//!   run.
+//! - Anything else that looks wrong is repaired without deleting: a body 0
+//!   run listed in a record without a marker that has lost its reference
+//!   gets it back; a changed body's run that names a search with no folder
+//!   is left on disk.
 
 pub mod storage;
 mod worker;
@@ -157,9 +185,24 @@ pub(crate) fn create_body_run(
 }
 
 impl SearchManager {
-    /// Opens the searches directory. A search that was not stopped cleanly
-    /// is rolled back to its last consistent state (`state.json`) and
-    /// marked stopped; see [`storage`].
+    /// Opens the searches directory and brings every search to a
+    /// consistent state (see the module docs):
+    ///
+    /// - A folder with the Discard marker: the Discard is finished.
+    /// - A folder without `search.json` (a start cut short before its
+    ///   record, or a deletion cut short): the changed bodies' runs that
+    ///   name it go, a body 0 run that names it becomes ordinary, then the
+    ///   folder goes.
+    /// - A record whose body 0 run has lost its reference to the search: the
+    ///   reference is put back (the record lists that run as body 0).
+    /// - A run that names a search with no folder: body 0's run becomes an
+    ///   ordinary run (it is a brain; nothing is deleted); a changed body's
+    ///   run is left on disk and counted in the log.
+    /// - A search that was not stopped cleanly is rolled back to its last
+    ///   consistent state (`state.json`) and marked stopped; see [`storage`].
+    /// - Bodies `state.json` knows whose runs exist but the record does not
+    ///   list (a death between the two writes at the end of a round) are put
+    ///   back into the record.
     pub fn open(
         searches_dir: PathBuf,
         runs: Arc<RunManager>,
@@ -175,9 +218,12 @@ impl SearchManager {
             if !check_id(&id) || !entry.path().is_dir() {
                 continue;
             }
-            if let Err(e) = recover(&runs, &SearchDir::new(&searches_dir, &id)) {
+            if let Err(e) = open_one(&runs, &SearchDir::new(&searches_dir, &id), &id) {
                 eprintln!("tobor-server: cannot recover search {id}: {e}");
             }
+        }
+        if let Err(e) = clear_orphans(&runs, &searches_dir) {
+            eprintln!("tobor-server: cannot check the runs of deleted body searches: {e}");
         }
         Ok(SearchManager {
             searches_dir,
@@ -331,11 +377,15 @@ impl SearchManager {
         Ok(info)
     }
 
-    /// Starts a new search of `design`.
+    /// Starts a new search of `design` (see `ClientMsg::SearchStart`). For a
+    /// robot that has a brain, `config` must be `None`: the search continues
+    /// that brain as body 0 from its newest checkpoint, with its settings.
+    /// For a robot without one, `config` is required and body 0's run, made
+    /// by the search, is the robot's brain.
     pub async fn start(
         self: &Arc<Self>,
         design: RobotSpec,
-        config: TrainConfig,
+        config: Option<TrainConfig>,
         search: BodySearchConfig,
         rounds: Option<u32>,
         library: Vec<CourseSpec>,
@@ -356,53 +406,139 @@ impl SearchManager {
                     design.name
                 )));
             }
+            let brain = me.runs.brains_of(&design.id)?.into_iter().next();
             let created_at = now_unix();
             let short: String = design.id.chars().take(20).collect();
             let id = new_run_id(&me.searches_dir, &format!("{short}-search"), created_at);
-            let mut s = Search::new(&id, design.clone(), config.clone(), search.clone(), library, DEFAULT_MUTATE)
-                .map_err(train_error)?;
+            let mut s = match (&brain, config) {
+                (Some(_), Some(_)) => {
+                    return Err(OpError::new(format!(
+                        "{} has a brain, so the body search starts from it with the brain's own training settings; none can be chosen. Reset the brain first to train with other settings.",
+                        design.name
+                    )));
+                }
+                (None, None) => {
+                    return Err(OpError::new(format!(
+                        "{} has no brain yet, so the body search makes it: choose its training settings.",
+                        design.name
+                    )));
+                }
+                (Some(b), None) => {
+                    let cp = RunDir::new(&me.runs.runs_dir, &b.id).latest_checkpoint()?.ok_or_else(|| {
+                        OpError::new(format!(
+                            "{}'s brain has no saved state yet. Train it until it has one, then start the body search.",
+                            design.name
+                        ))
+                    })?;
+                    if !same_body(cp.robot(), &design) {
+                        return Err(OpError::new(format!(
+                            "{}'s brain was trained on another body than the robot has now, so a body search cannot start from it. Reset the brain first.",
+                            design.name
+                        )));
+                    }
+                    // The robot's name may have changed since the checkpoint
+                    // was written: the bodies take the name it has now.
+                    let cp = cp.renamed(cp.run_id(), &design.id, &design.name);
+                    Search::from_brain(&id, cp, search.clone(), library, DEFAULT_MUTATE).map_err(train_error)?
+                }
+                (None, Some(config)) => {
+                    Search::new(&id, design.clone(), config, search.clone(), library, DEFAULT_MUTATE).map_err(train_error)?
+                }
+            };
+            let config = s.train_config().clone();
             let dir = me.dir(&id);
             dir.create()?;
-            let mut bodies = Vec::new();
-            for v in s.living() {
-                let robot = s.robot(v).expect("a living body has a robot").clone();
-                let t = s.trainer_mut(v).expect("a living body has a trainer");
-                create_body_run(&me.runs, &id, v, t, &robot)?;
-                bodies.push(BodyRun {
-                    variant: v,
-                    run_id: body_run_id(&id, v),
-                });
+            let brain_id = brain.as_ref().map(|b| b.id.clone());
+            // Every step in the order start-up can undo (see the module
+            // docs); a step that fails is undone at once.
+            let made = (|| -> Result<SearchMeta, OpError> {
+                let mut bodies = Vec::new();
+                for v in s.living() {
+                    if v == 0
+                        && let Some(b) = &brain_id
+                    {
+                        bodies.push(BodyRun {
+                            variant: 0,
+                            run_id: b.clone(),
+                        });
+                        continue;
+                    }
+                    let robot = s.robot(v).expect("a living body has a robot").clone();
+                    let t = s.trainer_mut(v).expect("a living body has a trainer");
+                    let meta = create_body_run(&me.runs, &id, v, t, &robot)?;
+                    bodies.push(BodyRun {
+                        variant: v,
+                        run_id: meta.summary.id,
+                    });
+                }
+                let mut info = SearchInfo {
+                    id: id.clone(),
+                    robot_id: design.id.clone(),
+                    robot_name: design.name.clone(),
+                    status: RunStatus::Running,
+                    created_at,
+                    learner: config.learner.kind(),
+                    round: 0,
+                    training: None,
+                    bodies: 0,
+                    living: 0,
+                    best: None,
+                    best_completion: None,
+                    design_completion: None,
+                    courses: tobor_train::VALIDATION_COURSES,
+                    stop_at_round: rounds,
+                    robot_current: true,
+                };
+                fill_info(&mut info, s.summary());
+                let meta = SearchMeta {
+                    info,
+                    config,
+                    design,
+                    search,
+                    stop_at_round: rounds,
+                    bodies,
+                };
+                dir.write_state(&s.checkpoint())?;
+                // The brain becomes body 0 before the record exists: cut
+                // short here, start-up finds a folder without a record and
+                // makes the brain ordinary again.
+                if let Some(b) = &brain_id {
+                    let rd = RunDir::new(&me.runs.runs_dir, b);
+                    let mut m = rd.read_meta()?;
+                    // Work past the checkpoint (none for a cleanly stopped
+                    // run) is not part of the brain the search continues.
+                    let g = s.trainer(0).expect("body 0 lives").generation();
+                    rd.truncate_history(g)?;
+                    let mut summary = m.summary.clone();
+                    summary.search = Some(SearchRef {
+                        search: id.clone(),
+                        body: 0,
+                    });
+                    summary.status = RunStatus::Stopped;
+                    summary.generation = g;
+                    summary.last_checkpoint = Some(g);
+                    me.runs.publish(&rd, &mut m, summary);
+                    // `publish` only logs a failed write.
+                    if rd.read_meta()?.summary.search.is_none() {
+                        return Err(OpError::new(format!(
+                            "Cannot start the body search: {}'s brain could not be saved as its starting design.",
+                            meta.design.name
+                        )));
+                    }
+                }
+                // Last: the record. From here the search exists.
+                dir.write_meta(&meta)?;
+                Ok(meta)
+            })();
+            match made {
+                Ok(meta) => Ok((s, dir, meta)),
+                Err(e) => {
+                    if let Err(u) = undo_start(&me.runs, &dir, &id, brain_id.as_deref()) {
+                        eprintln!("tobor-server: body search {id}: cannot undo a start that failed ({u}); it is undone at the next start");
+                    }
+                    Err(e)
+                }
             }
-            let mut info = SearchInfo {
-                id: id.clone(),
-                robot_id: design.id.clone(),
-                robot_name: design.name.clone(),
-                status: RunStatus::Running,
-                created_at,
-                learner: config.learner.kind(),
-                round: 0,
-                training: None,
-                bodies: 0,
-                living: 0,
-                best: None,
-                best_completion: None,
-                design_completion: None,
-                courses: tobor_train::VALIDATION_COURSES,
-                stop_at_round: rounds,
-                robot_current: true,
-            };
-            fill_info(&mut info, s.summary());
-            let meta = SearchMeta {
-                info,
-                config,
-                design,
-                search,
-                stop_at_round: rounds,
-                bodies,
-            };
-            dir.write_meta(&meta)?;
-            dir.write_state(&s.checkpoint())?;
-            Ok((s, dir, meta))
         })
         .await?;
         self.launch(s, dir, meta)
@@ -427,6 +563,11 @@ impl SearchManager {
             return Err(OpError::new("A search must run at least one round."));
         }
         let dir = self.known_dir(id)?;
+        if dir.is_discarding() {
+            return Err(OpError::new(format!(
+                "Body search {id} was being discarded when that stopped with an error. Discard it again."
+            )));
+        }
         let (s, dir, meta) = blocking(move || {
             let mut meta = dir.read_meta()?;
             let state = dir.read_state()?;
@@ -502,19 +643,50 @@ impl SearchManager {
         }
     }
 
-    /// Deletes a stopped search and the runs of all its bodies (adopted
-    /// copies are ordinary runs and stay). `Ok(false)` if unknown.
+    /// Discard: deletes a stopped search and the runs of its changed bodies
+    /// (adopted copies are ordinary runs and stay); body 0's run stays as an
+    /// ordinary run, the robot's brain, and is published. `Ok(false)` if
+    /// unknown.
     pub async fn delete(&self, id: &str) -> Result<bool, OpError> {
         let _l = self.runs.lifecycle().await;
         if self.is_active(id) {
             return Err(OpError::new(format!(
-                "Body search {id} is running or paused; stop it before deleting it."
+                "Body search {id} is running or paused; stop it before you Discard it."
             )));
         }
         let d = self.dir(id);
         if !check_id(id) || !d.dir.is_dir() {
             return Ok(false);
         }
+        let runs = self.runs.clone();
+        let id = id.to_string();
+        blocking(move || discard(&runs, &d, &id).map_err(OpError::from)).await?;
+        Ok(true)
+    }
+
+    /// Reset of run `run_id` (`DELETE /runs/{id}`): an ordinary run is
+    /// deleted as [`RunManager::delete`] does; body 0's run of a search is
+    /// deleted with the whole search and every body's run (refused while the
+    /// search is active); a changed body's run is refused. `Ok(false)` if
+    /// unknown.
+    pub async fn reset_brain(&self, run_id: &str) -> Result<bool, OpError> {
+        let _l = self.runs.lifecycle().await;
+        let rd = RunDir::new(&self.runs.runs_dir, run_id);
+        let search = if check_id(run_id) {
+            rd.read_meta().ok().and_then(|m| m.summary.search)
+        } else {
+            None
+        };
+        let Some(r) = search.filter(|r| r.body == 0 && check_id(&r.search) && self.dir(&r.search).exists()) else {
+            return self.runs.delete_locked(run_id).await;
+        };
+        if self.is_active(&r.search) {
+            return Err(OpError::new(format!(
+                "This brain is training in body search {}; stop the body search before you Reset the brain.",
+                r.search
+            )));
+        }
+        let d = self.dir(&r.search);
         let runs_dir = self.runs.runs_dir.clone();
         blocking(move || remove_search(&runs_dir, &d).map_err(OpError::from)).await?;
         Ok(true)
@@ -531,8 +703,9 @@ impl SearchManager {
         Ok(self.list()?.into_iter().filter(|s| s.robot_id == robot_id).collect())
     }
 
-    /// Deletes stored search `id` and its bodies' runs; the caller holds
-    /// the lifecycle lock and has checked it is not active (blocking).
+    /// Deletes stored search `id` and every body's run, body 0's (the
+    /// robot's brain) included; the caller holds the lifecycle lock and has
+    /// checked it is not active (blocking).
     pub(crate) fn remove(&self, id: &str) -> io::Result<()> {
         let d = self.dir(id);
         if check_id(id) && d.dir.is_dir() {
@@ -587,26 +760,17 @@ impl SearchManager {
         skipped
     }
 
-    /// Adopts body `variant` of search `id` (see `AdoptResponse`): works
-    /// while the search runs (its body's newest checkpoint) and after.
-    ///
-    /// Body 0 makes the run the design robot's one brain: refused when the
-    /// library no longer holds the design unchanged, and when the robot
-    /// has a brain unless `replace` (then the new run is made completely
-    /// first and the old brain deleted after). The error's flag is true for
-    /// a conflict with what is stored (409).
-    pub async fn adopt(
-        &self,
-        id: &str,
-        variant: u32,
-        name: String,
-        replace: bool,
-    ) -> Result<AdoptResponse, (bool, OpError)> {
-        let plain = |e: OpError| (false, e);
-        let d = self.known_dir(id).map_err(plain)?;
-        // Body 0 changes the design robot's brain: nothing may start, stop
-        // or delete runs meanwhile.
-        let _l = if variant == 0 { Some(self.runs.lifecycle().await) } else { None };
+    /// Adopts changed body `variant` of search `id` ("Save as", see
+    /// `AdoptResponse`): works while the search runs (its body's newest
+    /// checkpoint) and after. Body 0 is refused: it is the robot itself, and
+    /// its brain is the robot's brain already.
+    pub async fn adopt(&self, id: &str, variant: u32, name: String) -> Result<AdoptResponse, OpError> {
+        let d = self.known_dir(id)?;
+        if variant == 0 {
+            return Err(OpError::new(
+                "Body 0 is the starting design: it is the robot itself, and its brain is the robot's brain already. Save as is for a changed body.",
+            ));
+        }
         let runs = self.runs.clone();
         let library = self.library.clone();
         let (robot, run) = blocking(move || {
@@ -621,62 +785,21 @@ impl SearchManager {
                 .latest_checkpoint()?
                 .ok_or_else(|| OpError::new(format!("Body {variant} has no checkpoint yet.")))?;
             let generation = cp.generation();
-            // Body 0: the brain the design robot has now, to replace.
-            let mut old_brains = Vec::new();
-            // The robot: the design itself for body 0, else a new library
-            // robot with this body.
-            let robot = if variant == 0 {
-                let design = &meta.design;
-                let current = match library.robots.get(&design.id)? {
-                    Some(r) if same_body(&r, design) => r,
-                    Some(r) => {
-                        return Ok(Err(OpError::new(format!(
-                            "{} has been changed since this search started, so this brain no longer fits it. Save the body as a new robot instead.",
-                            r.name
-                        ))));
-                    }
-                    None => {
-                        return Ok(Err(OpError::new(format!(
-                            "{} is no longer in the library. Save the body as a new robot instead.",
-                            design.name
-                        ))));
-                    }
-                };
-                old_brains = runs.brains_of(&design.id)?;
-                if let Some(b) = old_brains.first() {
-                    if !replace {
-                        return Ok(Err(OpError::new(format!(
-                            "{} already has a brain ({}). Replace it with this one, or save the body as a new robot.",
-                            current.name,
-                            crate::runs::generations_text(b.generation)
-                        ))));
-                    }
-                    if old_brains.iter().any(|b| runs.is_active(&b.id)) {
-                        return Ok(Err(OpError::new(format!(
-                            "{}'s brain is training; stop it before replacing it.",
-                            current.name
-                        ))));
-                    }
-                }
-                current
-            } else {
-                let name = name.trim().to_string();
-                if name.is_empty() {
-                    return Err(OpError::new("Give the new robot a name."));
-                }
-                let mut robot = src_meta.robot.clone();
-                robot.id = fresh_robot_id(&library, &name)?;
-                robot.name = name;
-                let issues = validate_robot(&robot);
-                if has_errors(&issues) {
-                    return Err(OpError {
-                        message: "The body is not a valid robot.".into(),
-                        issues,
-                    });
-                }
-                library.robots.put(&robot)?;
-                robot
-            };
+            let name = name.trim().to_string();
+            if name.is_empty() {
+                return Err(OpError::new("Give the new robot a name."));
+            }
+            let mut robot = src_meta.robot.clone();
+            robot.id = fresh_robot_id(&library, &name)?;
+            robot.name = name;
+            let issues = validate_robot(&robot);
+            if has_errors(&issues) {
+                return Err(OpError {
+                    message: "The body is not a valid robot.".into(),
+                    issues,
+                });
+            }
+            library.robots.put(&robot)?;
             let created_at = now_unix();
             let new_id = new_run_id(&runs.runs_dir, &robot.id, created_at);
             // Built under a name no listing reads (not a valid id), then
@@ -745,16 +868,9 @@ impl SearchManager {
             let dst = RunDir::new(&runs.runs_dir, &new_id);
             std::fs::rename(&building.dir, &dst.dir)?;
             runs.publish(&dst, &mut new_meta, summary);
-            // Body 0 with `replace`: the new brain is in place; the old one
-            // goes.
-            for b in &old_brains {
-                runs.remove_dir(&b.id)?;
-            }
-            Ok(Ok((robot, new_meta.summary)))
+            Ok((robot, new_meta.summary))
         })
-        .await
-        .map_err(plain)?
-        .map_err(|e| (true, e))?;
+        .await?;
         Ok(AdoptResponse { robot, run })
     }
 }
@@ -789,12 +905,243 @@ pub(crate) fn fresh_id(name: &str, taken: &mut impl FnMut(&str) -> io::Result<bo
     Ok(id)
 }
 
-/// Start-up: a search whose record does not say `Stopped` was interrupted.
-/// Roll it back to `state.json`: every living body's run goes back to the
-/// generation the state holds for it (history cut, later checkpoints
-/// removed, the state's checkpoint written if missing), bodies made after
-/// the state was saved are removed, and the search is marked stopped.
-fn recover(runs: &RunManager, d: &SearchDir) -> io::Result<()> {
+/// Start-up for one search folder (see [`SearchManager::open`]).
+fn open_one(runs: &RunManager, d: &SearchDir, id: &str) -> io::Result<()> {
+    if d.is_discarding() {
+        eprintln!("tobor-server: body search {id}: finishing a Discard that was cut short");
+        return discard(runs, d, id);
+    }
+    if !d.exists() {
+        // No record but a folder: a start cut short before its record was
+        // written, or a deletion cut short while removing the folder.
+        eprintln!("tobor-server: body search {id}: removing what a start or deletion that was cut short left");
+        return clear_unrecorded(runs, d, id, None);
+    }
+    restore_body0_ref(runs, d)?;
+    recover(runs, d)?;
+    relist_bodies(runs, d)
+}
+
+/// Start-up: a record without the Discard marker whose body 0 run exists
+/// and has no search reference (any state not made by these operations).
+/// The record lists that run as body 0, so the reference is put back;
+/// nothing is deleted. A run that names another search is left alone
+/// (blocking).
+fn restore_body0_ref(runs: &RunManager, d: &SearchDir) -> io::Result<()> {
+    let meta = d.read_meta()?;
+    let Some(run) = meta.run_of(0).filter(|r| check_id(r)) else {
+        return Ok(());
+    };
+    let rd = RunDir::new(&runs.runs_dir, run);
+    let Ok(mut m) = rd.read_meta() else { return Ok(()) };
+    let mine = SearchRef {
+        search: meta.info.id.clone(),
+        body: 0,
+    };
+    match &m.summary.search {
+        Some(r) if *r == mine => Ok(()),
+        Some(r) => {
+            eprintln!(
+                "tobor-server: body search {}: its body 0 run {run} names body {} of body search {}; both are left as they are",
+                meta.info.id, r.body, r.search
+            );
+            Ok(())
+        }
+        None => {
+            eprintln!(
+                "tobor-server: body search {}: run {run}, its body 0, had lost its reference to the search; it is put back",
+                meta.info.id
+            );
+            m.summary.search = Some(mine);
+            rd.write_meta(&m)
+        }
+    }
+}
+
+/// Discard (blocking): the marker first, then body 0's run is made ordinary
+/// (published), then the changed bodies' runs go, then the folder (the
+/// marker with it). Each step can be repeated, so start-up finishes a
+/// Discard cut short by running it again where the marker is. A failure
+/// before body 0's run changed removes the marker again: the search is then
+/// as it was.
+fn discard(runs: &RunManager, d: &SearchDir, id: &str) -> io::Result<()> {
+    let meta = match d.read_meta() {
+        Ok(m) => m,
+        // Cut short while removing the folder (its record goes first).
+        Err(e) if e.kind() == io::ErrorKind::NotFound && d.is_discarding() => return clear_unrecorded(runs, d, id, None),
+        Err(e) => return Err(e),
+    };
+    d.mark_discarding()?;
+    let body0 = meta.run_of(0).map(str::to_owned);
+    if let Some(run) = body0.as_deref().filter(|r| check_id(r)) {
+        let rd = RunDir::new(&runs.runs_dir, run);
+        if let Ok(mut m) = rd.read_meta()
+            && m.summary.search.as_ref().is_some_and(|r| r.search == id)
+        {
+            let mut summary = m.summary.clone();
+            summary.search = None;
+            summary.status = RunStatus::Stopped;
+            runs.publish(&rd, &mut m, summary);
+            // `publish` only logs a failed write; the discard must not go on.
+            if rd.read_meta().map_or(true, |m| m.summary.search.is_some()) {
+                d.unmark_discarding()?;
+                return Err(io::Error::other(format!("cannot make run {run} an ordinary run")));
+            }
+        }
+    }
+    for b in meta.bodies.iter().filter(|b| Some(&b.run_id) != body0.as_ref()) {
+        let rd = RunDir::new(&runs.runs_dir, &b.run_id);
+        if check_id(&b.run_id) && rd.dir.is_dir() {
+            rd.delete()?;
+        }
+    }
+    d.delete()
+}
+
+/// A search folder without a record (blocking): every run that names search
+/// `id` goes, except a body 0 run, which becomes ordinary again (and
+/// `keep`, the brain of a start being undone, which is made ordinary too);
+/// then the folder. The folder existing is the evidence that these runs
+/// belong to a start or a deletion that did not finish.
+fn clear_unrecorded(runs: &RunManager, d: &SearchDir, id: &str, keep: Option<&str>) -> io::Result<()> {
+    for entry in std::fs::read_dir(&runs.runs_dir)? {
+        let entry = entry?;
+        let Some(run) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !check_id(&run) || !entry.path().is_dir() {
+            continue;
+        }
+        let rd = RunDir::new(&runs.runs_dir, &run);
+        let Ok(mut m) = rd.read_meta() else { continue };
+        let Some(r) = m.summary.search.clone().filter(|r| r.search == id) else {
+            continue;
+        };
+        if r.body == 0 || Some(run.as_str()) == keep {
+            eprintln!("tobor-server: run {run} was body 0 of body search {id}, which was never recorded: it is an ordinary run again");
+            m.summary.search = None;
+            m.summary.status = RunStatus::Stopped;
+            rd.write_meta(&m)?;
+            runs.announce(&m);
+        } else {
+            rd.delete()?;
+        }
+    }
+    if d.dir.is_dir() {
+        d.delete()?;
+    }
+    Ok(())
+}
+
+/// A start that failed while the server runs: its record was not written
+/// (it is written last), so this is the start-up repair of a folder without
+/// a record, done at once (blocking).
+fn undo_start(runs: &RunManager, d: &SearchDir, id: &str, brain: Option<&str>) -> io::Result<()> {
+    clear_unrecorded(runs, d, id, brain)
+}
+
+/// Start-up: runs that name a search with no folder (see
+/// [`SearchManager::open`]). Body 0's run becomes ordinary; a changed
+/// body's run is left on disk (without the folder there is no evidence of
+/// what happened to it) and counted in one log line (blocking).
+fn clear_orphans(runs: &RunManager, searches_dir: &std::path::Path) -> io::Result<()> {
+    let mut left = 0;
+    for entry in std::fs::read_dir(&runs.runs_dir)? {
+        let entry = entry?;
+        let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !check_id(&id) || !entry.path().is_dir() {
+            continue;
+        }
+        let rd = RunDir::new(&runs.runs_dir, &id);
+        let Ok(mut m) = rd.read_meta() else { continue };
+        let Some(r) = m.summary.search.clone() else { continue };
+        if check_id(&r.search) && SearchDir::new(searches_dir, &r.search).dir.exists() {
+            continue;
+        }
+        if r.body == 0 {
+            eprintln!(
+                "tobor-server: run {id} was body 0 of body search {}, which no longer exists: it is an ordinary run again",
+                r.search
+            );
+            m.summary.search = None;
+            m.summary.status = RunStatus::Stopped;
+            rd.write_meta(&m)?;
+        } else {
+            left += 1;
+        }
+    }
+    if left > 0 {
+        eprintln!(
+            "tobor-server: {left} run(s) of changed bodies name body searches whose folders are missing; they are left on disk as they are"
+        );
+    }
+    Ok(())
+}
+
+/// Start-up (and a search whose thread failed): bodies `state.json` knows whose runs exist and name this
+/// search, but which the record does not list (the process died between
+/// writing `state.json` and `search.json` at the end of a round), are put
+/// back into the record, so they are shown, can be saved and are deleted
+/// with the search (blocking).
+pub(crate) fn relist_bodies(runs: &RunManager, d: &SearchDir) -> io::Result<()> {
+    let mut meta = d.read_meta()?;
+    let state = match d.read_state() {
+        Ok(s) => s,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let mut added = Vec::new();
+    for r in state.robots() {
+        if meta.run_of(r.variant).is_some() {
+            continue;
+        }
+        // A changed body's run is made under this id (`Search` names its
+        // trainers so); only body 0's may have another, and it is always
+        // recorded from the start.
+        let run_id = body_run_id(&meta.info.id, r.variant);
+        let named = check_id(&run_id)
+            && RunDir::new(&runs.runs_dir, &run_id).read_meta().is_ok_and(|m| {
+                m.summary.search
+                    == Some(SearchRef {
+                        search: meta.info.id.clone(),
+                        body: r.variant,
+                    })
+            });
+        if named {
+            added.push(BodyRun {
+                variant: r.variant,
+                run_id,
+            });
+        } else if state.body(r.variant).is_some() {
+            eprintln!(
+                "tobor-server: body search {}: body {} has no run of its own",
+                meta.info.id, r.variant
+            );
+        }
+    }
+    if added.is_empty() {
+        return Ok(());
+    }
+    eprintln!(
+        "tobor-server: body search {}: listing bodies {:?} again (their runs were made but not recorded)",
+        meta.info.id,
+        added.iter().map(|b| b.variant).collect::<Vec<_>>()
+    );
+    meta.bodies.extend(added);
+    meta.bodies.sort_by_key(|b| b.variant);
+    fill_info(&mut meta.info, state.summary());
+    d.write_meta(&meta)
+}
+
+/// Start-up, and a search whose thread failed: a search whose record does
+/// not say `Stopped` was interrupted. Roll it back to `state.json`: every
+/// living body's run goes back to the generation the state holds for it
+/// (history cut, later checkpoints removed, the state's checkpoint written
+/// if missing), bodies made after the state was saved are removed, and the
+/// search is marked stopped.
+pub(crate) fn recover(runs: &RunManager, d: &SearchDir) -> io::Result<()> {
     let mut meta = match d.read_meta() {
         Ok(m) => m,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -853,17 +1200,29 @@ fn recover(runs: &RunManager, d: &SearchDir) -> io::Result<()> {
     d.write_meta(&meta)
 }
 
-/// Deletes a search folder and the runs of all its bodies (blocking).
+/// Deletes a search with every body's run (blocking): the changed bodies,
+/// the folder, then body 0's run (see the module docs for why last).
 fn remove_search(runs_dir: &std::path::Path, d: &SearchDir) -> io::Result<()> {
-    if let Ok(meta) = d.read_meta() {
-        for b in &meta.bodies {
-            let rd = RunDir::new(runs_dir, &b.run_id);
-            if check_id(&b.run_id) && rd.dir.is_dir() {
-                rd.delete()?;
+    let body0 = match d.read_meta() {
+        Ok(meta) => {
+            for b in meta.bodies.iter().filter(|b| b.variant != 0) {
+                let rd = RunDir::new(runs_dir, &b.run_id);
+                if check_id(&b.run_id) && rd.dir.is_dir() {
+                    rd.delete()?;
+                }
             }
+            meta.run_of(0).map(str::to_owned)
+        }
+        Err(_) => None,
+    };
+    d.delete()?;
+    if let Some(run) = body0.filter(|r| check_id(r)) {
+        let rd = RunDir::new(runs_dir, &run);
+        if rd.dir.is_dir() {
+            rd.delete()?;
         }
     }
-    d.delete()
+    Ok(())
 }
 
 /// True if the library still holds the design unchanged.

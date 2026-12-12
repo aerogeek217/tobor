@@ -1,33 +1,34 @@
-// The body search screens: one "Body search" panel (its status, its controls
-// and the living bodies as cards in one row: which one is training, which one
-// is on screen, the scores), the chosen body's attempts in the usual arena,
-// the family tree (every body the search has made, along the rounds), "best
-// body against the starting design" round by round, and the chosen body's
-// details with "Save as" (or, for the starting design, "Save this brain"). A
-// body is an ordinary run, so watching it reuses the arena of any brain.
-// "Discard" deletes a stopped search with every body not saved.
+// The body search's own panels: one "Body search" panel (its state, its
+// controls and the living bodies as cards in one row: which one is training,
+// which one is on screen, the scores), the chosen body's attempts in the
+// usual arena, the family tree (every body the search has made, along the
+// rounds), "best body against the starting design" round by round, and the
+// chosen body's details with "Save as" for a changed body. The starting
+// design is the robot itself and its brain the robot's brain. A body is an
+// ordinary run, so the panels of any brain show it too (TrainViews.tsx).
+// "Discard" ends a stopped search: the changed bodies go, the robot keeps its
+// brain.
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { BodyVariant, SearchDetail, SearchInfo } from "../../api/types";
 import { Panel } from "../../components/Panel";
 import { Icon } from "../../components/icons";
 import { InfoTip, Tip } from "../../components/Tip";
 import { selectServerReady, useApp } from "../../state/appStore";
-import { setRobot, setSide } from "../../state/selections";
+import { setRobot } from "../../state/selections";
 import { ask } from "../../state/ask";
 import { bodyStats } from "../../model/body";
 import { formatAmount, statLines } from "../../model/bodyCompare";
 import { BodyPicture } from "./BodyPicture";
 import { BudgetMeter, limitText } from "./BodySummary";
-import { LearnerTag, PauseGlyph } from "./TrainPanels";
-import { activeRun, trainStore, useTrain } from "./trainStore";
+import { LearnerTag, PauseGlyph, useTrainingControls, type TrainingControls } from "./TrainPanels";
+import { trainStore, useTrain } from "./trainStore";
 import { upsertSummary } from "./runModel";
 import { useSearch } from "./searchStore";
 import { getSearchSync, getTrainSync, refreshTraining } from "./sync";
 import { ArenaCanvas, PlaybackBar, type LiveControl } from "./Arena";
 import { CoursePicker } from "../pickers/CoursePicker";
-import { brainOf, discardQuestion, replaceQuestion } from "./oneBrain";
+import { brainOf, discardQuestion } from "./oneBrain";
 import {
-  activeSearch,
   bodyName,
   bodyNameLower,
   changesSentence,
@@ -108,59 +109,44 @@ function SearchStatus({ detail, s }: { detail: SearchDetail; s: SearchInfo }) {
   );
 }
 
-/** Pause, stop and resume; and Discard when it is stopped. */
-function SearchControls({ s, onError }: { s: SearchInfo; onError(e: string | null): void }) {
-  const searches = useSearch((x) => x.searches);
-  const runs = useTrain((x) => x.runs);
+/** The search's controls (the robot's training controls): pause, stop and train more; and Discard when it is stopped. */
+function SearchControls({ s, c, onError }: { s: SearchInfo; c: TrainingControls; onError(e: string | null): void }) {
   const ready = useApp(selectServerReady);
-  const [busy, setBusy] = useState(false);
+  const runs = useTrain((x) => x.runs);
+  const [discarding, setDiscarding] = useState(false);
   const [rounds, setRounds] = useState("");
-  const sync = getSearchSync();
-  const otherRun = activeRun(runs) ?? null;
-  const otherSearch = activeSearch(searches.filter((x) => x.id !== s.id)) ?? null;
   const roundsValue = rounds.trim() === "" ? null : Number(rounds);
   const roundsBad = roundsValue !== null && !(Number.isInteger(roundsValue) && roundsValue >= 1);
 
-  const resume = async () => {
-    setBusy(true);
+  const discard = async (d: SearchDetail) => {
+    const brainGens = brainOf(s.robot_id, runs)?.generation ?? d.summary.variants.find((v) => v.id === 0)?.generations ?? 0;
+    if ((await ask(discardQuestion(s.robot_name, Math.max(0, s.bodies - 1), brainGens))) !== "discard") return;
+    setDiscarding(true);
     onError(null);
-    // One thing trains at a time: stop a training brain or another search first.
-    let e: string | null = null;
-    if (otherRun) e = await getTrainSync().stopAndWait(otherRun.id);
-    if (!e && otherSearch) e = await sync.stopAndWait(otherSearch.id);
-    if (!e && !sync.resume(s.id, roundsValue)) e = "Not connected to the server.";
-    setBusy(false);
-    if (e) onError(e);
-  };
-  const blocker = otherSearch ? `${otherSearch.robot_name}'s body search` : otherRun ? `${otherRun.robot_name}'s brain` : null;
-  const discard = async () => {
-    if ((await ask(discardQuestion(s.robot_name, s.bodies))) !== "discard") return;
-    setBusy(true);
-    onError(null);
-    const e = await sync.deleteSearch(s.id);
-    setBusy(false);
+    const e = await getSearchSync().deleteSearch(s.id);
+    setDiscarding(false);
     if (e) return onError(e);
-    // The robot's brain side is shown next.
-    setSide(s.robot_id, "brain");
+    // The robot's brain is shown next, an ordinary brain again.
     void refreshTraining();
   };
+  const detail = useSearch((x) => (x.detail?.info.id === s.id ? x.detail : null));
 
-  if (s.status !== "stopped") {
+  if (c.status !== "stopped") {
     return (
       <>
-        {s.status === "running" ? (
-          <Tip text="Pause the search; Resume carries on exactly where it was">
-            <button className="btn small" disabled={!ready} onClick={() => sync.pause(s.id)}>
+        {c.status === "running" ? (
+          <Tip text={c.pauseTip}>
+            <button className="btn small" disabled={!ready} onClick={c.pause}>
               <PauseGlyph /> Pause
             </button>
           </Tip>
         ) : (
-          <button className="btn small primary" disabled={!ready} onClick={() => sync.unpause(s.id)}>
+          <button className="btn small primary" disabled={!ready} onClick={c.unpause}>
             {Icon.play} Resume
           </button>
         )}
-        <Tip text="Stop the search. Everything is kept, the middle of a round included, and it can be resumed later as if it had never stopped.">
-          <button className="btn small ghost" disabled={!ready} onClick={() => sync.stop(s.id)}>
+        <Tip text={c.stopTip}>
+          <button className="btn small ghost" disabled={!ready} onClick={c.stop}>
             {Icon.stop} Stop
           </button>
         </Tip>
@@ -169,9 +155,9 @@ function SearchControls({ s, onError }: { s: SearchInfo; onError(e: string | nul
   }
   return (
     <>
-      <Tip text={blocker ? `Only one thing trains at a time: this stops ${blocker} first` : "Carry on with the search exactly where it stopped"}>
-        <button className="btn small primary" disabled={!ready || busy || roundsBad} onClick={() => void resume()}>
-          {Icon.play} {busy ? "Stopping…" : blocker ? "Stop it and resume" : "Resume"}
+      <Tip text={c.trainMoreTip}>
+        <button className="btn small primary" disabled={!c.canTrainMore || discarding || roundsBad} onClick={() => void c.trainMore(roundsValue)}>
+          {Icon.play} {c.trainMoreLabel}
         </button>
       </Tip>
       <Tip text="Stop by itself after this many more rounds. Leave it empty to keep going until you stop it.">
@@ -181,8 +167,8 @@ function SearchControls({ s, onError }: { s: SearchInfo; onError(e: string | nul
           more rounds
         </label>
       </Tip>
-      <Tip text="Delete this body search with every body and its brain. Robots saved from it stay.">
-        <button className="btn small danger-btn" disabled={!ready || busy} onClick={() => void discard()}>
+      <Tip text="End the body search: the changed bodies go with their brains, and the robot keeps its brain as the search trained it. Robots saved from it stay.">
+        <button className="btn small danger-btn" disabled={!ready || c.busy || discarding || !detail} onClick={() => detail && void discard(detail)}>
           {Icon.trash} Discard
         </button>
       </Tip>
@@ -190,20 +176,22 @@ function SearchControls({ s, onError }: { s: SearchInfo; onError(e: string | nul
   );
 }
 
-/** The search in one panel: its status, its controls, and every body in a row. */
+/** The search in one panel: its state, its controls, and every body in a row. */
 export function SearchPanel({ detail }: { detail: SearchDetail }) {
   const s = useLiveInfo(detail);
+  const c = useTrainingControls(s.robot_id);
   const [err, setErr] = useState<string | null>(null);
+  const shownErr = err ?? c.err;
   return (
     <Panel
       id="search.view"
       title="Body search"
-      tip="Several bodies, each with its own brain. Every round each living body trains in turn, then all are compared on the same test; weaker bodies are retired and changed copies of better ones take their places, starting with the parent's brain. The starting design is one of them and is never retired. Click a body to watch it."
+      tip="Several bodies, each with its own brain. Every round each living body trains in turn, then all are compared on the same test; weaker bodies are retired and changed copies of better ones take their places, starting with the parent's brain. The starting design is the robot itself, its brain the robot's brain, and it is never retired. Click a body to watch it: every panel shows that body."
       meta={<SearchStatus detail={detail} s={s} />}
-      right={<SearchControls s={s} onError={setErr} />}
+      right={<SearchControls s={s} c={c} onError={setErr} />}
       className="search-panel"
     >
-      {err && <p className="note search-err">{err}</p>}
+      {shownErr && <p className="note search-err">{shownErr}</p>}
       <BodiesStrip detail={detail} s={s} />
     </Panel>
   );
@@ -234,6 +222,7 @@ export function BodiesStrip({ detail, s }: { detail: SearchDetail; s: SearchInfo
   const n = searchSetSize(detail.summary);
   const best = detail.summary.round > 0 ? detail.summary.best : null;
   const stage = detail.summary.config.stage_generations;
+  const start = detail.summary.start_generation ?? 0;
   // The retired bodies are in the family tree; one that is on screen is shown here too, after the living.
   const shown = [...variants.filter((v) => v.retired === null), ...variants.filter((v) => v.retired !== null && v.id === chosen)];
   const generation = (id: number): number | null => {
@@ -261,7 +250,7 @@ export function BodiesStrip({ detail, s }: { detail: SearchDetail; s: SearchInfo
         const on = chosen === v.id;
         const now = training === v.id && s.status !== "stopped";
         const gen = generation(v.id);
-        const progress = v.retired === null ? roundProgress(gen, s.round, stage) : null;
+        const progress = v.retired === null ? roundProgress(gen, s.round, stage, start) : null;
         return (
           <Tip key={v.id} text={bodyTip(v, n)}>
             <button className={`body-card${on ? " on" : ""}${now ? " training" : ""}${v.retired !== null ? " retired" : ""}`} aria-current={on} onClick={() => getSearchSync().showBody(v.id)}>
@@ -587,7 +576,7 @@ export function SearchBodySection({ detail, id }: { detail: SearchDetail; id: nu
     <Panel
       id="search.body"
       title={bodyName(id)}
-      tip={id === 0 ? "The design the search started from. It trains like every other body and is never retired, so every round shows the best body against it." : "A body the search made: a copy of its parent with one change, trained with its parent's brain as a start."}
+      tip={id === 0 ? "The robot itself: its brain is the robot's brain. It trains like every other body and is never retired, so every round shows the best body against it." : "A body the search made: a copy of its parent with one change, trained with its parent's brain as a start."}
       meta={lifeText(v)}
     >
       <BodyPicture robot={body.robot} under={id === 0 ? undefined : detail.design} height={140} rays label={`${bodyName(id)} drawn over the starting design`} />
@@ -602,7 +591,7 @@ export function SearchBodySection({ detail, id }: { detail: SearchDetail; id: nu
         </div>
       )}
       <p className="note" style={{ margin: "6px 0 0" }}>
-        {id === 0 ? "The design the search started from." : `Made from ${bodyNameLower(v.parent ?? 0)} ${v.born === 0 ? "at the start" : `after round ${v.born}`}. ${changesSentence(v.changes)}`}
+        {id === 0 ? "The robot itself." : `Made from ${bodyNameLower(v.parent ?? 0)} ${v.born === 0 ? "at the start" : `after round ${v.born}`}. ${changesSentence(v.changes)}`}
       </p>
       {line.length > 2 && (
         <p className="note" style={{ margin: "2px 0 0" }}>
@@ -658,24 +647,18 @@ export function SearchBodySection({ detail, id }: { detail: SearchDetail; id: nu
 }
 
 /**
- * "Save as" (a new library robot with this body and its brain), or for the
- * starting design "Save this brain" (the design's own brain from now on). A
- * robot has one brain: replacing the one it has asks first, showing both,
- * and is not possible while that brain trains.
+ * "Save as" on a changed body: a new library robot with this body and its
+ * brain. The starting design has none: it is the robot, and its brain is the
+ * robot's brain already.
  */
 function SaveBody({ detail, id }: { detail: SearchDetail; id: number }) {
   const ready = useApp(selectServerReady);
   const toast = useApp((x) => x.toast);
-  const runs = useTrain((x) => x.runs);
   const [asking, setAsking] = useState(false);
   const [name, setName] = useState(`${detail.design.name} body ${id}`);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const live = useSearch((x) => x.searches.find((s) => s.id === detail.info.id)) ?? detail.info;
-  const robotName = useApp((x) => x.robots.find((r) => r.id === detail.design.id)?.name) ?? detail.design.name;
-  // The design's own brain (body 0 only).
-  const own = id === 0 ? brainOf(detail.design.id, runs) : null;
-  const ownTraining = own !== null && own.status !== "stopped";
   // Saving a body in training takes its newest saved brain.
   const behind = live.status !== "stopped" && live.training === id ? " It is training right now, so you get its newest saved brain, which can be a few generations behind the one training." : "";
   useEffect(() => {
@@ -683,50 +666,28 @@ function SaveBody({ detail, id }: { detail: SearchDetail; id: number }) {
     setErr(null);
     setName(`${detail.design.name} body ${id}`);
   }, [id, detail.design.name]);
-  const adopt = async () => {
-    let replace = false;
-    if (id === 0 && own) {
-      const bodyRun = runs.find((r) => r.id === detail.bodies.find((b) => b.variant === 0)?.run_id);
-      const v = detail.summary.variants.find((x) => x.id === 0);
-      const saved = { generation: bodyRun?.last_checkpoint ?? bodyRun?.generation ?? v?.generations ?? 0, benchmark: bodyRun?.benchmark };
-      if ((await ask(replaceQuestion(robotName, own, saved))) !== "replace") return;
-      replace = true;
-    }
+  if (id === 0) return null;
+  const save = async () => {
     setBusy(true);
     setErr(null);
     try {
-      const res = await getSearchSync().adopt(detail.info.id, id, id === 0 ? "" : name.trim(), replace);
-      // The new robot (or the design's new brain) arrives trained: show it.
+      const res = await getSearchSync().adopt(detail.info.id, id, name.trim());
+      // The new robot arrives trained: show it.
       trainStore.getState().set({ runs: upsertSummary(trainStore.getState().runs, res.run) });
       await useApp.getState().refreshLibrary();
-      if (replace) await refreshTraining();
       setRobot(res.robot.id);
-      setSide(res.robot.id, "brain");
       getTrainSync().select(res.run.id);
-      toast(id === 0 ? `${robotName} has this brain now.` : `Saved “${res.robot.name}” with its brain.`, "ok");
+      toast(`Saved “${res.robot.name}” with its brain.`, "ok");
       setAsking(false);
     } catch (e) {
       setErr((e as Error).message);
     }
     setBusy(false);
   };
-  if (id === 0) {
-    return (
-      <div style={{ marginTop: 10 }}>
-        <Tip text={`Makes this brain ${robotName}'s own, with all its training in the search${own ? ", in place of the brain it has" : ""}. No new robot is made.${behind}`}>
-          <button className="btn small block" disabled={!ready || busy || ownTraining} onClick={() => void adopt()}>
-            {busy ? "Saving…" : "Save this brain"}
-          </button>
-        </Tip>
-        {ownTraining && <p className="note" style={{ margin: "4px 0 0" }}>Stop {robotName}'s brain first.</p>}
-        {err && <p className="note" style={{ color: "var(--danger)", margin: "4px 0 0" }}>{err}</p>}
-      </div>
-    );
-  }
   return (
     <div style={{ marginTop: 10 }}>
       {!asking ? (
-        <Tip text={`Saves this body as a new robot in the library, with its brain and all its training so far. The starting design is not changed.${behind}`}>
+        <Tip text={`Saves this body as a new robot in the library, with its brain and all its training so far. The robot it was bred from is not changed.${behind}`}>
           <button className="btn small primary block" disabled={!ready} onClick={() => setAsking(true)}>
             Save as…
           </button>
@@ -734,9 +695,9 @@ function SaveBody({ detail, id }: { detail: SearchDetail; id: number }) {
       ) : (
         <div className="field">
           <span className="label">name of the new robot</span>
-          <input className="text-input" value={name} autoFocus onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && name.trim() && void adopt()} aria-label="Name of the new robot" />
+          <input className="text-input" value={name} autoFocus onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && name.trim() && void save()} aria-label="Name of the new robot" />
           <div className="btn-row" style={{ marginTop: 6 }}>
-            <button className="btn small primary" disabled={!ready || busy || !name.trim()} onClick={() => void adopt()}>
+            <button className="btn small primary" disabled={!ready || busy || !name.trim()} onClick={() => void save()}>
               {busy ? "Saving…" : "Save"}
             </button>
             <button className="btn small ghost" disabled={busy} onClick={() => setAsking(false)}>

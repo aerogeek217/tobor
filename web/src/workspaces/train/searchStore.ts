@@ -265,9 +265,14 @@ export function connectSearchSync(store: SearchStore, t: SyncTransport, getBacke
     },
     loadDefaults,
     stopAndWait,
-    start(robotId: string, config: TrainConfig, search: BodySearchConfig, rounds: number | null): boolean {
+    /**
+     * Start the robot's body search. `config` null: the robot has a brain and
+     * the search starts from it, with its settings; otherwise the settings of
+     * the brain the search makes (never also tuning the body).
+     */
+    start(robotId: string, config: TrainConfig | null, search: BodySearchConfig, rounds: number | null): boolean {
       set({ startError: null });
-      if (!send({ type: "search_start", robot_id: robotId, config: { ...config, body: null }, search, rounds })) {
+      if (!send({ type: "search_start", robot_id: robotId, config: config ? { ...config, body: null } : null, search, rounds })) {
         set({ startError: { message: "Not connected to the server.", issues: [] } });
         return false;
       }
@@ -295,11 +300,11 @@ export function connectSearchSync(store: SearchStore, t: SyncTransport, getBacke
       await refresh();
       return null;
     },
-    /** Save a body: "Save as" a new robot, or body 0's brain as the design's (`replace` its brain). */
-    async adopt(id: string, body: number, name: string, replace = false): Promise<AdoptResponse> {
+    /** "Save as" on a changed body: a new robot with that body and its brain. */
+    async adopt(id: string, body: number, name: string): Promise<AdoptResponse> {
       const b = getBackend();
       if (!b) throw new Error("No backend.");
-      return b.adoptBody(id, body, name, replace);
+      return b.adoptBody(id, body, name);
     },
     dispose() {
       if (reloadTimer) clearTimeout(reloadTimer);

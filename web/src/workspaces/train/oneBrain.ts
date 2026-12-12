@@ -1,13 +1,16 @@
-// One robot, one brain: a robot has at most one brain (an ordinary run, not a
-// body of a search) and at most one body search. The server keeps that rule;
-// these read a robot's brain and search from the lists, and stay graceful when
-// a list holds more than one (an older server, or the mock): the one training
-// wins, then the best standard-test score (measured above unmeasured), then the
-// most generations, then the newest, as the server's own move under the rule.
-// Also the words of the questions asked before something is deleted.
+// One robot, one training: a robot has at most one brain and at most one body
+// search, and the search is part of the brain's training. Body 0 of a search
+// is the robot itself, so the robot's brain is its run whose `search` is null
+// or names body 0. The server keeps that rule; these read a robot's brain and
+// search from the lists, and stay graceful when a list holds more than one (an
+// older server): the one training wins, then the best standard-test score
+// (measured above unmeasured), then the most generations, then the newest, as
+// the server's own move under the rule. "The robot's training" is its search
+// when it has one, else its brain (`trainingOf`). Also the words of the
+// questions asked before something is deleted.
 import type { RunSummary, SearchInfo } from "../../api/types";
 import type { Question } from "../../state/ask";
-import { isSearchRun } from "./searchModel";
+import { activeSearch, isBrainRun } from "./searchModel";
 import { BENCHMARK_COURSES } from "./robotStatus";
 
 const isActive = (s: { status: RunSummary["status"] }) => s.status === "running" || s.status === "paused";
@@ -24,10 +27,10 @@ function brainOrder(a: RunSummary, b: RunSummary): number {
   return b.created_at - a.created_at;
 }
 
-/** The robot's brain, or null when it has none. */
+/** The robot's brain (body 0's run when it has a body search), or null when it has none. */
 export function brainOf(robotId: string, runs: readonly RunSummary[]): RunSummary | null {
   let best: RunSummary | null = null;
-  for (const r of runs) if (r.robot_id === robotId && !isSearchRun(r) && (best === null || brainOrder(r, best) < 0)) best = r;
+  for (const r of runs) if (r.robot_id === robotId && isBrainRun(r) && (best === null || brainOrder(r, best) < 0)) best = r;
   return best;
 }
 
@@ -44,9 +47,52 @@ export function searchOf(robotId: string, searches: readonly SearchInfo[]): Sear
   return best;
 }
 
+/** The robot's training: its body search when it has one, else its brain. */
+export interface Training {
+  brain: RunSummary | null;
+  search: SearchInfo | null;
+  /** The search's state when it has one, else the brain's ("stopped" with neither). */
+  status: RunSummary["status"];
+  /** What else trains now and is stopped first by "Train more" (one thing trains at a time). */
+  otherRun: RunSummary | null;
+  otherSearch: SearchInfo | null;
+  /** That other thing in words: "Dog's body search", "Rover's brain"; null when nothing else trains. */
+  blocker: string | null;
+  /** Whether "Train more" can carry on: a search always can, a brain once it has a saved state. */
+  resumable: boolean;
+}
+
+/** A robot's training from the lists (`activeRun` is passed in: the ordinary run that trains now, if any). */
+export function trainingOf(robotId: string, runs: readonly RunSummary[], searches: readonly SearchInfo[], activeRun: RunSummary | undefined): Training {
+  const brain = brainOf(robotId, runs);
+  const search = searchOf(robotId, searches);
+  const otherRun = activeRun && activeRun.id !== brain?.id ? activeRun : null;
+  const otherSearch = activeSearch(searches.filter((s) => s.id !== search?.id)) ?? null;
+  const blocker = otherSearch ? `${otherSearch.robot_name}'s body search` : otherRun ? `${otherRun.robot_name}'s brain` : null;
+  const status = search ? search.status : (brain?.status ?? "stopped");
+  const resumable = search !== null || (brain !== null && brain.last_checkpoint !== null);
+  return { brain, search, status, otherRun, otherSearch, blocker, resumable };
+}
+
+/**
+ * Whether "Reset brain" is offered: while nothing trains. With a body search
+ * only when the search is stopped and the starting design (the robot's
+ * brain) is on screen: the search is built on that brain and goes with it.
+ */
+export function resetOffered(t: Pick<Training, "brain" | "search">, shownRunId: string | null): boolean {
+  if (!t.brain) return false;
+  if (t.search) return t.search.status === "stopped" && shownRunId === t.brain.id;
+  return t.brain.status === "stopped";
+}
+
 // ---------------------------------------------------------------- words
 
 const gens = (n: number) => `${n} generation${n === 1 ? "" : "s"}`;
+
+/** Where a body search on a robot with a brain starts (its newest saved state): "Starts from its brain: 1500 generations". */
+export function startsFromText(brain: Pick<RunSummary, "generation" | "last_checkpoint">): string {
+  return `Starts from its brain: ${gens(brain.last_checkpoint ?? brain.generation)}`;
+}
 
 /** "120 generations, 17.0 of 32 on the standard test" (the score only when measured). */
 export function brainFacts(generation: number, benchmark: number | null | undefined): string {
@@ -54,30 +100,34 @@ export function brainFacts(generation: number, benchmark: number | null | undefi
   return `${gens(generation)}${score}`;
 }
 
-/** Reset brain: names the robot and the brain's generations; it cannot be undone. */
-export function resetQuestion(robotName: string, brain: Pick<RunSummary, "generation" | "benchmark">): Question {
+/**
+ * Reset brain: names the robot and the brain's generations; with a body
+ * search, that the search is deleted too (it is built on that brain). It
+ * cannot be undone.
+ */
+export function resetQuestion(robotName: string, brain: Pick<RunSummary, "generation" | "benchmark">, withSearch = false): Question {
+  const facts = brainFacts(brain.generation, brain.benchmark);
   return {
     title: `Reset ${robotName}'s brain?`,
-    lines: [`Its brain is deleted: ${brainFacts(brain.generation, brain.benchmark)}.`, "This cannot be undone."],
+    lines: withSearch
+      ? [`Its brain and its body search are both deleted. The brain: ${facts}.`, "Robots saved from the search stay. This cannot be undone."]
+      : [`Its brain is deleted: ${facts}.`, "This cannot be undone."],
     choices: [{ key: "reset", label: "Reset brain", tone: "danger" }],
   };
 }
 
-/** Discard a body search: how many bodies go; saved robots stay. */
-export function discardQuestion(robotName: string, bodies: number): Question {
+/**
+ * Discard a body search: how many changed bodies go with their brains, that
+ * the robot keeps its brain with its generations, that robots saved from it
+ * stay, and that it cannot be undone.
+ */
+export function discardQuestion(robotName: string, changedBodies: number, brainGenerations: number): Question {
+  const n = changedBodies;
+  const going = n === 0 ? "No changed body goes." : `${n} changed ${n === 1 ? "body goes with its brain" : "bodies go with their brains"}.`;
   return {
     title: `Discard ${robotName}'s body search?`,
-    lines: [`${bodies} ${bodies === 1 ? "body goes" : "bodies go"} with ${bodies === 1 ? "its brain" : "their brains"}. Robots saved from it stay.`, "This cannot be undone."],
+    lines: [going, `${robotName} keeps its brain, with its ${gens(brainGenerations)}. Robots saved from the search stay.`, "This cannot be undone."],
     choices: [{ key: "discard", label: "Discard", tone: "danger" }],
-  };
-}
-
-/** Save this brain over the robot's own: both brains, side by side. */
-export function replaceQuestion(robotName: string, own: Pick<RunSummary, "generation" | "benchmark">, saved: { generation: number; benchmark: number | null | undefined }): Question {
-  return {
-    title: `Replace ${robotName}'s brain?`,
-    lines: [`Its brain now: ${brainFacts(own.generation, own.benchmark)}.`, `This brain: ${brainFacts(saved.generation, saved.benchmark)}.`, "The brain it has now is deleted. This cannot be undone."],
-    choices: [{ key: "replace", label: "Replace", tone: "danger" }],
   };
 }
 

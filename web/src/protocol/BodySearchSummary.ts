@@ -17,4 +17,11 @@ variants: Array<BodyVariant>,
 /**
  * The best-ranked body of the latest comparison (0 before the first).
  */
-best: number, };
+best: number, 
+/**
+ * The design's training age (generations) when the search began: 0
+ * when the search made the robot's brain, the brain's generation when
+ * it started from one. Round `r` ends at
+ * `start_generation + r × config.stage_generations`.
+ */
+start_generation: number, };

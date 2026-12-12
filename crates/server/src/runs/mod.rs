@@ -139,12 +139,25 @@ pub struct ActiveRun {
     cmd: Option<std_mpsc::Sender<Cmd>>,
 }
 
-/// The error for a command on a run that belongs to a body search.
+/// The error for a command on a run that belongs to a body search. Body 0's
+/// run is the robot's brain: it trains only as part of the search.
 pub fn owned_by_search(run_id: &str, search: &tobor_model::SearchRef) -> OpError {
+    if search.body == 0 {
+        return OpError::new(format!(
+            "This brain is the starting design of body search {}, so it trains only as part of it. Resume the body search to train it, or Discard the body search to train the brain alone.",
+            search.search
+        ));
+    }
     OpError::new(format!(
-        "Run {run_id} is body {} of body search {}; the search trains, stops and deletes it. Adopt the body to get a run of your own.",
+        "Run {run_id} is body {} of body search {}; the search trains and stops it. Use Save as to make it a robot of its own.",
         search.body, search.search
     ))
+}
+
+/// True if `summary` is a robot's brain: an ordinary run, or body 0 of a
+/// body search (see "One robot, one training" in `tobor_model::protocol`).
+pub fn is_brain(summary: &RunSummary) -> bool {
+    summary.search.as_ref().is_none_or(|r| r.body == 0)
 }
 
 pub struct RunManager {
@@ -294,15 +307,15 @@ impl RunManager {
             .collect())
     }
 
-    /// The brain of robot `robot_id`: its ordinary runs (not bodies of a
-    /// search), newest first. The rules keep this to at most one; a list so
-    /// that callers clear everything if older data ever held more
-    /// (blocking).
+    /// The brain of robot `robot_id`: its runs that are ordinary or body 0
+    /// of a body search ([`is_brain`]), newest first. The rules keep this to
+    /// at most one; a list so that callers clear everything if older data
+    /// ever held more (blocking).
     pub fn brains_of(&self, robot_id: &str) -> io::Result<Vec<RunSummary>> {
         Ok(self
             .robot_runs(robot_id)?
             .into_iter()
-            .filter(|s| s.search.is_none())
+            .filter(is_brain)
             .collect())
     }
 
@@ -324,7 +337,9 @@ impl RunManager {
     /// After a change of robot `robot_id`'s name only: brings
     /// `RunSummary::robot_name` of its brain up to date and broadcasts
     /// `RunUpdate`. The active run gets the name in its live summary, which
-    /// its worker writes with its next update (blocking).
+    /// its worker writes with its next update. A brain that is body 0 of a
+    /// search is left to the search (`SearchManager::rename_design`), which
+    /// renames every body (blocking).
     pub(crate) fn rename_brain(&self, robot_id: &str, name: &str) {
         let brains = match self.brains_of(robot_id) {
             Ok(b) => b,
@@ -333,7 +348,7 @@ impl RunManager {
                 return;
             }
         };
-        for b in brains.into_iter().filter(|b| b.robot_name != name) {
+        for b in brains.into_iter().filter(|b| b.robot_name != name && b.search.is_none()) {
             if let Some(shared) = self.active_shared().filter(|s| s.id == b.id) {
                 lock(&shared.summary).robot_name = name.to_string();
                 if let Some(run) = self.active_report() {
@@ -477,7 +492,7 @@ impl RunManager {
         let (trainer, dir, meta) = blocking(move || {
             // One robot, one brain.
             if let Some(b) = me.brains_of(&robot.id)?.first() {
-                return Err(has_brain_error(&robot.name, b.generation));
+                return Err(has_brain_error(&robot.name, b));
             }
             let created_at = now_unix();
             let id = storage::new_run_id(&runs_dir, &robot.id, created_at);
@@ -670,6 +685,13 @@ impl RunManager {
         })));
     }
 
+    /// Broadcasts `RunUpdate` for stored run `meta` as reported now, without
+    /// writing it (blocking).
+    pub(crate) fn announce(&self, meta: &RunMeta) {
+        let run = self.report(meta.summary.clone(), &meta.robot);
+        let _ = self.broadcast.send(Broadcast::Msg(Arc::new(ServerMsg::RunUpdate { run })));
+    }
+
     /// Every stored run, newest first; the active run with its live summary.
     pub fn list(&self) -> io::Result<Vec<RunSummary>> {
         let live = self.active_shared();
@@ -767,9 +789,16 @@ impl RunManager {
         }))
     }
 
-    /// Deletes a stopped run. `Ok(false)` if unknown; `Err` if it is active.
+    /// Deletes a stopped ordinary run. `Ok(false)` if unknown; `Err` if it
+    /// is active or belongs to a body search (body 0's run is deleted with
+    /// its search: `SearchManager::reset_brain`).
     pub async fn delete(&self, id: &str) -> Result<bool, OpError> {
         let _l = self.lifecycle.lock().await;
+        self.delete_locked(id).await
+    }
+
+    /// [`Self::delete`] with the lifecycle lock held.
+    pub(crate) async fn delete_locked(&self, id: &str) -> Result<bool, OpError> {
         if let Some(e) = self.search_owned(id) {
             return Err(e);
         }
@@ -807,6 +836,18 @@ impl RunManager {
         if !check_id(id) || !dir.dir.is_dir() {
             return Ok(None);
         }
+        // A body of the search that is running or paused: its worker owns
+        // the run's files, and the body's next evaluation measures it.
+        if let Some(active) = self.active_search()
+            && dir.read_meta().is_ok_and(|m| m.summary.search.is_some_and(|r| r.search == active))
+        {
+            return Err((
+                true,
+                OpError::new(format!(
+                    "Run {id} is part of body search {active}, which is running or paused; its next evaluation measures it on the standard test."
+                )),
+            ));
+        }
         let me = self.clone();
         blocking(move || {
             let mut meta = dir.read_meta()?;
@@ -841,10 +882,15 @@ impl RunManager {
 }
 
 /// `TrainStart` for a robot that already has a brain.
-pub fn has_brain_error(robot_name: &str, generations: u32) -> OpError {
+pub fn has_brain_error(robot_name: &str, brain: &RunSummary) -> OpError {
+    let gens = generations_text(brain.generation);
+    if brain.search.is_some() {
+        return OpError::new(format!(
+            "{robot_name} already has a brain ({gens}), and it trains as part of its body search. Resume the body search to train it more, or Reset the brain first to train a new one."
+        ));
+    }
     OpError::new(format!(
-        "{robot_name} already has a brain ({}). Train it more to continue it, or reset its brain first to train a new one.",
-        generations_text(generations)
+        "{robot_name} already has a brain ({gens}). Train it more to continue it, or reset its brain first to train a new one."
     ))
 }
 

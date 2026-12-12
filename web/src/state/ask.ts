@@ -1,6 +1,6 @@
 // A question with a few answers, asked in the app's own dialog (rendered by
 // components/AskDialog.tsx, which looks like the "unsaved changes" one):
-// reset a brain, discard a body search, replace a brain, save a changed body,
+// reset a brain, discard a body search, save a changed body,
 // delete a robot. `ask` resolves to the key of the answer, or null for the
 // way out (Cancel, Escape, a click beside the dialog).
 import { create } from "zustand";

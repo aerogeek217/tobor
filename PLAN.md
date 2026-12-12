@@ -1883,3 +1883,35 @@ before (in place, nothing trained deleted, logged, safe to run again):
   first.
 - Making a changed body the robot's own body. "Save as" makes a new robot.
 - Changing a search's settings when it is resumed.
+
+### Built (December 2026)
+
+Built as planned, with these choices made on the way:
+
+- **Start-up repairs delete only on positive evidence.** A Discard writes a
+  marker in the search's folder first, and start-up finishes a Discard only
+  where the marker is. A start writes the search's record last, so a start
+  cut short leaves a folder without a record, which start-up removes with
+  the changed bodies made for it; the brain is ordinary again and unchanged.
+  Anything else that looks wrong is repaired without deleting: a starting
+  design's run that lost its mark gets it back, and a changed body's run
+  whose search folder is missing stays on disk and is logged.
+- **A Reset cut short keeps the brain.** The changed bodies go first, the
+  brain last.
+- A search cannot start from a brain that has no saved state yet, that was
+  trained on another body than the robot has now, or that tunes its body.
+- Saving the starting design from a search is refused (400): it is the
+  robot itself.
+- Start-up names skip names the library already has, for brains as well as
+  searches.
+- A paused search refuses the standard test for its bodies too, not only a
+  running one.
+- **The screen.** A stopped search's button reads "Train more" in both
+  views. Play offers "Reset brain" while the search is stopped. With a
+  search the Run panel shows figures only. The no-brain card has one
+  button, "Train": "Body search" is in the pick bar. Lab opens a stopped
+  search on its best body. Starting a search from Play switches to Lab.
+- **Open.** A search whose thread fails is rolled back by the same code a
+  restart uses, but no test makes the thread fail. Renaming a robot while
+  its search runs leaves the bodies' runs with the old name until the next
+  rename, as before.

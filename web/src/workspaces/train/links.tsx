@@ -7,7 +7,7 @@ import { useRobotEditor } from "../../state/robotStore";
 import { useCourseEditor } from "../../state/courseStore";
 import { isDirty } from "../../state/docStore";
 import { leaveEditor, saveEditor } from "../../state/editor";
-import { setCourse, setRobot, setSide } from "../../state/selections";
+import { setCourse, setRobot } from "../../state/selections";
 import { trainStore } from "./trainStore";
 import { brainOf } from "./oneBrain";
 
@@ -28,7 +28,6 @@ export async function trainThisRobot(): Promise<void> {
   const id = useRobotEditor.getState().history.present.id;
   if (!(await leaveEditor())) return;
   setRobot(id);
-  setSide(id, "brain");
   if (!brainOf(id, trainStore.getState().runs)) trainStore.getState().set({ panel: "train", startError: null });
 }
 

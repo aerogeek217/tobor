@@ -1,11 +1,12 @@
 // The settings dialog over the screen for the current robot, in two kinds:
 // "train" (the brain's settings: how it learns, what it practises on, the
-// advanced settings) for a robot without a brain, and "search" (the same
-// settings for every body's brain, then the body search's own, SearchForm.tsx)
-// for a robot without a body search. Labels and controls only; explanations
-// are tooltips.
+// advanced settings) for a robot without a brain, and "search" for a robot
+// without a body search: for a robot with a brain only the search's own
+// settings (SearchForm.tsx), since the search starts from that brain with its
+// settings; for one without, the brain's settings first, then the search's.
+// Labels and controls only; explanations are tooltips.
 import { useEffect, useMemo, useState } from "react";
-import type { ReinforcementConfig, TerrainFeature, TrainConfig } from "../../api/types";
+import type { ReinforcementConfig, RunSummary, TerrainFeature, TrainConfig } from "../../api/types";
 import { ALL_TERRAIN_FEATURES, MOVING_TERRAIN_FEATURES } from "../../api/types";
 import { NumberField, Switch } from "../../components/fields";
 import { Icon } from "../../components/icons";
@@ -41,19 +42,22 @@ import { searchStore, useSearch } from "./searchStore";
 import { activeSearch, copySearch, FALLBACK_SEARCH_DEFAULTS, validateSearch } from "./searchModel";
 import { getSearchSync } from "./sync";
 import { parseRounds, SearchSettings } from "./SearchForm";
+import { startsFromText } from "./oneBrain";
 
 /** A new brain always learns step by step. */
 const WORDS = learnerWords("reinforcement");
 
 /** What a body search is, for the search dialog's title. */
 export const SEARCH_TIP =
-  "A body search keeps a few bodies alive, each with its own brain, the design as it is now among them. Every round each body trains a little, all are compared on the same test, the worst are retired and changed copies of the better ones take their places: a new bone, a part removed or split, a copied limb, a sensor added or removed, a part resized. To change only its proportions, choose “Proportions only” under what may change. That starting design is never changed or retired, so it can always be compared against.";
+  "A body search keeps a few bodies alive, each with its own brain, the robot itself among them as the starting design. Every round each body trains a little, all are compared on the same test, the worst are retired and changed copies of the better ones take their places: a new bone, a part removed or split, a copied limb, a sensor added or removed, a part resized. To change only its proportions, choose “Proportions only” under what may change. The starting design is never changed or retired, so it can always be compared against; its brain is the robot's brain, and while the search lasts it trains only as part of it.";
 
 /** What the training settings are, for the training dialog's title. */
 export const TRAIN_TIP = "The settings are kept with the brain: training more goes on with them. To train with other settings, reset the brain.";
 
-export function SettingsDialog({ sync, robotId, mode }: { sync: TrainSync; robotId: string; mode: "train" | "search" }) {
+export function SettingsDialog({ sync, robotId, mode, brain = null }: { sync: TrainSync; robotId: string; mode: "train" | "search"; brain?: RunSummary | null }) {
   const searching = mode === "search";
+  // A search on a robot with a brain starts from it, with its settings: only the search's own are asked.
+  const fromBrain = searching && brain !== null;
   const robots = useApp((s) => s.robots);
   const courses = useApp((s) => s.courses);
   const ready = useApp(selectServerReady);
@@ -167,7 +171,7 @@ export function SettingsDialog({ sync, robotId, mode }: { sync: TrainSync; robot
     const spec = { hidden, clock_hz: form.numbers.clock_hz };
     return brainSummary(spec, ioLayout(robot, spec));
   }, [robot, hidden, form.numbers.clock_hz]);
-  const problems = validateForm(form);
+  const problems = fromBrain ? [] : validateForm(form);
   if (searching) problems.push(...validateSearch(searchCfg, parseRounds(roundsText)));
   const canStart = ready && !!robot && problems.length === 0 && !hasErrors(robotIssues) && !pending && !searchPending && !busy;
 
@@ -195,7 +199,7 @@ export function SettingsDialog({ sync, robotId, mode }: { sync: TrainSync; robot
     if (!err) {
       if (searching) {
         if (other) err = await sync.stopAndWait(other.id);
-        if (!err && !getSearchSync().start(robot.id, fromForm(form, base), searchCfg, parseRounds(roundsText))) err = searchStartError?.message ?? "Not connected to the server.";
+        if (!err && !getSearchSync().start(robot.id, fromBrain ? null : fromForm(form, base), searchCfg, parseRounds(roundsText))) err = searchStartError?.message ?? "Not connected to the server.";
       } else {
         err = await sync.startReplacing(other?.id ?? null, robot.id, fromForm(form, base));
       }
@@ -222,7 +226,14 @@ export function SettingsDialog({ sync, robotId, mode }: { sync: TrainSync; robot
         <div className="modal-body">
           {!ready && <p className="note box">Training needs the Tobor server, which is not connected.</p>}
           {robot && hasErrors(robotIssues) && <p className="note" style={{ color: "var(--danger)" }}>This robot has errors; fix them in the robot editor first.</p>}
-          {shape && (
+          {fromBrain && brain && (
+            <Tip text="The starting design carries on from the brain's newest saved state, with the settings it was trained with; the first changed bodies are bred from it and inherit it. To train with other settings, reset the brain first.">
+              <p className="note" tabIndex={0} style={{ margin: 0 }}>
+                {startsFromText(brain)}
+              </p>
+            </Tip>
+          )}
+          {!fromBrain && shape && (
             <Tip text="What the brain will be: inputs → hidden layers → outputs">
               <div className="brain-shape" tabIndex={0}>
                 <div className="layers">
@@ -238,106 +249,110 @@ export function SettingsDialog({ sync, robotId, mode }: { sync: TrainSync; robot
             </Tip>
           )}
 
-          <h3 className="modal-sub">
-            Learning
-            <InfoTip text={WORDS.generation} />
-          </h3>
-          <div className="adv-grid learn-main">{REINFORCEMENT_FIELDS.filter((d) => d.main).map(rlField)}</div>
+          {!fromBrain && (
+            <>
+              <h3 className="modal-sub">
+                Learning
+                <InfoTip text={WORDS.generation} />
+              </h3>
+              <div className="adv-grid learn-main">{REINFORCEMENT_FIELDS.filter((d) => d.main).map(rlField)}</div>
 
-          <h3 className="modal-sub">What it practises on</h3>
-          <div className="row">
-            <Switch checked={form.generatedTerrain} onChange={(v) => edit({ generatedTerrain: v })} label="Generated terrain" />
-            <InfoTip
-              text={
-                form.generatedTerrain
-                  ? "Fresh courses invented every generation, so it learns to cope with terrain in general."
-                  : "Off: it will learn the ticked courses specifically and may not cope with anything else."
-              }
-            />
-          </div>
-          {form.generatedTerrain && (
-            <div className="practice-gen">
+              <h3 className="modal-sub">What it practises on</h3>
+              <div className="row">
+                <Switch checked={form.generatedTerrain} onChange={(v) => edit({ generatedTerrain: v })} label="Generated terrain" />
+                <InfoTip
+                  text={
+                    form.generatedTerrain
+                      ? "Fresh courses invented every generation, so it learns to cope with terrain in general."
+                      : "Off: it will learn the ticked courses specifically and may not cope with anything else."
+                  }
+                />
+              </div>
+              {form.generatedTerrain && (
+                <div className="practice-gen">
+                  <div className="adv-field" style={{ marginTop: 10 }}>
+                    <NumberField
+                      label={
+                        <>
+                          {COURSES_PER_GEN_FIELD.label}
+                          <InfoTip text={WORDS.coursesPerGenTip} />
+                        </>
+                      }
+                      value={form.numbers.courses_per_gen}
+                      onChange={(v) => editNum("courses_per_gen", Math.round(v))}
+                      min={COURSES_PER_GEN_FIELD.min}
+                      max={COURSES_PER_GEN_FIELD.max}
+                      step={1}
+                      precision={0}
+                    />
+                  </div>
+                  <div className="field" style={{ marginTop: 10 }}>
+                    <span className="label">kinds of terrain</span>
+                    <div className="chip-list">
+                      {ALL_TERRAIN_FEATURES.map((f) => (
+                        <Tip key={f} text={FEATURE_HELP[f].help}>
+                          <label className={`chip-check${form.features.includes(f) || f === "flat" ? " on" : ""}${f === "flat" ? " locked" : ""}${MOVING_TERRAIN_FEATURES.includes(f) ? " moving" : ""}`}>
+                            <input type="checkbox" checked={form.features.includes(f) || f === "flat"} disabled={f === "flat"} onChange={(e) => toggleFeature(f, e.target.checked)} />
+                            {FEATURE_HELP[f].label}
+                          </label>
+                        </Tip>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="row" style={{ marginTop: 10 }}>
+                    <Switch checked={form.auto_curriculum} onChange={(v) => edit({ auto_curriculum: v })} label="Get harder as it improves" />
+                  </div>
+                  <div className="field" style={{ marginTop: 6 }}>
+                    <span className="label">
+                      {form.auto_curriculum ? "start at difficulty" : "difficulty"} <b className="mono">{form.start_difficulty.toFixed(2)}</b>
+                    </span>
+                    <input type="range" min={0} max={1} step={0.05} value={form.start_difficulty} onChange={(e) => edit({ start_difficulty: Number(e.target.value) })} />
+                  </div>
+                </div>
+              )}
+
+              <div className="field" style={{ marginTop: 14 }}>
+                <span className="label">
+                  saved courses · {heldOut.length} held out
+                  <InfoTip text="Ticked courses are practised on. Unticked ones are held out: it never practises on them, and they are used to test it." />
+                </span>
+                <div className="course-ticks">
+                  {courses.map((c) => {
+                    const on = form.practiceCourses.includes(c.id);
+                    return (
+                      <label key={c.id} className={`tick-tile${on ? " on" : ""}`}>
+                        <input type="checkbox" checked={on} onChange={(e) => togglePractice(c.id, e.target.checked)} />
+                        <CourseThumb course={c} width={120} height={34} />
+                        <span className="tick-name">
+                          <span className="tick-box" aria-hidden="true">
+                            {on && Icon.check}
+                          </span>
+                          {c.name}
+                        </span>
+                      </label>
+                    );
+                  })}
+                  {courses.length === 0 && <p className="note">No saved courses.</p>}
+                </div>
+              </div>
               <div className="adv-field" style={{ marginTop: 10 }}>
                 <NumberField
                   label={
                     <>
-                      {COURSES_PER_GEN_FIELD.label}
-                      <InfoTip text={WORDS.coursesPerGenTip} />
+                      {EVAL_TRIES_FIELD.label}
+                      <InfoTip text={EVAL_TRIES_FIELD.help} />
                     </>
                   }
-                  value={form.numbers.courses_per_gen}
-                  onChange={(v) => editNum("courses_per_gen", Math.round(v))}
-                  min={COURSES_PER_GEN_FIELD.min}
-                  max={COURSES_PER_GEN_FIELD.max}
+                  value={form.numbers.eval_tries}
+                  onChange={(v) => editNum("eval_tries", Math.round(v))}
+                  min={EVAL_TRIES_FIELD.min}
+                  max={EVAL_TRIES_FIELD.max}
                   step={1}
                   precision={0}
                 />
               </div>
-              <div className="field" style={{ marginTop: 10 }}>
-                <span className="label">kinds of terrain</span>
-                <div className="chip-list">
-                  {ALL_TERRAIN_FEATURES.map((f) => (
-                    <Tip key={f} text={FEATURE_HELP[f].help}>
-                      <label className={`chip-check${form.features.includes(f) || f === "flat" ? " on" : ""}${f === "flat" ? " locked" : ""}${MOVING_TERRAIN_FEATURES.includes(f) ? " moving" : ""}`}>
-                        <input type="checkbox" checked={form.features.includes(f) || f === "flat"} disabled={f === "flat"} onChange={(e) => toggleFeature(f, e.target.checked)} />
-                        {FEATURE_HELP[f].label}
-                      </label>
-                    </Tip>
-                  ))}
-                </div>
-              </div>
-              <div className="row" style={{ marginTop: 10 }}>
-                <Switch checked={form.auto_curriculum} onChange={(v) => edit({ auto_curriculum: v })} label="Get harder as it improves" />
-              </div>
-              <div className="field" style={{ marginTop: 6 }}>
-                <span className="label">
-                  {form.auto_curriculum ? "start at difficulty" : "difficulty"} <b className="mono">{form.start_difficulty.toFixed(2)}</b>
-                </span>
-                <input type="range" min={0} max={1} step={0.05} value={form.start_difficulty} onChange={(e) => edit({ start_difficulty: Number(e.target.value) })} />
-              </div>
-            </div>
+            </>
           )}
-
-          <div className="field" style={{ marginTop: 14 }}>
-            <span className="label">
-              saved courses · {heldOut.length} held out
-              <InfoTip text="Ticked courses are practised on. Unticked ones are held out: it never practises on them, and they are used to test it." />
-            </span>
-            <div className="course-ticks">
-              {courses.map((c) => {
-                const on = form.practiceCourses.includes(c.id);
-                return (
-                  <label key={c.id} className={`tick-tile${on ? " on" : ""}`}>
-                    <input type="checkbox" checked={on} onChange={(e) => togglePractice(c.id, e.target.checked)} />
-                    <CourseThumb course={c} width={120} height={34} />
-                    <span className="tick-name">
-                      <span className="tick-box" aria-hidden="true">
-                        {on && Icon.check}
-                      </span>
-                      {c.name}
-                    </span>
-                  </label>
-                );
-              })}
-              {courses.length === 0 && <p className="note">No saved courses.</p>}
-            </div>
-          </div>
-          <div className="adv-field" style={{ marginTop: 10 }}>
-            <NumberField
-              label={
-                <>
-                  {EVAL_TRIES_FIELD.label}
-                  <InfoTip text={EVAL_TRIES_FIELD.help} />
-                </>
-              }
-              value={form.numbers.eval_tries}
-              onChange={(v) => editNum("eval_tries", Math.round(v))}
-              min={EVAL_TRIES_FIELD.min}
-              max={EVAL_TRIES_FIELD.max}
-              step={1}
-              precision={0}
-            />
-          </div>
 
           {searching && robot && <h3 className="modal-sub">The bodies</h3>}
           {searching && robot && (
@@ -354,66 +369,68 @@ export function SettingsDialog({ sync, robotId, mode }: { sync: TrainSync; robot
             />
           )}
 
-          <div className={`collapsible adv-wrap${advanced ? " open" : ""}`}>
-            <button className="btn ghost small" onClick={() => setAdvanced(!advanced)}>
-              {advanced ? "▾" : "▸"} Advanced{!fromServer ? " · local defaults" : ""}
-            </button>
-            {advanced && (
-              <>
-                <div className="field">
-                  <span className="label">
-                    hidden layers
-                    <InfoTip text="Neurons per hidden layer, input side first. Empty = a direct input-to-output brain." />
-                  </span>
-                  <input className={`text-input mono${hidden === null ? " invalid" : ""}`} value={form.hidden} onChange={(e) => edit({ hidden: e.target.value })} placeholder="e.g. 32, 32" />
-                </div>
-                <div className="field">
-                  <span className="label">
-                    expectation network
-                    <InfoTip text={VALUE_HIDDEN_HELP} />
-                  </span>
-                  <input
-                    className={`text-input mono${problems.some((p) => p.field === "rl.value_hidden") ? " invalid" : ""}`}
-                    value={form.valueHidden}
-                    onChange={(e) => (setRlTouched(true), edit({ valueHidden: e.target.value }))}
-                    placeholder="e.g. 64, 64"
-                  />
-                </div>
-                {(Object.keys(GROUP_LABELS) as Array<NumericFieldDef["group"]>).map((g) => (
-                  <div key={g} className="adv-group">
-                    <div className="label adv-head">{GROUP_LABELS[g].split(" (")[0]}</div>
-                    <div className="adv-grid">
-                      {ADVANCED_FIELDS.filter((d) => d.group === g).map((d) => (
-                        <div key={d.key} className="adv-field">
-                          <NumberField
-                            label={
-                              <>
-                                {d.label}
-                                <InfoTip text={d.help} />
-                              </>
-                            }
-                            value={form.numbers[d.key]}
-                            onChange={(v) => editNum(d.key, d.integer ? Math.round(v) : v)}
-                            min={d.min}
-                            max={d.max}
-                            step={d.step}
-                            precision={d.precision}
-                            unit={d.unit}
-                          />
-                        </div>
-                      ))}
-                      {g === "optimiser" && REINFORCEMENT_FIELDS.filter((d) => !d.main).map(rlField)}
-                    </div>
+          {!fromBrain && (
+            <div className={`collapsible adv-wrap${advanced ? " open" : ""}`}>
+              <button className="btn ghost small" onClick={() => setAdvanced(!advanced)}>
+                {advanced ? "▾" : "▸"} Advanced{!fromServer ? " · local defaults" : ""}
+              </button>
+              {advanced && (
+                <>
+                  <div className="field">
+                    <span className="label">
+                      hidden layers
+                      <InfoTip text="Neurons per hidden layer, input side first. Empty = a direct input-to-output brain." />
+                    </span>
+                    <input className={`text-input mono${hidden === null ? " invalid" : ""}`} value={form.hidden} onChange={(e) => edit({ hidden: e.target.value })} placeholder="e.g. 32, 32" />
                   </div>
-                ))}
-                <button className="btn small ghost" onClick={() => (
-                    setForm(resetForm()), setTouched(false), setRlTouched(false)
-                  )}>
-                  {Icon.reset} Reset to defaults
-                </button>
-              </>
-            )}
-          </div>
+                  <div className="field">
+                    <span className="label">
+                      expectation network
+                      <InfoTip text={VALUE_HIDDEN_HELP} />
+                    </span>
+                    <input
+                      className={`text-input mono${problems.some((p) => p.field === "rl.value_hidden") ? " invalid" : ""}`}
+                      value={form.valueHidden}
+                      onChange={(e) => (setRlTouched(true), edit({ valueHidden: e.target.value }))}
+                      placeholder="e.g. 64, 64"
+                    />
+                  </div>
+                  {(Object.keys(GROUP_LABELS) as Array<NumericFieldDef["group"]>).map((g) => (
+                    <div key={g} className="adv-group">
+                      <div className="label adv-head">{GROUP_LABELS[g].split(" (")[0]}</div>
+                      <div className="adv-grid">
+                        {ADVANCED_FIELDS.filter((d) => d.group === g).map((d) => (
+                          <div key={d.key} className="adv-field">
+                            <NumberField
+                              label={
+                                <>
+                                  {d.label}
+                                  <InfoTip text={d.help} />
+                                </>
+                              }
+                              value={form.numbers[d.key]}
+                              onChange={(v) => editNum(d.key, d.integer ? Math.round(v) : v)}
+                              min={d.min}
+                              max={d.max}
+                              step={d.step}
+                              precision={d.precision}
+                              unit={d.unit}
+                            />
+                          </div>
+                        ))}
+                        {g === "optimiser" && REINFORCEMENT_FIELDS.filter((d) => !d.main).map(rlField)}
+                      </div>
+                    </div>
+                  ))}
+                  <button className="btn small ghost" onClick={() => (
+                      setForm(resetForm()), setTouched(false), setRlTouched(false)
+                    )}>
+                    {Icon.reset} Reset to defaults
+                  </button>
+                </>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="modal-foot">

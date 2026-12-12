@@ -1,6 +1,7 @@
 // A robot's training status, derived from the training-sessions list by
 // `robot_id`: shown wherever robots are listed (library, Run, Train's form).
 import type { RunSummary } from "../../api/types";
+import { isBrainRun } from "./searchModel";
 
 export type RobotTraining =
   | { kind: "untrained" }
@@ -16,11 +17,12 @@ const isCurrent = (r: RunSummary) => r.robot_current !== false;
 const isActive = (r: RunSummary) => r.status === "running" || r.status === "paused";
 
 /**
- * The sessions (brains) for one robot, newest first. Runs that hold a body of
- * a body search are not brains of the robot: their search lists them.
+ * The sessions (brains) for one robot, newest first. Body 0's run of its body
+ * search is its brain; the runs of changed bodies are not: their search lists
+ * them.
  */
 export function sessionsFor(robotId: string, runs: RunSummary[]): RunSummary[] {
-  return runs.filter((r) => r.robot_id === robotId && !r.search).sort((a, b) => b.created_at - a.created_at);
+  return runs.filter((r) => r.robot_id === robotId && isBrainRun(r)).sort((a, b) => b.created_at - a.created_at);
 }
 
 /**

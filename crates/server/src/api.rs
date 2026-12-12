@@ -245,31 +245,34 @@ impl Owned {
         self.brains.is_empty() && self.searches.is_empty()
     }
 
-    /// 409 if the brain trains or the search runs (paused counts).
+    /// 409 if the brain trains or the search runs (paused counts). The
+    /// search first: a brain that is body 0 trains only through it.
     fn check_idle(&self, state: &AppState, name: &str, doing: &str) -> ApiResult<()> {
-        if self.brains.iter().any(|b| state.runs.is_active(&b.id)) {
-            return Err(ApiErr::new(
-                StatusCode::CONFLICT,
-                format!("{name}'s brain is training; stop it before {doing}."),
-            ));
-        }
         if self.searches.iter().any(|s| state.searches.is_active(&s.id)) {
             return Err(ApiErr::new(
                 StatusCode::CONFLICT,
                 format!("{name}'s body search is running; stop it before {doing}."),
             ));
         }
+        if self.brains.iter().any(|b| state.runs.is_active(&b.id)) {
+            return Err(ApiErr::new(
+                StatusCode::CONFLICT,
+                format!("{name}'s brain is training; stop it before {doing}."),
+            ));
+        }
         Ok(())
     }
 
     /// Deletes the brain and the search; the caller holds the lifecycle
-    /// lock and has called [`Self::check_idle`] (blocking).
+    /// lock and has called [`Self::check_idle`] (blocking). The search goes
+    /// first and takes body 0's run, which is the brain, with it; deleting
+    /// an already deleted run is a no-op.
     fn remove(&self, state: &AppState) -> std::io::Result<()> {
-        for b in &self.brains {
-            state.runs.remove_dir(&b.id)?;
-        }
         for s in &self.searches {
             state.searches.remove(&s.id)?;
+        }
+        for b in &self.brains {
+            state.runs.remove_dir(&b.id)?;
         }
         Ok(())
     }
@@ -479,12 +482,14 @@ async fn get_run(
     }
 }
 
+/// "Reset brain": an ordinary run, or body 0's run of a body search with
+/// the whole search (see `SearchManager::reset_brain`).
 async fn delete_run(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
     checked_id(&id)?;
-    match state.runs.delete(&id).await {
+    match state.searches.reset_brain(&id).await {
         Ok(true) => Ok(StatusCode::NO_CONTENT),
         Ok(false) => Err(ApiErr::new(
             StatusCode::NOT_FOUND,
@@ -553,8 +558,8 @@ async fn delete_search(State(state): State<AppState>, Path(id): Path<String>) ->
     }
 }
 
-/// Adopts a body (see `AdoptResponse`). The new robot (if any) joins the
-/// library and the new run is broadcast like any run.
+/// Adopts a changed body ("Save as", see `AdoptResponse`). The new robot
+/// joins the library and the new run is broadcast like any run.
 async fn adopt_body(
     State(state): State<AppState>,
     Path((id, body)): Path<(String, u32)>,
@@ -562,11 +567,10 @@ async fn adopt_body(
 ) -> ApiResult<Json<tobor_model::AdoptResponse>> {
     checked_id(&id)?;
     let req: tobor_model::AdoptRequest = parse_body(&raw)?;
-    match state.searches.adopt(&id, body, req.name, req.replace).await {
+    match state.searches.adopt(&id, body, req.name).await {
         Ok(r) => Ok(Json(r)),
-        Err((true, e)) => Err(ApiErr::new(StatusCode::CONFLICT, e.message)),
-        Err((false, e)) if e.message.starts_with("No body search") => Err(ApiErr::new(StatusCode::NOT_FOUND, e.message)),
-        Err((false, e)) if !e.issues.is_empty() => Err(ApiErr::invalid(e.message, e.issues)),
-        Err((false, e)) => Err(ApiErr::new(StatusCode::BAD_REQUEST, e.message)),
+        Err(e) if e.message.starts_with("No body search") => Err(ApiErr::new(StatusCode::NOT_FOUND, e.message)),
+        Err(e) if !e.issues.is_empty() => Err(ApiErr::invalid(e.message, e.issues)),
+        Err(e) => Err(ApiErr::new(StatusCode::BAD_REQUEST, e.message)),
     }
 }

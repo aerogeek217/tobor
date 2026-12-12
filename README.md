@@ -32,10 +32,11 @@ menu in the robot picker or from the course picker.
 ## Use
 
 There is one screen. The robot picker chooses what is on it; the robot and
-the course are remembered between visits. A robot has one brain, and at most
-one body search. (Data from before this rule is moved under it the first time
-the server starts: every extra brain or search gets a robot of its own, named
-like "Rover (brain 2)". Nothing trained is deleted.)
+the course are remembered between visits. A robot has one training: its one
+brain, and at most one body search, which is part of that brain's training.
+(Data from before this rule is moved under it the first time the server
+starts: every extra brain or search gets a robot of its own, named like
+"Rover (brain 2)" or "Rover (search)". Nothing trained is deleted.)
 
 1. **Train** — pick a robot and press "Train". You choose what it
    practises on: generated terrain (fresh every generation, so it learns to
@@ -52,13 +53,18 @@ like "Rover (brain 2)". Nothing trained is deleted.)
    play and can be trained more, by evolution as before.
    Each test course is tried several times (5 by default, set in the form),
    and the score is the share of tries that reach the goal.
-   "Body search" trains several changed copies of the robot in turns, each
-   with its own brain, the starting design among them, and compares them round
-   by round. "Proportions only" limits the search to resizing parts. A switch
-   beside the robot shows its brain or its body search. "Save as" on a body
-   you like makes it a new robot that arrives with its brain; "Save this
-   brain" on the starting design makes that brain the robot's own. "Discard"
-   deletes a stopped search; robots saved from it stay.
+   "Body search" tries changed copies of the robot alongside it, each with its
+   own brain, and compares them round by round. Its starting design is the
+   robot itself and the starting design's brain is the robot's brain: on a
+   robot with a brain the search starts from that brain (only the search's own
+   settings are asked), and the first changed bodies inherit it; on a robot
+   without one it makes the brain. While the search lasts the brain trains only
+   as part of it: "Train more", Pause and Stop act on the search. "Proportions
+   only" limits the search to resizing parts. "Save as" on a changed body makes
+   it a new robot that arrives with its brain. "Discard" ends a stopped search:
+   the changed bodies go, the robot keeps its brain as the search trained it,
+   and robots saved from it stay. "Reset brain" deletes the brain and the
+   search with it.
 2. **Watch** — the arena always shows the robot's brain on the chosen course:
    a saved course from the tiles in the course picker, on the arena in Play
    and in the arena's header in Lab, or random terrain. It plays as soon as
@@ -67,19 +73,20 @@ like "Rover (brain 2)". Nothing trained is deleted.)
    chip in Play, the timeline in Lab) to hold and watch that one while
    training carries on, and "Newest" to follow again. "Try them all" in the
    course picker runs the brain on every saved course and writes each result
-   onto its tile. A body search shows the bodies it is testing as a row of
-   cards: the one in training is marked, the one on screen is outlined. While
-   it runs, the arena follows the body in training from one to the next. Click
-   a card to hold on that body, and switch Live on to follow again. The family
-   tree under the arena is the search's history: every body it has made, along
-   the rounds, retired ones included.
+   onto its tile. In Lab a body search shows the bodies it is testing as a row
+   of cards: the one in training is marked, the one on screen is outlined, and
+   every panel shows that body. While it runs, the arena follows the body in
+   training from one to the next. Click a card to hold on that body, and switch
+   Live on to follow again. The family tree under the arena is the search's
+   history: every body it has made, along the rounds, retired ones included.
 
 The Play | Lab switch in the top bar chooses the view. Play is for
 watching and deciding what to do next: a large arena, how many new courses
 the brain finishes every time, sometimes or never, and the next step. Lab
 shows every number: the full playback controls, the latest evaluation as a
 table, the charts, the brain's activity and its body, in panels you can fold
-away. Body searches open in Lab.
+away; for a robot with a body search, the search on top. Play always shows
+the robot's own brain.
 
 Robots and courses are made and changed in their editors, opened from the
 pickers: the pencil edits one, "New robot" or "New course" starts one (blank

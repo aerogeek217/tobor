@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tobor_model::{
-    AdoptRequest, AdoptResponse, ApiError, BodySearchConfig, ClientMsg, LearnerKind, RobotSpec, RunStatus, RunSummary,
+    AdoptRequest, ApiError, BodySearchConfig, ClientMsg, LearnerKind, RobotSpec, RunStatus, RunSummary,
     SearchInfo, SearchRef, ServerMsg, TrainConfig,
 };
 use tobor_server::migrate::{LOG_FILE, Move, MoveKind, PENDING_FILE};
@@ -68,10 +68,10 @@ async fn put_robot(s: &TestServer, query: &str, robot: &RobotSpec) -> reqwest::R
         .unwrap()
 }
 
-async fn adopt(s: &TestServer, search: &str, body: u32, replace: bool) -> reqwest::Response {
+async fn adopt(s: &TestServer, search: &str, body: u32) -> reqwest::Response {
     reqwest::Client::new()
         .post(s.url(&format!("/api/searches/{search}/bodies/{body}/adopt")))
-        .json(&AdoptRequest { name: "ignored".into(), replace })
+        .json(&AdoptRequest { name: "Copy".into() })
         .send()
         .await
         .unwrap()
@@ -81,10 +81,12 @@ async fn message(r: reqwest::Response) -> String {
     r.json::<ApiError>().await.unwrap().message
 }
 
-/// Ordinary runs (brains) of `robot`.
+/// The brains of `robot`: its runs that are ordinary or body 0 of a search.
 async fn brains(s: &TestServer, robot: &str) -> Vec<RunSummary> {
     let runs: Vec<RunSummary> = get(s, "/api/runs").await;
-    runs.into_iter().filter(|r| r.robot_id == robot && r.search.is_none()).collect()
+    runs.into_iter()
+        .filter(|r| r.robot_id == robot && r.search.as_ref().is_none_or(|x| x.body == 0))
+        .collect()
 }
 
 async fn wait_update(c: &mut Client, f: impl Fn(&RunSummary) -> bool) -> RunSummary {
@@ -124,11 +126,12 @@ async fn train_rover(c: &mut Client) -> RunSummary {
     wait_update(c, |r| r.id == run.id && r.status == RunStatus::Stopped).await
 }
 
-/// A finished one-round search of rover; returns its id.
-async fn search_rover(c: &mut Client) -> String {
+/// A finished one-round search of rover; returns its id. `config`: `None`
+/// when rover has a brain (the search starts from it).
+async fn search_rover(c: &mut Client, config: Option<TrainConfig>) -> String {
     c.send(&ClientMsg::SearchStart {
         robot_id: "rover".into(),
-        config: tiny(),
+        config,
         search: tiny_search(),
         rounds: Some(1),
     })
@@ -170,10 +173,10 @@ async fn train_and_search_start_are_refused_for_a_second_brain_or_search() {
     train_rover(&mut c).await;
 
     // One body search.
-    let id = search_rover(&mut c).await;
+    let id = search_rover(&mut c, None).await;
     c.send(&ClientMsg::SearchStart {
         robot_id: "rover".into(),
-        config: tiny(),
+        config: None,
         search: tiny_search(),
         rounds: Some(1),
     })
@@ -183,65 +186,36 @@ async fn train_and_search_start_are_refused_for_a_second_brain_or_search() {
     // Discard: a new search can start.
     let r = reqwest::Client::new().delete(s.url(&format!("/api/searches/{id}"))).send().await.unwrap();
     assert_eq!(r.status(), StatusCode::NO_CONTENT);
-    let id2 = search_rover(&mut c).await;
+    let id2 = search_rover(&mut c, None).await;
     let list: Vec<SearchInfo> = get(&s, "/api/searches").await;
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].id, id2);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn adopting_the_starting_design_makes_or_replaces_the_one_brain() {
+async fn the_starting_design_cannot_be_saved_as_another_robot() {
     let s = TestServer::start().await;
     let mut c = Client::connect(&s).await;
-    let id = search_rover(&mut c).await;
-
-    // No brain yet: body 0 becomes rover's brain without `replace`.
-    let r = adopt(&s, &id, 0, false).await;
-    assert_eq!(r.status(), StatusCode::OK);
-    let first: AdoptResponse = r.json().await.unwrap();
-    assert_eq!(first.robot.id, "rover");
-    assert!(first.run.robot_current);
-    assert_eq!(brains(&s, "rover").await.len(), 1);
-
-    // Now it has one: refused without `replace` ...
-    let r = adopt(&s, &id, 0, false).await;
-    assert_eq!(r.status(), StatusCode::CONFLICT);
-    let m = message(r).await;
-    assert!(m.contains("already has a brain") && m.contains("Replace it"), "{m}");
-    assert_eq!(brains(&s, "rover").await.len(), 1);
-    // ... and with it the new run takes the old one's place.
-    let r = adopt(&s, &id, 0, true).await;
-    assert_eq!(r.status(), StatusCode::OK);
-    let second: AdoptResponse = r.json().await.unwrap();
-    assert_ne!(second.run.id, first.run.id);
+    // A search on a robot without a brain makes the brain: body 0's run.
+    let id = search_rover(&mut c, Some(tiny())).await;
     let b = brains(&s, "rover").await;
     assert_eq!(b.len(), 1);
-    assert_eq!(b[0].id, second.run.id);
-    assert!(!s.data_dir.join("runs").join(&first.run.id).exists());
-    // Nothing half-built is left behind.
-    let leftovers: Vec<_> = std::fs::read_dir(s.data_dir.join("runs"))
-        .unwrap()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_name().to_string_lossy().starts_with('.'))
-        .collect();
-    assert!(leftovers.is_empty(), "{leftovers:?}");
-    // The search keeps its bodies.
-    assert!(reqwest::get(s.url(&format!("/api/runs/{}", body_run_id(&id, 0)))).await.unwrap().status().is_success());
-
-    // The library's design changed under the search (written past the API,
-    // which refuses it): body 0 no longer fits rover.
-    s.state.library.robots.put(&edited_rover()).unwrap();
-    let r = adopt(&s, &id, 0, true).await;
-    assert_eq!(r.status(), StatusCode::CONFLICT);
+    assert_eq!(b[0].search, Some(SearchRef { search: id.clone(), body: 0 }));
+    let r = adopt(&s, &id, 0).await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
     let m = message(r).await;
-    assert!(m.contains("has been changed since this search started") && m.contains("new robot"), "{m}");
-    // Removed from the library: likewise.
-    s.state.library.robots.delete("rover").unwrap();
-    let r = adopt(&s, &id, 0, true).await;
-    assert_eq!(r.status(), StatusCode::CONFLICT);
-    assert!(message(r).await.contains("no longer in the library"));
-    // The rover's brain was not touched by either refusal.
-    assert_eq!(brains(&s, "rover").await[0].id, second.run.id);
+    assert!(m.contains("starting design") && m.contains("robot's brain already"), "{m}");
+    assert!(!m.contains("adopt") && !m.contains("your design"), "{m}");
+    // Nothing was made.
+    let robots: Vec<RobotSpec> = get(&s, "/api/robots").await;
+    assert!(robots.iter().all(|r| r.name != "Copy"));
+    assert_eq!(brains(&s, "rover").await, b);
+    let runs: Vec<RunSummary> = get(&s, "/api/runs").await;
+    assert!(runs.iter().all(|r| r.search.is_some()), "{runs:?}");
+    // The body 0 run's id is the one the search's record lists.
+    let d: tobor_model::SearchDetail = get(&s, &format!("/api/searches/{id}")).await;
+    assert_eq!(d.bodies[0].run_id, body_run_id(&id, 0));
+    assert_eq!(d.bodies[0].run_id, b[0].id);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -288,7 +262,7 @@ async fn changing_a_robot_body_needs_reset_and_renaming_carries_the_name() {
     assert_eq!(brains(&s, "rover").await[0].robot_name, "Rover Mk3");
 
     // ... and with a search too, both are named in the refusal.
-    let search = search_rover(&mut c).await;
+    let search = search_rover(&mut c, None).await;
     let r = put_robot(&s, "", &edited).await;
     assert_eq!(r.status(), StatusCode::CONFLICT);
     let m = message(r).await;
@@ -322,7 +296,7 @@ async fn deleting_a_robot_deletes_its_brain_and_search() {
     // While the search runs: refused.
     c.send(&ClientMsg::SearchStart {
         robot_id: "rover".into(),
-        config: tiny(),
+        config: None,
         search: tiny_search(),
         rounds: None,
     })
@@ -524,9 +498,10 @@ async fn check_migrated(s: &TestServer) {
     let edited = edited_rover();
     let runs: Vec<RunSummary> = get(s, "/api/runs").await;
     let robot_of = |run: &str| runs.iter().find(|r| r.id == run).unwrap().clone();
-    // Every robot has at most one brain, and every brain is current.
+    // Every robot has at most one brain (an ordinary run or body 0 of its
+    // search), and every brain is current.
     let mut per_robot: BTreeMap<String, u32> = BTreeMap::new();
-    for r in runs.iter().filter(|r| r.search.is_none()) {
+    for r in runs.iter().filter(|r| r.search.as_ref().is_none_or(|x| x.body == 0)) {
         *per_robot.entry(r.robot_id.clone()).or_default() += 1;
         assert!(r.robot_current, "{r:?}");
     }
@@ -565,13 +540,15 @@ async fn check_migrated(s: &TestServer) {
         "a preset is not brought back"
     );
 
-    // Searches: rover keeps the one with most rounds on its current body.
+    // Searches: rover keeps its own brain, so every search moves, in rank
+    // order (most rounds first), each to a robot whose brain is its body 0.
     let searches: Vec<SearchInfo> = get(s, "/api/searches").await;
     let search_of = |id: &str| searches.iter().find(|x| x.id == id).unwrap().clone();
     assert!(searches.iter().all(|x| x.robot_current), "{searches:?}");
-    assert_eq!(search_of("s-2").robot_id, "rover");
+    assert!(searches.iter().all(|x| x.robot_id != "rover"), "{searches:?}");
     for (sid, id, name, body) in [
-        ("s-3", "rover-search-2", "Rover (search 2)", &edited),
+        ("s-3", "rover-search", "Rover (search)", &edited),
+        ("s-2", "rover-search-2", "Rover (search 2)", &rover),
         ("s-1", "rover-search-3", "Rover (search 3)", &rover),
     ] {
         let x = search_of(sid);
@@ -598,8 +575,9 @@ async fn migration_gives_every_extra_brain_and_search_a_robot_of_its_own() {
     let s = TestServer::start_with(data.clone(), web.clone()).await;
     check_migrated(&s).await;
     let moves = log(&data);
-    assert_eq!(moves.len(), 6, "{moves:#?}");
+    assert_eq!(moves.len(), 7, "{moves:#?}");
     assert_eq!(moves.iter().filter(|m| m.kind == MoveKind::Brain).count(), 4);
+    assert!(moves.iter().find(|m| m.item == "s-2").unwrap().reason.contains("keeps its own brain"));
     let w = moves.iter().find(|m| m.item == "run-w").unwrap();
     assert_eq!((w.from_id.as_str(), w.to_id.as_str()), ("walker", "walker-brain-2"));
     assert!(w.note.as_deref().is_some_and(|n| n.contains("today's robot checks")), "{w:?}");
@@ -643,7 +621,7 @@ async fn an_interrupted_migration_is_finished_at_the_next_start() {
     std::fs::write(&cp3, b"{ not json").unwrap();
     let s = TestServer::start_with(data.clone(), web.clone()).await;
     let moves = log(&data);
-    assert_eq!(moves.len(), 5, "the other moves are done: {moves:#?}");
+    assert_eq!(moves.len(), 6, "the other moves are done: {moves:#?}");
     assert!(moves.iter().all(|m| m.item != "run-c"));
     assert!(data.join(PENDING_FILE).is_file());
     let c = RunDir::new(&data.join("runs"), "run-c");
@@ -657,7 +635,7 @@ async fn an_interrupted_migration_is_finished_at_the_next_start() {
     let s = TestServer::start_with(data.clone(), web.clone()).await;
     check_migrated(&s).await;
     let moves = log(&data);
-    assert_eq!(moves.len(), 6);
+    assert_eq!(moves.len(), 7);
     assert_eq!(moves.iter().filter(|m| m.item == "run-c").count(), 1);
     s.shutdown().await;
 
@@ -675,7 +653,7 @@ async fn data_already_under_the_rule_is_left_alone() {
     let s = TestServer::start_with(data.clone(), web.clone()).await;
     let mut c = Client::connect(&s).await;
     train_rover(&mut c).await;
-    search_rover(&mut c).await;
+    search_rover(&mut c, None).await;
     s.shutdown().await;
     let before = snapshot(&data);
     let s = TestServer::start_with(data.clone(), web).await;

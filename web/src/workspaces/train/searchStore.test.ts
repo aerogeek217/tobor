@@ -52,6 +52,7 @@ const detail = (i: SearchInfo, n = 32): SearchDetail => ({
     config: FALLBACK_SEARCH_DEFAULTS,
     round: i.round,
     best: i.best ?? 0,
+    start_generation: 0,
     variants: [0, 1].map((id) => ({
       id,
       parent: id === 0 ? null : 0,
@@ -108,7 +109,7 @@ describe("search sync", () => {
     const sent = t.sock.sent.at(-1)!;
     expect(sent.type).toBe("search_start");
     // A search never also tunes the body.
-    expect(sent.type === "search_start" && sent.config.body).toBeNull();
+    expect(sent.type === "search_start" && sent.config?.body).toBeNull();
     expect(sent.type === "search_start" && sent.rounds).toBe(4);
     t.details.set("s1", detail(info()));
     t.sock.push({ type: "search_update", search: info() });
@@ -117,6 +118,22 @@ describe("search sync", () => {
     expect(t.store.getState().selected).toBe("s1");
     expect(t.store.getState().body).toBe(0);
     expect(t.selected.at(-1)).toBe("s1-body0");
+  });
+
+  it("starts a search from the robot's brain without training settings", () => {
+    const t = setup();
+    expect(t.sync.start(dog.id, null, FALLBACK_SEARCH_DEFAULTS, null)).toBe(true);
+    const sent = t.sock.sent.at(-1)!;
+    expect(sent).toEqual({ type: "search_start", robot_id: dog.id, config: null, search: FALLBACK_SEARCH_DEFAULTS, rounds: null });
+    expect(t.store.getState().pending?.robotId).toBe(dog.id);
+  });
+
+  it("shows the server's refusal of a start from a brain", () => {
+    const t = setup();
+    t.sync.start(dog.id, null, FALLBACK_SEARCH_DEFAULTS, null);
+    t.sock.push({ type: "error", message: "Robot \"dog\"'s brain tunes its body's proportions; a body search cannot start from it", request_id: null, issues: [] });
+    expect(t.store.getState().pending).toBeNull();
+    expect(t.store.getState().startError?.message).toMatch(/tunes its body/);
   });
 
   it("fetches the family tree again when a round completes, and learns the set's size", async () => {

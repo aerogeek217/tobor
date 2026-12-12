@@ -9,6 +9,7 @@ export type SearchRef = {
  */
 search: string, 
 /**
- * The body this run trains (`BodyVariant::id`; 0 = the design).
+ * The body this run trains (`BodyVariant::id`). 0 = the design: that
+ * run is the robot's brain.
  */
 body: number, };
