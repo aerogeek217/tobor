@@ -829,3 +829,21 @@ fn motor_commands_follow_a_response_lag() {
     assert!(steady_hip > 0.5, "{steady_hip}");
     assert!(max_flip < 0.25 * steady_hip, "{max_flip} vs {steady_hip}");
 }
+
+#[test]
+fn a_goal_that_reaches_the_start_is_not_a_course() {
+    // A goal 0.5 m from the start with a radius of 10 m: the robot would
+    // stand in it from the first tick and every brain would score full
+    // marks for nothing.
+    let mut c = flat_course(-20.0, 20.0, 0.0, 0.0, 0.5);
+    c.goal_radius = 10.0;
+    let err = CourseBlueprint::new(&c).unwrap_err();
+    assert!(matches!(err, SimError::InvalidCourse(_)));
+    assert!(err.to_string().contains("inside the goal"), "{err}");
+    // With the goal's edge half a metre off it is a (short) course again.
+    c.goal = Vec2::new(10.5, 0.0);
+    let r = rb(&robot("hopper"));
+    let mut ep = Episode::new(&r, &cb(&c), &opts(10.0));
+    assert_eq!(ep.step(&vec![0.0; r.n_outputs()]), None);
+    assert!(!ep.reached() && ep.progress() < 0.5);
+}

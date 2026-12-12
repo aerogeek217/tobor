@@ -53,6 +53,30 @@ fn preset_courses_are_valid() {
 }
 
 #[test]
+fn the_start_has_to_be_outside_the_goal() {
+    let (_, flat) = load_all::<CourseSpec>("courses").into_iter().find(|(n, _)| n == "flat-run").unwrap();
+    let errors = |goal: Vec2, radius: f32| -> Vec<String> {
+        let c = CourseSpec {
+            goal,
+            goal_radius: radius,
+            ..flat.clone()
+        };
+        validate_course(&c).into_iter().filter(|i| i.severity == Severity::Error).map(|i| i.message).collect()
+    };
+    let at = |d: f32| Vec2::new(flat.start.x + d, flat.start.y);
+    let inside = "The start is inside the goal or within 0.5 m of it.";
+    // The goal is a disc: what counts is the way to its edge.
+    assert_eq!(errors(at(0.5), 10.0), [inside], "the start is inside the goal");
+    assert_eq!(errors(at(10.0), 10.0), [inside], "on its edge");
+    assert_eq!(errors(at(10.4), 10.0), [inside], "just outside it");
+    assert_eq!(errors(at(10.5), 10.0), [] as [&str; 0]);
+    assert_eq!(errors(at(0.55), 0.05), [] as [&str; 0]);
+    assert_eq!(errors(at(0.4), 0.05), ["The start and goal are too close together."]);
+    // A radius that is not a number is reported as that, once.
+    assert_eq!(errors(at(5.0), f32::NAN), ["Goal radius must be between 0.05 and 10 m."]);
+}
+
+#[test]
 fn layout_matches_documented_shape() {
     let brain = BrainSpec::default();
 

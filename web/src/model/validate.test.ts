@@ -75,6 +75,15 @@ describe("validation port", () => {
     expect(validateCourse({ ...c, goal_radius: 20 }).map((i) => i.message)).toContain(
       "Goal radius must be between 0.05 and 10 m.",
     );
+    // The goal is a disc: what counts is the way from the start to its edge.
+    const goalAt = (d: number, r: number) =>
+      validateCourse({ ...c, goal: { x: c.start.x + d, y: c.start.y }, goal_radius: r }).map((i) => i.message);
+    const inside = "The start is inside the goal or within 0.5 m of it.";
+    expect(goalAt(0.5, 10)).toEqual([inside]);
+    expect(goalAt(10.4, 10)).toEqual([inside]);
+    expect(goalAt(10.5, 10)).toEqual([]);
+    expect(goalAt(0.4, 0.05)).toEqual(["The start and goal are too close together."]);
+    expect(goalAt(5, Number.NaN)).toEqual(["Goal radius must be between 0.05 and 10 m."]);
     expect(validateCourse({ ...c, terrain: [{ points: [{ x: 0, y: 0 }] }] }).map((i) => i.message)).toContain(
       "A terrain line needs at least two points.",
     );

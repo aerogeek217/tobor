@@ -293,6 +293,9 @@ pub fn validate_course(course: &CourseSpec) -> Vec<Issue> {
         r.error(t, "The start or goal is out of range.");
     } else if course.start.distance(course.goal) < 0.5 {
         r.error(t, "The start and goal are too close together.");
+    } else if course.start.distance(course.goal) - course.goal_radius < 0.5 {
+        // The goal is a disc: a robot that starts in it has arrived.
+        r.error(t, "The start is inside the goal or within 0.5 m of it.");
     }
     if !in_range(course.goal_radius, 0.05, 10.0) {
         r.error(t, "Goal radius must be between 0.05 and 10 m.");

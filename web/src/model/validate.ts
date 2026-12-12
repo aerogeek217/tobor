@@ -171,6 +171,10 @@ export function validateCourse(course: CourseSpec): EditorIssue[] {
   }
   if (!inExtent(course.start) || !inExtent(course.goal)) r.error(t, "The start or goal is out of range.");
   else if (dist(course.start, course.goal) < 0.5) r.error(t, "The start and goal are too close together.");
+  else if (dist(course.start, course.goal) - course.goal_radius < 0.5) {
+    // The goal is a disc: a robot that starts in it has arrived.
+    r.error(t, "The start is inside the goal or within 0.5 m of it.");
+  }
   if (!inRange(course.goal_radius, 0.05, 10)) r.error(t, "Goal radius must be between 0.05 and 10 m.");
 
   // Moving parts.
