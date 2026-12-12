@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assignKeys, PlaygroundSession } from "./playground";
+import { assignKeys, MODE_KEY, PlaygroundSession } from "./playground";
 import { WsClient, type SocketLike } from "./wsClient";
 import { encodeTrajectory } from "./trajectory";
 import { ioLayout } from "../model/layout";
@@ -162,5 +162,11 @@ describe("PlaygroundSession against a mock server", () => {
   it("assigns distinct key pairs", () => {
     const keys = assignKeys(6).flatMap((k) => [k.plus, k.minus]);
     expect(new Set(keys).size).toBe(12);
+  });
+
+  it("never drives a joint with T, the key that leaves Test drive", () => {
+    const keys = assignKeys(48).flatMap((k) => [k.plus, k.minus]);
+    expect(keys).not.toContain(MODE_KEY);
+    expect(MODE_KEY).toBe("t");
   });
 });

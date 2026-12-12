@@ -187,11 +187,13 @@ export class PlaygroundSession {
   }
 }
 
+/** The key that switches between Design and Test drive: never a drive key. */
+export const MODE_KEY = "t";
+
 /** Keyboard pairs (+, −) for driven joints, in output order. */
 const KEY_PAIRS: Array<[string, string]> = [
   ["e", "d"],
   ["r", "f"],
-  ["t", "g"],
   ["y", "h"],
   ["u", "j"],
   ["i", "k"],

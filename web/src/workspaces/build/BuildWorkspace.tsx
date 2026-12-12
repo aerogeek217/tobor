@@ -19,6 +19,7 @@ import { useBuildController } from "./useBuildController";
 import { BuildInspector, deleteSel, duplicateSel, mirrorSel } from "./BuildInspector";
 import { BrainIoList, IoTotals } from "./BrainIoPanel";
 import { DriveCanvas, TestDrivePanel } from "./TestDrive";
+import { MODE_KEY } from "../../api/playground";
 
 const TOOLS: Array<{ id: BuildTool; label: string; key: string; icon: ReactNode; hint: string }> = [
   { id: "select", label: "Select / move", key: "V", icon: Icon.select, hint: "Click to select, drag to move, drag handles to reshape. Shift adds; drag empty space to box-select. Alt-drag an end to detach it." },
@@ -220,7 +221,7 @@ export function BuildWorkspace() {
         s.redo();
         return;
       }
-      if (k === "t" && !mod && !e.altKey) {
+      if (k === MODE_KEY && !mod && !e.altKey) {
         s.set({ mode: s.mode === "design" ? "drive" : "design" });
         return;
       }
