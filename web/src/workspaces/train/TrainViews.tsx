@@ -208,7 +208,7 @@ function BodyChip({ detail }: { detail: SearchDetail }) {
       {(close) => (
         <>
           {follow && (
-            <Tip text="Show the body the search trains now, and move on with it from body to body">
+            <Tip text="Show the body that trains now, and move on with it from body to body">
               <button
                 type="button"
                 {...PICK_ATTR}

@@ -223,14 +223,14 @@ export function TrainWorkspace() {
           <SearchLab detail={searchDetail} sync={sync} onPick={onPick} />
         )
       ) : searchError ? (
-        <StageMessage title="Could not load this body search.">
+        <StageMessage title="Could not load this robot's evolution.">
           <p className="note box">{searchError}</p>
           <button className="btn" onClick={() => void getSearchSync().loadDetail(wantSearch)}>
             {Icon.reset} Try again
           </button>
         </StageMessage>
       ) : (
-        <StageMessage title="Loading the body search…" />
+        <StageMessage title="Loading the evolution…" />
       );
   } else if (!brain) {
     stage = <NoBrainCard robot={robot} />;

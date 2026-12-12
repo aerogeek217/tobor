@@ -438,7 +438,7 @@ export function madeFrom(variants: ReadonlyArray<Pick<BodyVariant, "id" | "paren
 export function revertOffer(v: Pick<BodyVariant, "id" | "retired" | "removed">, variants: ReadonlyArray<Pick<BodyVariant, "id" | "parent" | "removed">>, status: SearchInfo["status"]): { shown: boolean; why: string | null } {
   if (v.removed) return { shown: false, why: "It was removed from the search." };
   if (v.retired === null && madeFrom(variants, v.id).length === 0) return { shown: false, why: "It lives and nothing was made from it: there is nothing to take back." };
-  if (status !== "stopped") return { shown: true, why: `Stop the body search first: then it can revert to ${bodyNameLower(v.id)}.` };
+  if (status !== "stopped") return { shown: true, why: `Stop evolution first: then it can revert to ${bodyNameLower(v.id)}.` };
   return { shown: true, why: null };
 }
 

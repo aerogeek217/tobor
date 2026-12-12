@@ -255,7 +255,7 @@ export function connectSearchSync(store: SearchStore, t: SyncTransport, getBacke
       };
       const unsubStore = store.subscribe(() => isStopped() && finish(null));
       const offErr = t.on("error", (m) => m.request_id === null && finish(m.message));
-      const timer = setTimeout(() => finish("The body search did not stop in time. Try again."), timeoutMs);
+      const timer = setTimeout(() => finish("Evolution did not stop in time. Try again."), timeoutMs);
       if (!send({ type: "search_stop", search_id: searchId })) finish("Not connected to the server.");
     });
 

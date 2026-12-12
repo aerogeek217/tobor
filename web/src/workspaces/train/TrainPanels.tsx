@@ -135,10 +135,10 @@ export function useTrainingControls(robotId: string) {
         : blocker
           ? `Only one thing trains at a time: this stops ${blocker} first`
           : search
-            ? `Carry on with the body search exactly where it stopped${search.evolving !== evolve ? (evolve ? ", trying changed bodies again" : ", keeping the bodies as they are") : ""}`
+            ? `Carry on with the evolution exactly where it stopped${search.evolving !== evolve ? (evolve ? ", trying changed bodies again" : ", keeping the bodies as they are") : ""}`
             : "Continue training this brain from where it stopped",
-    pauseTip: search ? "Pause the body search; Resume carries on exactly where it was" : "Pause training; Resume continues where it left off",
-    stopTip: search ? "Stop the body search. Everything is kept, the middle of a round included, and it can be trained more later." : "Stop training. The brain is kept and can be trained more later.",
+    pauseTip: search ? "Pause evolution: the brains stop training and no body changes. Resume carries on exactly where it was" : "Pause training; Resume continues where it left off",
+    stopTip: search ? "Stop evolution. Everything is kept, the middle of a round included, and it can be trained more later." : "Stop training. The brain is kept and can be trained more later.",
     pause: () => send(search ? getSearchSync().pause(search.id) : brain ? getTrainSync().pause(brain.id) : false),
     unpause: () => send(search ? getSearchSync().unpause(search.id) : brain ? getTrainSync().unpause(brain.id) : false),
     stop: () => send(search ? getSearchSync().stop(search.id) : brain ? getTrainSync().stop(brain.id) : false),

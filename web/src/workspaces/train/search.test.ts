@@ -336,8 +336,8 @@ describe("rounds and the bodies", () => {
     // Retired, nothing made from it: it can live again.
     expect(revertOffer(vs[1], vs, "stopped")).toEqual({ shown: true, why: null });
     // Running or paused: shown, not usable, and the tooltip says to stop first.
-    expect(revertOffer(vs[2], vs, "running")).toEqual({ shown: true, why: "Stop the body search first: then it can revert to body 2." });
-    expect(revertOffer(vs[1], vs, "paused").why).toMatch(/^Stop the body search first/);
+    expect(revertOffer(vs[2], vs, "running")).toEqual({ shown: true, why: "Stop evolution first: then it can revert to body 2." });
+    expect(revertOffer(vs[1], vs, "paused").why).toMatch(/^Stop evolution first/);
     // A living body with nothing made from it: nothing to take back, no button.
     expect(revertOffer(vs[4], vs, "stopped").shown).toBe(false);
     expect(revertOffer(vs[4], vs, "running").shown).toBe(false);

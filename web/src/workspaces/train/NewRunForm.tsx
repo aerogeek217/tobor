@@ -325,7 +325,7 @@ export function SettingsDialog({
   const title = changing ? "Settings for" : fromBrain ? "Body search for" : "Train";
   // This robot's own brain, training: the search starts from it, so it is not "another one" to stop.
   const own = fromBrain && !otherSearch && other !== undefined && other.id === brain?.id;
-  const blocker = changing || own ? null : otherSearch ? `${otherSearch.robot_name}'s body search is ${otherSearch.status === "paused" ? "paused" : "running"}` : other ? `${other.robot_name}'s brain is ${other.status === "paused" ? "paused" : "training"}` : null;
+  const blocker = changing || own ? null : otherSearch ? `${otherSearch.robot_name}'s evolution is ${otherSearch.status === "paused" ? "paused" : "running"}` : other ? `${other.robot_name}'s brain is ${other.status === "paused" ? "paused" : "training"}` : null;
   const hiddenWhy = lockOf("hidden");
 
   return (

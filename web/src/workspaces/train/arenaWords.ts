@@ -45,7 +45,7 @@ export function newerGeneration(shown: number | null, newest: number | null, sta
 export function skipWords(p: { target: SkipTarget | null; shown: number | null; follow: boolean; status: RunStatus | null }): { label: string | null; tip: string } {
   const { target, shown, follow, status } = p;
   if (!target) return { label: null, tip: "Skip to the newest brain. The one playing is the newest." };
-  if (target.kind === "body") return { label: null, tip: "Skip to the body the search is training now. It is shown by itself when this attempt ends." };
+  if (target.kind === "body") return { label: null, tip: "Skip to the body that is training now. It is shown by itself when this attempt ends." };
   const playing = shown !== null ? ` Brain ${shown} is playing.` : "";
   const label = String(target.generation);
   if (status === "stopped") return { label, tip: `Skip to brain ${target.generation}, the final saved one.${playing}` };

@@ -55,7 +55,7 @@ describe("skipWords", () => {
     expect(w.tip).not.toContain("by itself");
     const b = skipWords({ target: { kind: "body" }, shown: 10, follow: true, status: "stopped" });
     expect(b.label).toBe(null);
-    expect(b.tip).toContain("body the search is training now");
+    expect(b.tip).toContain("body that is training now");
   });
 
   it("says the newest is playing when there is nothing to skip to, and uses no dashes as punctuation", () => {

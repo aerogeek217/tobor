@@ -2408,3 +2408,45 @@ from its new place (the button and what it does are unchanged); the
 group, the palette and the panels have no component tests; of the widths
 only 1440 and 800 px were tried. Lab's Body search panel no longer shows
 the round while it runs (the top row does).
+
+### "Evolution" names the whole of it (December 2026)
+
+A note from the owner on that build: "the text when I hover over pause
+says it will pause the body search, but this seems to also pause
+training. how about if we have a blanket term for body search + brain
+training: evolution. Body search is optional as part of evolution. this
+is how the app already works, just trying to improve the presentation in
+the UI."
+
+The words now:
+
+- **Evolution** is what runs for a robot that has several bodies: rounds
+  in which every body's brain trains and all are compared, and in which,
+  with Body search on, weaker bodies are replaced by changed copies.
+  Pause, Resume, Stop and Train more act on it, so their texts name it
+  ("Pause evolution: the brains stop training and no body changes"), as
+  do the state in the top row ("Evolution is at round 11 · body 4 of
+  6"), another robot's pill ("Rover's evolution is at round 11"), what
+  Train more would stop first ("Dog's evolution"), the loading and error
+  texts, and Lab's panel, whose title is "Evolution".
+- **Body search** is the optional part: the switch in the top bar, the
+  form that sets it up, the changed bodies it made (Discard, the Reset
+  brain question, the mark in the robot picker, Revert).
+- **Training** is what a brain does. A robot with one body and no search
+  still says "Training · brain 23".
+
+The word was taken: the earlier learner (a population of variations of
+the brain, used by brains trained before step by step) was called
+"evolution" on its tag and in status lines. It reads "variations" now
+("Trained by variations · 120 generations"). The code, the contract and
+the command line keep their names for it.
+
+Checked: the web suite (485 passed, with the new texts asserted), the
+type check and the build; in the browser on a release server with a body
+search running, the texts on Pause, Stop and the state, and Lab's panel
+with Body search off ("3 Replace · off: bodies stay as they are").
+
+Not done: the buttons still read Train and Train more; the server's and
+the mock's error messages and the routes (`/api/searches`) still say
+"body search" for the whole; the command line's learner is still named
+`evolution`.

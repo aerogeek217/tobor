@@ -72,7 +72,7 @@ export function HowItWorks({ onClose }: { onClose(): void }) {
             Each test course is <b>tried several times</b>, each a little different.
           </li>
           <li>
-            With <b>Body search</b> on (the switch in the top bar), training also tries changed copies of the body, each with its own brain, and keeps the better ones.
+            Together this is the robot's <b>evolution</b>. With <b>Body search</b> on (the switch in the top bar), it also tries changed copies of the body, each with its own brain, and keeps the better ones.
           </li>
           <li>
             The arena shows <b>one recorded attempt</b> by a saved brain.

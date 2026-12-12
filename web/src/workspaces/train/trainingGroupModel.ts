@@ -115,8 +115,8 @@ function ownState(p: GroupInput): GroupState | null {
       text: paused ? `Paused · ${round}` : at,
       short: paused ? "Paused" : roundText(p.search),
       tip: paused
-        ? `The body search is paused at ${round}. Resume carries on exactly where it was.`
-        : `The body search is at ${at}${p.step?.kind === "comparing" ? " of its bodies" : ""}. It runs on the server, also with this page closed.`,
+        ? `Evolution is paused at ${round}. Resume carries on exactly where it was.`
+        : `Evolution is at ${at}${p.step?.kind === "comparing" ? " of its bodies" : ""}. It runs on the server, also with this page closed.`,
       led,
     };
   }
@@ -140,7 +140,7 @@ function otherState(o: OtherTraining): GroupOther {
       robotId: o.robotId,
       text: `${o.robotName} · ${paused ? "paused, " : ""}${round}`,
       short: o.robotName,
-      tip: `${o.robotName}'s body search ${paused ? "is paused at" : "is at"} ${round}. Click to watch it.`,
+      tip: `${o.robotName}'s evolution ${paused ? "is paused at" : "is at"} ${round}. Click to watch it.`,
       led,
     };
   }
@@ -160,10 +160,10 @@ function trainButton(p: GroupInput): GroupButton {
   const limited = p.search !== null && !p.asksSettings;
   if (!p.ready) return { action: "train", label, tip: OFFLINE, primary: true, disabled: true };
   if (limited && p.rounds.bad) {
-    return { action: "train", label, tip: "“Stop after” in the Body search panel is not a whole number of rounds: correct it or leave it empty.", primary: true, disabled: true };
+    return { action: "train", label, tip: "“Stop after” in the Evolution panel is not a whole number of rounds: correct it or leave it empty.", primary: true, disabled: true };
   }
   const n = limited ? p.rounds.value : null;
-  const tip = n !== null ? `${p.tips.train}. Stops by itself after ${n} more round${n === 1 ? "" : "s"} (set in the Body search panel).` : p.tips.train;
+  const tip = n !== null ? `${p.tips.train}. Stops by itself after ${n} more round${n === 1 ? "" : "s"} (set in the Evolution panel).` : p.tips.train;
   return { action: "train", label, tip, primary: true, disabled: !p.canTrain };
 }
 
@@ -175,7 +175,7 @@ export function trainingGroup(p: GroupInput): TrainingGroup {
   const resume: GroupButton = {
     action: "resume",
     label: "Resume",
-    tip: off ? OFFLINE : p.search ? "Carry on with the body search exactly where it was" : "Carry on training where it left off",
+    tip: off ? OFFLINE : p.search ? "Carry on with the evolution exactly where it was" : "Carry on training where it left off",
     primary: true,
     disabled: off,
   };

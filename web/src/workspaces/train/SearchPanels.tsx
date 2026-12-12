@@ -184,8 +184,8 @@ export function SearchPanel({ detail }: { detail: SearchDetail }) {
   return (
     <Panel
       id="search.view"
-      title="Body search"
-      tip="Several bodies, each with its own brain, drawn as a family tree: the starting design on the left, every body beside the one it was made from. Every round each living body trains in turn, then all are compared on the same test; weaker bodies are retired and changed copies of better ones take their places, starting with the parent's brain. The starting design is the robot itself, its brain the robot's brain, and it is never retired. Click a body to watch it: every panel shows that body. Drag the tree to move it and scroll to zoom; drag the bar under it to give the tree or the arena more room."
+      title="Evolution"
+      tip="The robot's evolution: several bodies, each with its own brain, drawn as a family tree, the starting design on the left and every body beside the one it was made from. Every round each living body's brain trains in turn, then all are compared on the same test. With Body search on, weaker bodies are then retired and changed copies of better ones take their places, starting with the parent's brain; with it off, the bodies stay as they are. The starting design is the robot itself, its brain the robot's brain, and it is never retired. Click a body to watch it: every panel shows that body. Drag the tree to move it and scroll to zoom; drag the bar under it to give the tree or the arena more room."
       meta={<SearchStatus detail={detail} s={s} />}
       right={<SearchControls s={s} onError={setErr} />}
       className="search-panel"

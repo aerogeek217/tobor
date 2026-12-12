@@ -116,7 +116,7 @@ describe("the robot's training", () => {
     // Its own brain is not something else.
     expect(trainingOf("rover", [run({ id: "b", status: "running" })], [], run({ id: "b", status: "running" })).blocker).toBeNull();
     const dogSearch = info({ id: "ds", robot_id: "dog", robot_name: "Dog", status: "running" });
-    expect(trainingOf("rover", [brain], [dogSearch], undefined).blocker).toBe("Dog's body search");
+    expect(trainingOf("rover", [brain], [dogSearch], undefined).blocker).toBe("Dog's evolution");
     expect(trainingOf("rover", [body0], [info({ status: "running" })], undefined).blocker).toBeNull();
   });
 

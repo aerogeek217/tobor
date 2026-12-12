@@ -74,7 +74,9 @@ describe("the top row's training group", () => {
   it("says a paused body search", () => {
     const g = trainingGroup(input({ status: "paused", search: search({ status: "paused" }) }));
     expect(g.state).toMatchObject({ text: "Paused · round 11", short: "Paused", led: "paused" });
-    expect(g.buttons[0].tip).toMatch(/body search/);
+    // What is paused is the whole evolution (the brains' training too), not only the body search.
+    expect(g.state?.tip).toBe("Evolution is paused at round 11. Resume carries on exactly where it was.");
+    expect(g.buttons[0].tip).toBe("Carry on with the evolution exactly where it was");
   });
 
   it("names another robot that trains, keeping Train more for this one", () => {
@@ -89,6 +91,7 @@ describe("the top row's training group", () => {
   it("names another robot's body search, paused", () => {
     const g = trainingGroup(input({ other: { robotId: "dog", robotName: "Dog", status: "paused", generation: null, search: search({ status: "paused", round: 2, stop_at_round: 5 }) } }));
     expect(g.other).toMatchObject({ text: "Dog · paused, round 3 of 5", led: "paused" });
+    expect(g.other?.tip).toBe("Dog's evolution is paused at round 3 of 5. Click to watch it.");
   });
 
   it("says Stopping… while it stops another training first, Starting… otherwise", () => {
@@ -106,7 +109,7 @@ describe("the top row's training group", () => {
 
   it("uses the rounds limit for a body search and says so in the tooltip", () => {
     const g = trainingGroup(input({ search: search({ status: "stopped" }), rounds: { value: 5, bad: false } }));
-    expect(g.buttons[0].tip).toBe(`${TIPS.train}. Stops by itself after 5 more rounds (set in the Body search panel).`);
+    expect(g.buttons[0].tip).toBe(`${TIPS.train}. Stops by itself after 5 more rounds (set in the Evolution panel).`);
     expect(trainingGroup(input({ search: search({ status: "stopped" }), rounds: { value: 1, bad: false } })).buttons[0].tip).toMatch(/after 1 more round /);
   });
 

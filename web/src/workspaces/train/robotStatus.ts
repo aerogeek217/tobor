@@ -44,8 +44,8 @@ export function robotTraining(robotId: string, runs: RunSummary[]): RobotTrainin
 
 const pctText = (v: number) => `${Math.round(v * 100)}%`;
 
-/** " by evolution" after the verb for a brain trained the earlier way (step by step is not called out). */
-const how = (r: RunSummary) => (r.learner === "evolution" ? " by evolution" : "");
+/** " by variations" after the verb for a brain trained the earlier way (step by step is not called out). */
+const how = (r: RunSummary) => (r.learner === "evolution" ? " by variations" : "");
 
 /** Full sentence, e.g. "Trained · 120 generations · reaches the goal in 84% of tries on new terrain". */
 export function trainingText(t: RobotTraining): string {

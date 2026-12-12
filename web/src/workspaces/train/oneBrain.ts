@@ -69,7 +69,7 @@ export function trainingOf(robotId: string, runs: readonly RunSummary[], searche
   const search = searchOf(robotId, searches);
   const otherRun = activeRun && activeRun.id !== brain?.id ? activeRun : null;
   const otherSearch = activeSearch(searches.filter((s) => s.id !== search?.id)) ?? null;
-  const blocker = otherSearch ? `${otherSearch.robot_name}'s body search` : otherRun ? `${otherRun.robot_name}'s brain` : null;
+  const blocker = otherSearch ? `${otherSearch.robot_name}'s evolution` : otherRun ? `${otherRun.robot_name}'s brain` : null;
   const status = search ? search.status : (brain?.status ?? "stopped");
   const resumable = search !== null || (brain !== null && brain.last_checkpoint !== null);
   return { brain, search, status, otherRun, otherSearch, blocker, resumable };

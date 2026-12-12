@@ -58,7 +58,7 @@ const inRange = (v: number, lo: number, hi: number) => finite(v) && v >= lo && v
  */
 export function validateReinforcement(s: ReinforcementConfig, tunesBody = false): LearnerProblem[] {
   const p: LearnerProblem[] = [];
-  if (tunesBody) p.push({ field: "body", message: "Body tuning needs evolution: switch it off, or train by evolution." });
+  if (tunesBody) p.push({ field: "body", message: "Body tuning needs the earlier way of training, by variations: switch it off." });
   if (!Number.isInteger(s.attempts) || s.attempts < MIN_ATTEMPTS || s.attempts > MAX_ATTEMPTS) {
     p.push({ field: "attempts", message: `Attempts per generation must be a whole number from ${MIN_ATTEMPTS} to ${MAX_ATTEMPTS}.` });
   }

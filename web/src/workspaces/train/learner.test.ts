@@ -98,8 +98,8 @@ describe("limits of the step-by-step settings (validate.rs)", () => {
     expect(fields({ ...ok, value_hidden: [] })).toEqual([]);
     expect(fields({ ...ok, horizon_secs: Number.NaN })).toEqual(["horizon_secs"]);
   });
-  it("says body tuning needs evolution (the mock server's check)", () => {
-    expect(validateReinforcement(ok, true)[0].message).toMatch(/needs evolution/);
+  it("says body tuning needs the earlier way of training (the mock server's check)", () => {
+    expect(validateReinforcement(ok, true)[0].message).toMatch(/needs the earlier way of training, by variations/);
   });
   it("reports them in the form, in plain words", () => {
     const f = { ...toForm(steps()), reinforcement: { ...toForm(steps()).reinforcement, attempts: 4 } };
@@ -142,11 +142,11 @@ describe("words", () => {
     expect(w.many(1)).toBe("1 variation");
     expect(learnerWords(undefined)).toBe(w);
   });
-  it("tags only brains trained by evolution", () => {
+  it("tags only brains trained the earlier way, and not with the word evolution, which names all of a robot's training", () => {
     expect(learnerTag("reinforcement")).toBeNull();
     expect(learnerTag(undefined)).toBeNull();
-    expect(learnerTag("evolution")?.text).toBe("evolution");
-    expect(learnerTag("evolution")?.tip).toMatch(/earlier way, by evolution/);
+    expect(learnerTag("evolution")?.text).toBe("variations");
+    expect(learnerTag("evolution")?.tip).toMatch(/earlier way, by variations/);
   });
 });
 
@@ -174,10 +174,10 @@ describe("brains are described with how they learned", () => {
   });
   const evo = (p: Partial<RunSummary> = {}) => run({ learner: "evolution", ...p });
   it("in status lines, when it learned by evolution", () => {
-    expect(trainingText(robotTraining("walker", [evo()]))).toBe("Trained by evolution · 120 generations · reaches the goal in 50% of tries on new terrain");
-    expect(trainingShort(robotTraining("walker", [evo()]))).toBe("trained by evolution · 50% new terrain");
-    expect(trainingText(robotTraining("walker", [evo({ status: "running" })]))).toBe("Training now by evolution · brain 120");
-    expect(trainingShort(robotTraining("walker", [evo({ status: "paused", validation_completion: null })]))).toBe("training by evolution · brain 120");
+    expect(trainingText(robotTraining("walker", [evo()]))).toBe("Trained by variations · 120 generations · reaches the goal in 50% of tries on new terrain");
+    expect(trainingShort(robotTraining("walker", [evo()]))).toBe("trained by variations · 50% new terrain");
+    expect(trainingText(robotTraining("walker", [evo({ status: "running" })]))).toBe("Training now by variations · brain 120");
+    expect(trainingShort(robotTraining("walker", [evo({ status: "paused", validation_completion: null })]))).toBe("training by variations · brain 120");
   });
   it("but not for step by step", () => {
     expect(trainingText(robotTraining("walker", [run({})]))).toBe("Trained · 120 generations · reaches the goal in 50% of tries on new terrain");

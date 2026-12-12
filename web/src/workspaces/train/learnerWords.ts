@@ -6,14 +6,14 @@
 import type { LearnerKind } from "../../api/types";
 
 /**
- * How it learned, as a tag on a brain: "evolution" for a brain trained the
+ * How it learned, as a tag on a brain: "variations" for a brain trained the
  * earlier way; null for step by step, the only way a new brain learns.
  */
 export function learnerTag(kind: LearnerKind | undefined | null): { text: string; tip: string } | null {
   if (kind !== "evolution") return null;
   return {
-    text: "evolution",
-    tip: "Trained the earlier way, by evolution: many variations of the brain tried the courses and the brain moved toward the ones that did better.",
+    text: "variations",
+    tip: "Trained the earlier way, by variations: many variations of the brain tried the courses and the brain moved toward the ones that did better.",
   };
 }
 
