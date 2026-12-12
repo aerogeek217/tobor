@@ -27,4 +27,13 @@ body: RobotSpec | null, layout: IoLayout, gens: Array<GenStats>, evals: Array<Ev
  * Generations for which a checkpoint exists (replays can be requested at
  * these).
  */
-checkpoints: Array<number>, };
+checkpoints: Array<number>, 
+/**
+ * Where the run's settings changed (`PUT /runs/{id}/config`, or its
+ * search's): for each change, the generations completed when the new
+ * settings took hold, so generation `g + 1` is the first trained with
+ * them. Oldest first, no value twice. `config` is the newest; earlier
+ * settings are not kept. Charts mark these: scores before and after
+ * one can be on different courses and different rewards.
+ */
+config_changes: Array<number>, };

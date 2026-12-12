@@ -26,6 +26,10 @@ export function getSearchSync(): SearchSync {
         setView("lab");
       },
       onStartError: markErrorHandled,
+      refreshRun: () => {
+        const id = trainStore.getState().selectedId;
+        if (id) void getTrainSync().loadRun(id);
+      },
     });
   }
   return searchSync;

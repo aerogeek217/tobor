@@ -368,7 +368,7 @@ function SimpleOverlays({ followCam }: { followCam: boolean }) {
   );
 }
 
-const LIVE_TIP_ON = "Live: show the newest brain. Each attempt plays to its end, then the newest brain plays next. Click to stay on the generation shown.";
+const LIVE_TIP_ON = "Live: show the newest brain. Each attempt plays to its end, then the newest brain plays next. Click to stay on the brain shown.";
 const LIVE_TIP_OFF = "Live: show the newest brain. Each attempt plays to its end, then the newest brain plays next.";
 
 function ArenaOverlays({ training, followCam, live, label }: { training: boolean; followCam: boolean; live?: LiveControl; label?: string }) {
@@ -417,7 +417,7 @@ function ArenaOverlays({ training, followCam, live, label }: { training: boolean
               <span className="floating arena-tag replay-tag" tabIndex={0}>
                 <span className="fixed">{label ?? brainWord(h.generation, newest, meta.status)}</span>
                 <span className="sep" />
-                <span className="mono fixed">generation {h.generation}</span>
+                <span className="mono fixed">brain {h.generation}</span>
                 {!label && (
                   <>
                     <span className="sep" />
@@ -731,7 +731,7 @@ export const GenTimeline = memo(function GenTimeline({ checkpoints, generation: 
   return (
     <div className="timeline">
       <span className="label">
-        brain from
+        brain
         <InfoTip text="The brain is saved every few generations: drag to watch it at any point of its training" />
       </span>
       <div
@@ -768,7 +768,7 @@ export const GenTimeline = memo(function GenTimeline({ checkpoints, generation: 
         )}
         {!checkpoints.length && <span className="tl-empty">No saved brain yet: the first is saved before training starts.</span>}
       </div>
-      <span className="mono tl-readout">{shownGen === null ? "newest" : `generation ${shownGen}`}</span>
+      <span className="mono tl-readout">{shownGen === null ? "newest" : shownGen}</span>
       <Tip text="Follow the newest saved brain again">
         <button
           className={`btn small${generation === null && follow ? " ghost" : ""}`}

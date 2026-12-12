@@ -13,12 +13,12 @@ export function newestGeneration(status: RunStatus | null, generation: number | 
 }
 
 /**
- * The brain word in the Replay tag for the best brain of a generation:
- * "newest brain" only when it is the session's newest at this moment.
+ * The word in the Replay tag before "brain N", for the best brain of a
+ * generation: "newest" only when it is the session's newest at this moment.
  */
 export function brainWord(shown: number, newest: number | null, status: RunStatus | null): string {
-  if (newest === null || shown !== newest) return "best brain";
-  return status === "stopped" ? "final brain" : "newest brain";
+  if (newest === null || shown !== newest) return "best";
+  return status === "stopped" ? "final" : "newest";
 }
 
 /** What "skip to newest" would show now: a generation of the brain on screen, or (a body search) the body in training. */
@@ -46,8 +46,8 @@ export function skipWords(p: { target: SkipTarget | null; shown: number | null; 
   const { target, shown, follow, status } = p;
   if (!target) return { label: null, tip: "Skip to the newest brain. The one playing is the newest." };
   if (target.kind === "body") return { label: null, tip: "Skip to the body the search is training now. It is shown by itself when this attempt ends." };
-  const playing = shown !== null ? ` Generation ${shown} is playing.` : "";
+  const playing = shown !== null ? ` Brain ${shown} is playing.` : "";
   const label = String(target.generation);
-  if (status === "stopped") return { label, tip: `Skip to the final saved brain, generation ${target.generation}.${playing}` };
-  return { label, tip: `Skip to the newest brain, generation ${target.generation}.${playing}${follow ? " It plays by itself when this attempt ends." : ""}` };
+  if (status === "stopped") return { label, tip: `Skip to brain ${target.generation}, the final saved one.${playing}` };
+  return { label, tip: `Skip to brain ${target.generation}, the newest.${playing}${follow ? " It plays by itself when this attempt ends." : ""}` };
 }

@@ -18,6 +18,21 @@ import { ask } from "../../state/ask";
 import { brainOf, resetOffered, resetQuestion, searchOf, trainingOf, trainMoreStep } from "./oneBrain";
 import { BENCHMARK_COURSES } from "./robotStatus";
 
+/**
+ * "Settings": opens the dialog that started the robot's training, to change
+ * its settings from here on (its search's when it has one). In every state.
+ */
+export function SettingsButton({ className = "btn small ghost" }: { className?: string }) {
+  const ready = useApp(selectServerReady);
+  return (
+    <Tip text={ready ? "Change how it trains from here on. Nothing trained is lost." : "Training needs the Tobor server"}>
+      <button type="button" className={className} disabled={!ready} onClick={() => trainStore.getState().set({ panel: "change", startError: null })}>
+        Settings
+      </button>
+    </Tip>
+  );
+}
+
 /** Training state of a brain, in the words used everywhere. */
 export const STATUS_LABEL: Record<RunSummary["status"], string> = { running: "Training now", paused: "Paused", stopped: "Not training" };
 
@@ -257,6 +272,7 @@ export function RunHeader({ run, sync }: { run: RunDetail; sync: TrainSync }) {
             </button>
           </Tip>
         )}
+        {!inSearch && <SettingsButton />}
         <ResetBrainButton robotId={s.robot_id} shownRunId={s.id} />
         <Tip text="Open the body this brain was trained on in the robot editor as a new, unsaved robot (the saved robot is not touched)">
           <button className="btn small ghost" onClick={() => editRobotCopy(run.robot, `${run.robot.name} (from training)`)}>
@@ -266,7 +282,7 @@ export function RunHeader({ run, sync }: { run: RunDetail; sync: TrainSync }) {
       </div>
       {!inSearch && c.err && <p className="note" style={{ color: "var(--danger)", margin: 0, width: "100%" }}>{c.err}</p>}
       <div className="rh-stats">
-        <Stat label="generation" value={String(s.generation)} tip={words.generation} />
+        <Stat label="brain" value={String(s.generation)} tip={`The brain after this many generations of training. ${words.generation}`} />
         <Stat label="training time" value={formatDuration(elapsed)} />
         {run.config.courses_per_gen > 0 && <Stat label="difficulty" value={s.difficulty.toFixed(2)} tip="How hard the generated terrain it practises on is now, 0–1" />}
         {rt !== null ? (

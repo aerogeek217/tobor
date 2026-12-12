@@ -792,6 +792,8 @@ fn search_messages_are_tagged_and_old_messages_still_read() {
     ))
     .unwrap();
     assert_eq!(old.start_generation, 0);
+    // ... and before `round_end`: 0, which the server replaces.
+    assert_eq!(old.round_end, 0);
     // `rounds` may be left out: until stopped.
     let resume: ClientMsg = serde_json::from_str(r#"{"type":"search_resume","search_id":"s1"}"#).unwrap();
     assert_eq!(
@@ -886,6 +888,7 @@ fn the_standard_test_is_the_default_setup_and_old_data_reads() {
     }))
     .unwrap();
     assert_eq!(run.benchmark, None);
+    assert_eq!(run.settings_changes, 0);
     let eval: EvalStats = serde_json::from_value(serde_json::json!({
         "run_id": "r1", "generation": 3,
         "validation": { "n": 32, "completion": 0.5, "progress": 0.7 },
@@ -893,4 +896,125 @@ fn the_standard_test_is_the_default_setup_and_old_data_reads() {
     }))
     .unwrap();
     assert_eq!(eval.benchmark, None);
+}
+
+#[test]
+fn settings_can_change_after_the_start_except_what_the_brain_is() {
+    let errors = |old: &TrainConfig, new: &TrainConfig| {
+        validate_train_config_change(old, new)
+            .into_iter()
+            .filter(|i| i.severity == Severity::Error)
+            .map(|i| i.message)
+            .collect::<Vec<_>>()
+    };
+    let old = TrainConfig::default();
+    assert!(errors(&old, &old).is_empty());
+
+    // Everything that is not fixed may differ.
+    let mut new = old.clone();
+    new.population = 64;
+    new.sigma *= 0.5;
+    new.learning_rate *= 0.5;
+    new.weight_decay = 0.001;
+    new.courses_per_gen += 1;
+    new.terrain.features.pop();
+    new.terrain.course_length_scales += 1.0;
+    new.terrain.start_difficulty = 0.1;
+    new.terrain.max_difficulty = 0.8;
+    new.terrain.auto_curriculum = !old.terrain.auto_curriculum;
+    new.use_library_courses = !old.use_library_courses;
+    new.practice_courses = Some(vec!["flat-run".into()]);
+    new.max_episode_secs += 1.0;
+    new.min_avg_speed = 0.1;
+    new.fitness.finish_bonus += 1.0;
+    new.randomization.friction = 0.2;
+    new.eval_every += 1;
+    new.eval_tries = 3;
+    new.checkpoint_every += 1;
+    assert_eq!(errors(&old, &new), Vec::<String>::new());
+
+    // ... but it is still checked as any settings are.
+    let mut bad = old.clone();
+    bad.eval_every = 0;
+    assert!(!errors(&old, &bad).is_empty());
+
+    // The fixed ones, one at a time.
+    let one = |f: &dyn Fn(&mut TrainConfig)| {
+        let mut c = old.clone();
+        f(&mut c);
+        errors(&old, &c).len()
+    };
+    assert_eq!(one(&|c| c.seed += 1), 1);
+    assert_eq!(one(&|c| c.brain.hidden = vec![8]), 1);
+    assert_eq!(one(&|c| c.brain.clock_hz += 0.5), 1);
+    assert_eq!(one(&|c| c.fixed_test_courses = !c.fixed_test_courses), 1);
+    assert_eq!(one(&|c| c.body = Some(BodyTuning::default())), 1);
+    assert_eq!(
+        one(&|c| {
+            c.learner = Learner::Reinforcement {
+                settings: ReinforcementConfig::default(),
+            }
+        }),
+        1
+    );
+
+    // The step-by-step learner: its two starting values and its second
+    // network are fixed, the rest is not.
+    let mut old = TrainConfig::default();
+    old.learner = Learner::Reinforcement {
+        settings: ReinforcementConfig::default(),
+    };
+    let with = |f: &dyn Fn(&mut ReinforcementConfig)| {
+        let mut c = old.clone();
+        if let Learner::Reinforcement { settings } = &mut c.learner {
+            f(settings);
+        }
+        errors(&old, &c).len()
+    };
+    assert_eq!(
+        with(&|s| {
+            s.attempts = MIN_ATTEMPTS;
+            s.horizon_secs += 1.0;
+            s.gae_lambda = 0.9;
+            s.clip = 0.1;
+            s.epochs += 1;
+            s.minibatch *= 2;
+        }),
+        0
+    );
+    assert_eq!(with(&|s| s.learning_rate *= 0.5), 1);
+    assert_eq!(with(&|s| s.action_noise *= 0.5), 1);
+    assert_eq!(with(&|s| s.value_hidden = vec![8]), 1);
+    let mut evo = old.clone();
+    evo.learner = Learner::Evolution;
+    assert_eq!(errors(&old, &evo).len(), 1);
+}
+
+#[test]
+fn changed_settings_are_reported_and_old_data_reads() {
+    // A run saved before settings could change has no changes.
+    let c = TrainConfig::default();
+    let rover = robot("rover");
+    let layout = io_layout(&rover, &c.brain);
+    let mut json = serde_json::json!({
+        "summary": {
+            "id": "r1", "robot_id": "rover", "robot_name": "Rover", "status": "stopped", "generation": 3,
+            "created_at": 1.0, "elapsed_secs": 2.0, "difficulty": 0.1, "last_checkpoint": 3,
+            "validation_completion": null, "test_completion": null
+        },
+        "config": c, "robot": rover, "layout": layout, "gens": [], "evals": [], "checkpoints": [3]
+    });
+    let old: RunDetail = serde_json::from_value(json.clone()).unwrap();
+    assert!(old.config_changes.is_empty());
+    json["config_changes"] = serde_json::json!([40, 120]);
+    let new: RunDetail = serde_json::from_value(json).unwrap();
+    assert_eq!(new.config_changes, vec![40, 120]);
+
+    // The body of `PUT /searches/{id}/config`.
+    let s = SearchSettings {
+        train: c,
+        search: BodySearchConfig::default(),
+    };
+    let back: SearchSettings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+    assert_eq!(back, s);
 }

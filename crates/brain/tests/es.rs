@@ -319,6 +319,48 @@ fn save_restore_continue_is_bit_identical() {
 }
 
 #[test]
+fn retune_takes_new_values_and_keeps_what_was_learned() {
+    let mut es = OpenAiEs::new(vec![1.0; 16], cfg(8), 3);
+    for _ in 0..5 {
+        step(&mut es);
+    }
+    let OptimizerState::OpenAiEs(before) = es.save() else { unreachable!() };
+    es.retune(12, 0.1, 0.01, 0.003).unwrap();
+    let OptimizerState::OpenAiEs(after) = es.save() else { unreachable!() };
+    assert_eq!(es.population(), 12);
+    assert_eq!((after.sigma, after.learning_rate), (0.1, 0.01));
+    assert_eq!(after.config.weight_decay, 0.003);
+    assert_eq!(after.config.adam_beta1, before.config.adam_beta1);
+    // Nothing learned is reset.
+    assert_eq!(after.mean, before.mean);
+    assert_eq!(after.adam_m, before.adam_m);
+    assert_eq!(after.adam_v, before.adam_v);
+    assert_eq!((after.adam_t, after.generation), (before.adam_t, before.generation));
+    // The next generation has the new population, and its first pairs are
+    // the pairs any population draws at that generation.
+    let mut other = OpenAiEs::restore_state(before.clone()).unwrap();
+    let (mut a, mut b) = (vec![0.0; 16], vec![0.0; 16]);
+    es.noise(5, &mut a);
+    other.noise(5, &mut b);
+    assert_eq!(bits(&a), bits(&b));
+    let fit = evaluate(&es, &|x: &[f32]| -ellipsoid(x, 100.0));
+    assert_eq!(fit.len(), 12);
+    es.tell(&fit);
+    assert_eq!(es.generation(), before.generation + 1);
+    // Saved and restored with the new values, it goes on identically.
+    let mut resumed = OpenAiEs::restore(es.save()).unwrap();
+    step(&mut es);
+    step(&mut resumed);
+    assert_eq!(es.save(), resumed.save());
+    // An unchanged σ keeps its current value; an invalid change is refused
+    // with nothing changed.
+    other.retune(8, 0.05, 0.02, 0.0).unwrap();
+    assert_eq!(other.save(), OptimizerState::OpenAiEs(before.clone()));
+    assert!(other.retune(7, 0.05, 0.02, 0.0).is_err());
+    assert_eq!(other.save(), OptimizerState::OpenAiEs(before));
+}
+
+#[test]
 fn restore_rejects_bad_state() {
     let es = OpenAiEs::new(vec![1.0; 8], cfg(8), 1);
     let OptimizerState::OpenAiEs(mut s) = es.save() else { unreachable!() };

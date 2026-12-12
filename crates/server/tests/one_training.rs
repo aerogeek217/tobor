@@ -472,7 +472,8 @@ async fn a_start_cut_short_before_its_record_is_undone_at_start_up() {
     assert_eq!(after.summary, before.summary, "the brain is ordinary and unchanged");
     assert_eq!(after.gens, before.gens);
     assert_eq!(after.checkpoints, before.checkpoints);
-    assert!(brain_files == snapshot(&runs_dir.join(&brain.id)), "the brain's files are as they were");
+    let differ = differing(&brain_files, &snapshot(&runs_dir.join(&brain.id)));
+    assert!(differ.is_empty(), "the brain's files are as they were, but these differ: {differ:#?}");
 }
 
 // ---------------------------------------------------------------------------
@@ -500,10 +501,12 @@ fn write_run_of(data: &Path, id: &str, robot: &RobotSpec, t: &Trainer, generatio
             learner: LearnerKind::Evolution,
             search,
             benchmark: None,
+            settings_changes: 0,
         },
         config: tiny(),
         robot: robot.clone(),
         layout: t.layout().clone(),
+        config_changes: Vec::new(),
     };
     let dir = RunDir::new(&data.join("runs"), id);
     dir.create(&meta).unwrap();
@@ -570,6 +573,33 @@ fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         }
     }
     out
+}
+
+/// The files that differ between two snapshots, each with its first
+/// differing lines, for a failure that says what changed.
+fn differing(was: &BTreeMap<PathBuf, Vec<u8>>, is: &BTreeMap<PathBuf, Vec<u8>>) -> Vec<String> {
+    let names: std::collections::BTreeSet<&PathBuf> = was.keys().chain(is.keys()).collect();
+    names
+        .into_iter()
+        .filter(|k| was.get(*k) != is.get(*k))
+        .map(|k| {
+            let text = |m: &BTreeMap<PathBuf, Vec<u8>>| m.get(k).map(|v| String::from_utf8_lossy(v).into_owned());
+            match (text(was), text(is)) {
+                (Some(a), Some(b)) => {
+                    let lines: Vec<String> = a
+                        .lines()
+                        .zip(b.lines())
+                        .filter(|(x, y)| x != y)
+                        .take(4)
+                        .map(|(x, y)| format!("{} -> {}", x.trim(), y.trim()))
+                        .collect();
+                    format!("{}: {}", k.display(), lines.join(" | "))
+                }
+                (Some(_), None) => format!("{}: gone", k.display()),
+                _ => format!("{}: new", k.display()),
+            }
+        })
+        .collect()
 }
 
 /// Data saved under "One robot, one brain": rover has a brain and two

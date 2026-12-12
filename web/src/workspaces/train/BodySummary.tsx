@@ -30,12 +30,12 @@ export function BodySection({ run }: { run: RunDetail }) {
   const changes = useMemo(() => (body ? compareBodies(run.robot, body) : []), [run.robot, body]);
   if (!run.summary.tunes_body && !run.body) return null;
 
-  const where = shown ? (shown.generation !== null ? `generation ${shown.generation}` : "newest") : null;
+  const where = shown ? (shown.generation !== null ? `brain ${shown.generation}` : "newest") : null;
   return (
     <Panel
       id="train.body"
       title="Body"
-      tip="This brain's training also tuned the robot's proportions. The design it started from is the dashed outline; the tuned body is drawn over it. While an attempt is on screen this is the body of the best brain at that attempt's generation; otherwise the newest best brain's."
+      tip="This brain's training also tuned the robot's proportions. The design it started from is the dashed outline; the tuned body is drawn over it. While an attempt is on screen this is the body that goes with the brain in that attempt; otherwise the newest brain's."
       meta={where ? `tuned · ${where}` : "tuned"}
     >
       {!body || !stats ? (

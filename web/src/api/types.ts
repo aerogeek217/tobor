@@ -64,6 +64,7 @@ export type { SearchBody } from "../protocol/SearchBody";
 export type { SearchDetail } from "../protocol/SearchDetail";
 export type { SearchInfo } from "../protocol/SearchInfo";
 export type { SearchRef } from "../protocol/SearchRef";
+export type { SearchSettings } from "../protocol/SearchSettings";
 export type { StructureChanges } from "../protocol/StructureChanges";
 export type { VariantScore } from "../protocol/VariantScore";
 

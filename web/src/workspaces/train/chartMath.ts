@@ -134,3 +134,17 @@ export function nearestIndex(n: number, x: (i: number) => number, v: number): nu
   if (i >= n) return n - 1;
   return v - x(i - 1) <= x(i) - v ? i - 1 : i;
 }
+
+/**
+ * The settings change (`RunDetail::config_changes`, generations completed
+ * when new settings took hold) nearest to `g`, if one lies within
+ * `tolerance` generations of it; null otherwise.
+ */
+export function markNear(marks: readonly number[], g: number, tolerance: number): number | null {
+  let best: number | null = null;
+  for (const m of marks) if (Math.abs(m - g) <= tolerance && (best === null || Math.abs(m - g) < Math.abs(best - g))) best = m;
+  return best;
+}
+
+/** What a chart says when its mark of a settings change is hovered. */
+export const settingsChangedText = (g: number): string => `Settings changed after brain ${g}: scores before and after can be on different courses.`;

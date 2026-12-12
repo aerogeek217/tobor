@@ -6,10 +6,11 @@
 // run in the train store, so the usual arena, replays and charts show it.
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { useStore } from "zustand";
-import type { AdoptResponse, BodySearchConfig, Issue, SearchDetail, SearchInfo, TrainConfig } from "../../api/types";
+import type { AdoptResponse, BodySearchConfig, Issue, SearchDetail, SearchInfo, SearchSettings, TrainConfig } from "../../api/types";
 import type { Backend, BackendError } from "../../api/backend";
 import type { SyncTransport } from "./trainStore";
 import { FALLBACK_SEARCH_DEFAULTS, bodyToFollow, copySearch, searchSetSize } from "./searchModel";
+import { sameValue } from "./settingsChange";
 
 export interface SearchState {
   searches: SearchInfo[];
@@ -79,6 +80,8 @@ export interface SearchSyncHooks {
   onStarted?(info: SearchInfo): void;
   /** An error message the start answered with was handled here. */
   onStartError?(msg: object): void;
+  /** Read the run on screen again (its settings changed with its search's). */
+  refreshRun?(): void;
 }
 
 export function connectSearchSync(store: SearchStore, t: SyncTransport, getBackend: () => Backend | null, hooks: SearchSyncHooks) {
@@ -193,6 +196,13 @@ export function connectSearchSync(store: SearchStore, t: SyncTransport, getBacke
     // Resumed: follow the training again.
     if (prev && prev.status === "stopped" && info.status !== "stopped") set({ live: true });
     const d = get().detail;
+    // An update that changes nothing says the search's settings changed (protocol.rs,
+    // "Changing the settings"): its detail and the body on screen are read again.
+    if (prev && sameValue(prev, info)) {
+      scheduleReload(info.id);
+      hooks.refreshRun?.();
+      return;
+    }
     // A finished comparison (new scores, new bodies) or a status change: fetch the detail again.
     if (!d || !prev || prev.round !== info.round || prev.bodies !== info.bodies || prev.status !== info.status || d.info.round !== info.round) scheduleReload(info.id);
     // Body search switched on or off: the summary says it too, without a fetch.
@@ -332,6 +342,29 @@ export function connectSearchSync(store: SearchStore, t: SyncTransport, getBacke
       learnSize(d);
       set({ detail: d, detailLoading: false, detailError: null });
       if (get().body !== body) showBody(body, false);
+      return null;
+    },
+    /**
+     * Change the search's settings and the training settings of its bodies
+     * (`PUT /searches/{id}/config`). The search as the server answers is
+     * shown at once, and the body on screen is read again (its settings
+     * changed too). Null when done, else the message and the issues.
+     */
+    async changeConfig(id: string, settings: SearchSettings): Promise<{ message: string; issues: Issue[] } | null> {
+      const b = getBackend();
+      if (!b) return { message: "No backend.", issues: [] };
+      let d: SearchDetail;
+      try {
+        d = await b.changeSearchConfig(id, settings);
+      } catch (e) {
+        return { message: (e as Error).message, issues: (e as BackendError).issues ?? [] };
+      }
+      set({ searches: upsertSearch(get().searches, d.info) });
+      if (get().selected !== id) return null;
+      detailSeq++;
+      learnSize(d);
+      set({ detail: d, detailLoading: false, detailError: null });
+      hooks.refreshRun?.();
       return null;
     },
     dispose() {

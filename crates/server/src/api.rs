@@ -88,11 +88,13 @@ pub fn router() -> Router<AppState> {
         .route("/runs", get(list_runs))
         .route("/runs/{id}", get(get_run).delete(delete_run))
         .route("/runs/{id}/benchmark", axum::routing::post(benchmark_run))
+        .route("/runs/{id}/config", axum::routing::put(put_run_config))
         .route("/search-defaults", get(search_defaults))
         .route("/searches", get(list_searches))
         .route("/searches/{id}", get(get_search).delete(delete_search))
         .route("/searches/{id}/bodies/{body}/adopt", axum::routing::post(adopt_body))
         .route("/searches/{id}/bodies/{body}/revert", axum::routing::post(revert_body))
+        .route("/searches/{id}/config", axum::routing::put(put_search_config))
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
 }
@@ -515,6 +517,60 @@ async fn benchmark_run(
         )),
         Err((true, e)) => Err(ApiErr::new(StatusCode::CONFLICT, e.message)),
         Err((false, e)) => Err(ApiErr::new(StatusCode::BAD_REQUEST, e.message)),
+    }
+}
+
+/// A refusal of new settings: 400 with the issues.
+fn bad_settings(e: crate::runs::OpError) -> ApiErr {
+    ApiErr {
+        status: StatusCode::BAD_REQUEST,
+        body: ApiError {
+            message: e.message,
+            issues: e.issues,
+        },
+    }
+}
+
+/// `PUT /runs/{id}/config`: new settings for a brain without a search (see
+/// "Changing the settings" in `tobor_model::protocol`). 404 unknown run,
+/// 409 for a body of a search, 400 with the issues for invalid settings or
+/// a changed fixed one.
+async fn put_run_config(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult<Json<tobor_model::RunDetail>> {
+    use crate::runs::ConfigError;
+    checked_id(&id)?;
+    let config: TrainConfig = parse_body(&body)?;
+    let st = state.clone();
+    let library = blocking(move || st.library.courses.list()).await?;
+    match state.runs.set_config(&id, config, library).await {
+        Ok(d) => Ok(Json(d)),
+        Err(ConfigError::Unknown(e)) => Err(ApiErr::new(StatusCode::NOT_FOUND, e.message)),
+        Err(ConfigError::Search(e)) => Err(ApiErr::new(StatusCode::CONFLICT, e.message)),
+        Err(ConfigError::Refused(e)) => Err(bad_settings(e)),
+    }
+}
+
+/// `PUT /searches/{id}/config`: new settings for a search and the training
+/// of its bodies. 404 unknown search, 409 while it is being discarded, 400
+/// with the issues for invalid settings or a changed fixed one.
+async fn put_search_config(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult<Json<tobor_model::SearchDetail>> {
+    use crate::searches::SettingsError;
+    checked_id(&id)?;
+    let settings: tobor_model::SearchSettings = parse_body(&body)?;
+    let st = state.clone();
+    let library = blocking(move || st.library.courses.list()).await?;
+    match state.searches.set_settings(&id, settings, library).await {
+        Ok(d) => Ok(Json(d)),
+        Err(SettingsError::Unknown(e)) => Err(ApiErr::new(StatusCode::NOT_FOUND, e.message)),
+        Err(SettingsError::Discarding(e)) => Err(ApiErr::new(StatusCode::CONFLICT, e.message)),
+        Err(SettingsError::Refused(e)) => Err(bad_settings(e)),
     }
 }
 

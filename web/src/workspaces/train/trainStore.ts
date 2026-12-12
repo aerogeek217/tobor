@@ -8,6 +8,7 @@ import { useStore } from "zustand";
 import type { ClientMsg, Issue, RunDetail, RunSummary, ServerMsg, TrainConfig } from "../../api/types";
 import type { Backend, BackendError } from "../../api/backend";
 import { applyEval, applyGen, applyRunUpdate, mergeDetail, sortRuns, upsertSummary, type RunData } from "./runModel";
+import { sameValue } from "./settingsChange";
 
 export interface StartError {
   message: string;
@@ -22,8 +23,12 @@ export interface TrainState {
   run: RunData | null;
   runLoading: boolean;
   runError: string | null;
-  /** A settings dialog over the screen: training ("train") or a body search ("search"); "run" = none. */
-  panel: "run" | "train" | "search";
+  /**
+   * A settings dialog over the screen: to start training ("train") or a body
+   * search ("search"), or to change the settings of the robot's training
+   * ("change"); "run" = none.
+   */
+  panel: "run" | "train" | "search" | "change";
   defaults: TrainConfig | null;
   defaultsFromServer: boolean;
   /** Set between sending TrainStart and seeing the new run (or an error). */
@@ -229,7 +234,16 @@ export function connectTrainSync(
     t.on("gen", applyLive),
     t.on("eval", applyLive),
     t.on("run_update", (m) => {
+      // The settings of the run on screen changed (protocol.rs, "Changing the
+      // settings"): read its detail again. Either new settings took hold,
+      // which the summary counts, or the update changes nothing in the
+      // summary, which says that new settings were asked for.
+      flush();
+      const cur = get().run?.detail.summary;
+      const settingsChanged =
+        !!cur && cur.id === m.run.id && get().selectedId === m.run.id && (cur.settings_changes !== m.run.settings_changes || sameValue(cur, m.run));
       applyLive(m);
+      if (settingsChanged) void loadRun(m.run.id);
       const sp = get().startPending;
       if (sp && m.run.robot_id === sp.robotId && !sp.knownIds.includes(m.run.id)) {
         set({ startPending: null, startError: null, panel: "run" });
@@ -331,6 +345,25 @@ export function connectTrainSync(
       }
       const run = get().run;
       set({ runs: upsertSummary(get().runs, summary), ...(run && run.detail.summary.id === summary.id ? { run: applyRunUpdate(run, summary) } : {}) });
+      return null;
+    },
+    /**
+     * Change the settings of a brain without a search (`PUT /runs/{id}/config`).
+     * The run as the server answers is put in the store, so the new settings
+     * show at once. Null when done, else the message and the issues.
+     */
+    async changeConfig(runId: string, config: TrainConfig): Promise<StartError | null> {
+      const b = getBackend();
+      if (!b) return { message: "No backend.", issues: [] };
+      let detail: RunDetail;
+      try {
+        detail = await b.changeRunConfig(runId, config);
+      } catch (e) {
+        return { message: (e as Error).message, issues: (e as BackendError).issues ?? [] };
+      }
+      flush();
+      const run = get().run;
+      set({ runs: upsertSummary(get().runs, detail.summary), ...(get().selectedId === runId ? { run: mergeDetail(run, detail) } : {}) });
       return null;
     },
     async deleteRun(runId: string): Promise<string | null> {

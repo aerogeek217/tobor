@@ -12,11 +12,11 @@ describe("newestGeneration", () => {
 
 describe("brainWord", () => {
   it("says newest only for the newest brain", () => {
-    expect(brainWord(12, 12, "running")).toBe("newest brain");
-    expect(brainWord(10, 12, "running")).toBe("best brain");
-    expect(brainWord(10, null, "running")).toBe("best brain");
-    expect(brainWord(12, 12, "stopped")).toBe("final brain");
-    expect(brainWord(10, 12, "stopped")).toBe("best brain");
+    expect(brainWord(12, 12, "running")).toBe("newest");
+    expect(brainWord(10, 12, "running")).toBe("best");
+    expect(brainWord(10, null, "running")).toBe("best");
+    expect(brainWord(12, 12, "stopped")).toBe("final");
+    expect(brainWord(10, 12, "stopped")).toBe("best");
   });
 });
 
@@ -38,11 +38,11 @@ describe("newerGeneration", () => {
 });
 
 describe("skipWords", () => {
-  it("names the generation it goes to and the one playing", () => {
+  it("names the brain it goes to and the one playing", () => {
     const w = skipWords({ target: { kind: "generation", generation: 14 }, shown: 10, follow: true, status: "running" });
     expect(w.label).toBe("14");
-    expect(w.tip).toContain("newest brain, generation 14");
-    expect(w.tip).toContain("Generation 10 is playing");
+    expect(w.tip).toContain("brain 14, the newest");
+    expect(w.tip).toContain("Brain 10 is playing");
     expect(w.tip).toContain("plays by itself when this attempt ends");
     // Holding a generation: nothing plays by itself.
     expect(skipWords({ target: { kind: "generation", generation: 14 }, shown: 10, follow: false, status: "running" }).tip).not.toContain("by itself");
@@ -51,7 +51,7 @@ describe("skipWords", () => {
   it("says final once training has stopped, and the body for a search", () => {
     const w = skipWords({ target: { kind: "generation", generation: 14 }, shown: 10, follow: true, status: "stopped" });
     expect(w.label).toBe("14");
-    expect(w.tip).toContain("final saved brain, generation 14");
+    expect(w.tip).toContain("brain 14, the final saved one");
     expect(w.tip).not.toContain("by itself");
     const b = skipWords({ target: { kind: "body" }, shown: 10, follow: true, status: "stopped" });
     expect(b.label).toBe(null);

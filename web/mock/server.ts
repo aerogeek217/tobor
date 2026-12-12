@@ -22,6 +22,7 @@ import type {
   BodyVariant,
   SearchDetail,
   SearchInfo,
+  SearchSettings,
   StructureChange,
   CourseScore,
   SetScore,
@@ -51,6 +52,7 @@ import { acceptWebSocket, type MockSocket } from "./wsServer";
 import { bodyStats, estimateBodyPlan, FALLBACK_BODY_DEFAULTS, MAX_BODY_BUDGET, MAX_BODY_RANGE } from "../src/model/body";
 import { mutate } from "./structure";
 import { madeFrom } from "../src/workspaces/train/searchModel";
+import { fixedChanges, sameValue } from "../src/workspaces/train/settingsChange";
 import { tunedRun, type TunedRun } from "./morph";
 import { copyReinforcement, FALLBACK_REINFORCEMENT_DEFAULTS, learnerKind, reinforcementOf, validateReinforcement } from "../src/model/learner";
 import { completionChance, courseDifficulty, episodeOutcome, generateCourse, hash, mirrorCourse, MockMovers, rng, skillAt, synthReplay } from "./sim";
@@ -115,6 +117,12 @@ interface Run {
   legacy?: boolean;
   /** A body a search changed: how much better or worse it learns than the design (added to the skill). */
   bias?: number;
+  /**
+   * A body of a search whose new settings wait for the end of the round in
+   * progress: the settings it still trains with (`detail.config` already
+   * reports the new ones, as the contract says).
+   */
+  inForce?: TrainConfig;
 }
 
 const runs = new Map<string, Run>();
@@ -129,8 +137,11 @@ const broadcast = (m: ServerMsg) => {
 /** The ordinary run training or paused (a body search's runs are trained by their search). */
 const activeRun = (): Run | undefined => [...runs.values()].find((r) => !r.detail.summary.search && r.detail.summary.status !== "stopped");
 
+/** The settings a run trains with now: its own, or for a body of a search with a change pending, those it began the round with. */
+const trainCfg = (run: Run): TrainConfig => run.inForce ?? run.detail.config;
+
 /** A run's skill at a generation: the mock's learning curve, shifted for a body a search changed. */
-const skillOf = (run: Run, g: number): number => Math.max(0, Math.min(0.995, skillAt(run.detail.robot, run.detail.config, g) + (run.bias ?? 0)));
+const skillOf = (run: Run, g: number): number => Math.max(0, Math.min(0.995, skillAt(run.detail.robot, trainCfg(run), g) + (run.bias ?? 0)));
 
 /** The saved courses a session practises on (protocol: `practice_courses`, else role "train"). */
 function practiceIds(cfg: TrainConfig): string[] {
@@ -188,6 +199,7 @@ function newRun(robot: RobotSpec, config: TrainConfig, createdAt = Date.now() / 
         learner: learnerKind(config.learner),
         search: null,
         benchmark: null,
+        settings_changes: 0,
       },
       config,
       robot: JSON.parse(JSON.stringify(robot)) as RobotSpec,
@@ -196,6 +208,7 @@ function newRun(robot: RobotSpec, config: TrainConfig, createdAt = Date.now() / 
       gens: [],
       evals: [],
       checkpoints: [],
+      config_changes: [],
     },
   };
 }
@@ -212,7 +225,7 @@ function initRun(run: Run): void {
 /** Advance a run by one generation; returns the messages to broadcast. */
 function step(run: Run): ServerMsg[] {
   const d = run.detail;
-  const cfg = d.config;
+  const cfg = trainCfg(run);
   // Generation numbers count generations completed (train.rs): the first GenStats is 1.
   const g = d.summary.generation + 1;
   const r = rng(hash(run.seed, g));
@@ -286,7 +299,7 @@ function step(run: Run): ServerMsg[] {
 /** Record a generation's statistics: curriculum, checkpoints and evaluations. */
 function finishStep(run: Run, stats: GenStats, champComp: number): ServerMsg[] {
   const d = run.detail;
-  const cfg = d.config;
+  const cfg = trainCfg(run);
   const g = stats.generation;
   const diff = stats.difficulty;
   d.gens.push(stats);
@@ -323,26 +336,27 @@ function finishStep(run: Run, stats: GenStats, champComp: number): ServerMsg[] {
 
 function evaluate(run: Run, g: number, triesOverride?: number): EvalStats {
   const d = run.detail;
+  const cfg = trainCfg(run);
   const skill = skillOf(run, g);
   const scale = robotScale(d.robot);
-  const maxD = d.config.terrain.max_difficulty;
+  const maxD = cfg.terrain.max_difficulty;
   // A fixed validation set of 32 courses spread over [0, max_difficulty], like the server.
   const n = 32;
   // Tries per course (`TrainConfig::eval_tries`): the first is the plain one
   // (what a replay shows), the others varied. A legacy session made one try
   // and wrote `tries` 0 with no split, like a history from before tries.
-  const T = run.legacy ? 1 : Math.max(1, Math.min(16, Math.round(triesOverride ?? d.config.eval_tries ?? 1)));
+  const T = run.legacy ? 1 : Math.max(1, Math.min(16, Math.round(triesOverride ?? cfg.eval_tries ?? 1)));
   const recorded = run.legacy ? 0 : T;
   const tryCourse = (c: CourseSpec, sk: number, difficulty: number, unseen: boolean) => {
-    const outs = Array.from({ length: T }, (_, k) => episodeOutcome(d.robot, d.config, sk, c, difficulty, k === 0 ? 0 : 7000 + k, unseen));
+    const outs = Array.from({ length: T }, (_, k) => episodeOutcome(d.robot, cfg, sk, c, difficulty, k === 0 ? 0 : 7000 + k, unseen));
     return { plain: outs[0].result, finished: outs.filter((o) => o.result.reached).length, progress: outs.reduce((a, o) => a + o.result.progress, 0) / T };
   };
   const results: Array<{ difficulty: number; finished: number; progress: number }> = [];
   for (let i = 0; i < n; i++) {
     const difficulty = (maxD * i) / (n - 1);
-    const c = generateCourse({ seed: 900_000 + i, difficulty, scale, length: d.config.terrain.course_length_scales * scale, features: d.config.terrain.features });
+    const c = generateCourse({ seed: 900_000 + i, difficulty, scale, length: cfg.terrain.course_length_scales * scale, features: cfg.terrain.features });
     // Practising saved courses only teaches little about terrain in general.
-    const t = tryCourse(c, d.config.courses_per_gen > 0 ? skill : skill * 0.45, difficulty, true);
+    const t = tryCourse(c, cfg.courses_per_gen > 0 ? skill : skill * 0.45, difficulty, true);
     results.push({ difficulty, finished: t.finished, progress: t.progress });
   }
   const frac = (xs: Array<{ finished: number }>, f: (x: { finished: number }) => boolean) => (xs.length ? xs.filter(f).length / xs.length : 0);
@@ -358,14 +372,14 @@ function evaluate(run: Run, g: number, triesOverride?: number): EvalStats {
   let trained = results.filter((x) => x.difficulty <= run.difficulty + 1e-9);
   if (trained.length < 4) trained = results.slice(0, 4);
   // No generated terrain means no difficulty level: the trained range is the whole set.
-  if (d.config.courses_per_gen === 0) trained = results;
+  if (cfg.courses_per_gen === 0) trained = results;
   // Four equal bins over [0, max]; a boundary course belongs to the harder bin, max to the last.
   const bins = [0, 1, 2, 3].map((b) => score(results.filter((x) => Math.min(3, Math.floor((x.difficulty / (maxD || 1)) * 4 + 1e-9)) === b)));
   const courseScore = (c: CourseSpec, t: ReturnType<typeof tryCourse>): CourseScore => ({ course_id: c.id, name: c.name, difficulty: null, result: t.plain, tries: recorded, finished: run.legacy ? 0 : t.finished });
-  const testTries = heldOutCourses(d.config).map((c) => ({ c, t: tryCourse(c, skill, courseDifficulty(c, scale), true) }));
+  const testTries = heldOutCourses(cfg).map((c) => ({ c, t: tryCourse(c, skill, courseDifficulty(c, scale), true) }));
   const tests = testTries.map(({ c, t }) => courseScore(c, t));
   // Practised saved courses: it gets good at these faster (they are not "unseen").
-  const practice = practiceIds(d.config).map((id) => {
+  const practice = practiceIds(cfg).map((id) => {
     const c = courses.get(id)!;
     return courseScore(c, tryCourse(c, Math.min(0.995, skill * 1.25 + 0.05), courseDifficulty(c, scale) * 0.7, false));
   });
@@ -381,7 +395,7 @@ function evaluate(run: Run, g: number, triesOverride?: number): EvalStats {
     body: run.tuned ? run.tuned.stats(g) : null,
     // The standard test: with fixed test courses, the standard terrain and 5 tries
     // the validation set is the standard test (train.rs); otherwise scored on its own.
-    benchmark: d.config.fixed_test_courses && !run.legacy ? (isStandardTest(d.config, T) ? score(results) : benchmarkScore(run, g)) : null,
+    benchmark: cfg.fixed_test_courses && !run.legacy ? (isStandardTest(cfg, T) ? score(results) : benchmarkScore(run, g)) : null,
   };
 }
 
@@ -394,12 +408,13 @@ function isStandardTest(cfg: TrainConfig, tries: number): boolean {
 /** The standard test on its own: 32 fixed courses over difficulties 0 to 1 with the standard terrain, 5 tries each. */
 function benchmarkScore(run: Run, g: number): SetScore {
   const d = run.detail;
-  const skill = skillOf(run, g) * (d.config.courses_per_gen > 0 ? 1 : 0.45);
+  const cfg = trainCfg(run);
+  const skill = skillOf(run, g) * (cfg.courses_per_gen > 0 ? 1 : 0.45);
   const scale = robotScale(d.robot);
   const xs = Array.from({ length: 32 }, (_, i) => {
     const difficulty = i / 31;
     const c = generateCourse({ seed: 900_000 + i, difficulty, scale, length: 15 * scale, features: STATIC_TERRAIN_FEATURES.slice() });
-    const outs = Array.from({ length: 5 }, (_, k) => episodeOutcome(d.robot, d.config, skill, c, difficulty, k === 0 ? 0 : 7000 + k, true));
+    const outs = Array.from({ length: 5 }, (_, k) => episodeOutcome(d.robot, cfg, skill, c, difficulty, k === 0 ? 0 : 7000 + k, true));
     return { finished: outs.filter((o) => o.result.reached).length, progress: outs.reduce((a, o) => a + o.result.progress, 0) / 5 };
   });
   return {
@@ -523,6 +538,16 @@ interface Search {
   rnd: () => number;
   /** Living bodies still to train in the current round, in order (empty = the round has not started). */
   queue: number[];
+  /** Where the round in progress began (every living body had trained to it). */
+  roundStart: number;
+  /** A living body has trained in the round in progress. */
+  trainedThisRound: boolean;
+  /**
+   * Settings changed while a body had trained in the round in progress: the
+   * settings that round finishes with (`config` and `summary.config` already
+   * report the new ones). Null when nothing waits.
+   */
+  pending: { train: TrainConfig; search: BodySearchConfig } | null;
 }
 
 const searches = new Map<string, Search>();
@@ -675,10 +700,12 @@ function refreshInfo(s: Search) {
 function compare(s: Search) {
   const cfg = s.summary.config;
   const round = s.summary.round + 1;
+  // A change waiting for this round's end: its comparison is still made as the round began (the old test).
+  const tries = s.pending?.search.tries ?? cfg.tries;
   const scored = living(s).map((v) => {
     const run = runs.get(s.bodies.get(v.id)!.runId)!;
     const g = run.detail.summary.generation;
-    return { v, g, score: evaluate(run, g, cfg.tries).validation };
+    return { v, g, score: evaluate(run, g, tries).validation };
   });
   scored.sort((a, b) => b.score.completion - a.score.completion || b.score.progress - a.score.progress || a.v.id - b.v.id);
   const keep = Math.ceil(cfg.variants / 2);
@@ -696,6 +723,22 @@ function compare(s: Search) {
   s.info = { ...s.info, best_completion: scored[0].score.completion, design_completion: design ? design.score.completion : null };
   // The first breed step after a revert makes its new bodies from the bodies reverted to only.
   const reverted = scored.map((x) => x.v).filter((v) => v.retired === null && v.restored !== null && v.restored === round - 1);
+  // The new settings take hold now, for every living body at once; a body retired
+  // in this comparison keeps the settings it had. New bodies are made with the new ones.
+  if (s.pending) {
+    for (const x of scored) {
+      const run = runs.get(s.bodies.get(x.v.id)!.runId)!;
+      if (x.v.retired !== null) {
+        if (run.inForce) run.detail.config = run.inForce;
+        run.inForce = undefined;
+      } else takeSettings(run, s.config);
+    }
+    s.pending = null;
+  }
+  // The next round: from where this one ended, as long as the length that holds now.
+  s.roundStart = s.summary.round_end;
+  s.summary.round_end = s.summary.round_end + s.summary.config.stage_generations;
+  s.trainedThisRound = false;
   // Body search off: none is made either, the copy owed to a body reverted to included (it is not made later).
   if (s.summary.evolving) breed(s, scored.map((x) => x.v), reverted);
   refreshInfo(s);
@@ -729,6 +772,15 @@ function revertSearch(s: Search, id: number): string | null {
     if (b) runs.delete(b.runId);
     s.bodies.delete(g);
   }
+  // A body revived takes the search's settings (it kept its own while retired).
+  const revived = v.retired !== null ? runs.get(s.bodies.get(id)!.runId) : undefined;
+  if (revived) {
+    takeSettings(revived, s.pending ? s.pending.train : s.config);
+    if (s.pending) {
+      revived.inForce = revived.detail.config;
+      revived.detail.config = s.config;
+    }
+  }
   v.retired = null;
   v.restored = round;
   // A round half trained carries on without the removed bodies; the body reverted to trains in it too.
@@ -755,13 +807,67 @@ function revertSearch(s: Search, id: number): string | null {
   return null;
 }
 
+/**
+ * A run takes new settings (protocol.rs, "Changing the settings"): nothing is
+ * reset; the change is recorded at the generations completed
+ * (`config_changes`, no value twice), and the difficulty level moves only as
+ * far as the new limits require (its average starts again when it moves).
+ */
+function takeSettings(run: Run, next: TrainConfig) {
+  const d = run.detail;
+  const was = trainCfg(run);
+  run.inForce = undefined;
+  d.config = next;
+  if (sameValue(was, next)) return;
+  const g = d.summary.generation;
+  if (d.config_changes[d.config_changes.length - 1] !== g) d.config_changes.push(g);
+  d.summary = { ...d.summary, settings_changes: d.config_changes.length };
+  const level = Math.min(next.terrain.max_difficulty, Math.max(next.terrain.start_difficulty, run.difficulty));
+  if (level !== run.difficulty) {
+    run.difficulty = level;
+    run.recent = [];
+    d.summary = { ...d.summary, difficulty: level };
+  }
+}
+
+/** `validate_train_config_change`: the checks of any settings, plus one error per fixed setting that differs. */
+function validateChange(robotId: string, old: TrainConfig, next: TrainConfig): Issue[] {
+  const issues = validateStart(robotId, next);
+  for (const message of fixedChanges(old, next)) issues.push({ severity: "error", target: { type: "config" }, message });
+  return issues;
+}
+
+/**
+ * `PUT /searches/{id}/config`: the newest settings are reported at once; they
+ * hold at once when no living body has trained in the round in progress (its
+ * length included), else when that round ends (`pending`), for every living
+ * body together.
+ */
+function changeSearch(s: Search, q: SearchSettings) {
+  const inForce = s.pending ?? { train: s.config, search: s.summary.config };
+  s.config = { ...q.train, body: null };
+  s.summary.config = q.search;
+  const bodies = living(s).map((v) => runs.get(s.bodies.get(v.id)!.runId)!).filter(Boolean);
+  if (!s.trainedThisRound) {
+    s.pending = null;
+    for (const run of bodies) takeSettings(run, s.config);
+    s.summary.round_end = s.roundStart + q.search.stage_generations;
+    return;
+  }
+  s.pending = inForce;
+  for (const run of bodies) {
+    if (!run.inForce) run.inForce = run.detail.config;
+    run.detail.config = s.config;
+  }
+}
+
 function setBodyStatus(s: Search, body: number, status: RunSummary["status"]) {
   const run = runs.get(s.bodies.get(body)!.runId);
   if (run && run.detail.summary.status !== status) setStatus(run, status);
 }
 
-/** Where the round being trained ends: every living body trains to `start_generation + (rounds done + 1) × stage_generations`. */
-const roundTarget = (s: Search): number => s.summary.start_generation + (s.summary.round + 1) * s.summary.config.stage_generations;
+/** Where the round being trained ends (`round_end`): every living body trains to it; it keeps its length when the setting changes. */
+const roundTarget = (s: Search): number => s.summary.round_end;
 
 /** One generation of the search: the body at the head of the queue trains to the round's target; a finished round is compared. */
 function searchTick(s: Search) {
@@ -776,6 +882,7 @@ function searchTick(s: Search) {
       broadcastSearch(s);
     }
     setBodyStatus(s, body, "running");
+    s.trainedThisRound = true;
     for (const m of step(run)) broadcast(m);
     if (run.detail.summary.generation < target) return;
   }
@@ -827,10 +934,13 @@ function newSearch(robot: RobotSpec, config: TrainConfig, cfg: BodySearchConfig,
     },
     config: { ...config, body: null },
     design: JSON.parse(JSON.stringify(robot)) as RobotSpec,
-    summary: { config: cfg, round: 0, variants: [], best: 0, start_generation: 0, evolving: true },
+    summary: { config: cfg, round: 0, variants: [], best: 0, start_generation: 0, round_end: cfg.stage_generations, evolving: true },
     bodies: new Map(),
     rnd: rng(hash(id)),
     queue: [],
+    roundStart: 0,
+    trainedThisRound: false,
+    pending: null,
   };
   searches.set(id, s);
   if (brain) {
@@ -840,6 +950,8 @@ function newSearch(robot: RobotSpec, config: TrainConfig, cfg: BodySearchConfig,
     if (!d.checkpoints.includes(g)) d.checkpoints.push(g);
     d.summary = { ...d.summary, last_checkpoint: g };
     s.summary.start_generation = g;
+    s.summary.round_end = g + cfg.stage_generations;
+    s.roundStart = g;
   }
   addBody(s, null, s.design, [], brain);
   // Bodies made before the first round: changed copies of the design.
@@ -1321,6 +1433,19 @@ const server = createServer((req, res) => {
           broadcast({ type: "run_update", run: run.detail.summary });
           return json(res, 200, run.detail.summary);
         }
+        if (parts[3] === "config") {
+          // Change the settings of a brain without a search: from its next generation, in any state.
+          if (method !== "PUT") return json(res, 405, { message: "method not allowed", issues: [] });
+          if (run.detail.summary.search) return json(res, 409, { message: "This run is a body of a body search: change the search's settings instead.", issues: [] });
+          return void readBody(req).then((b) => {
+            const next = b as TrainConfig;
+            const issues = validateChange(run.detail.summary.robot_id, run.detail.config, next);
+            if (issues.length) return json(res, 400, { message: "The training settings are not valid.", issues });
+            takeSettings(run, next);
+            broadcast({ type: "run_update", run: run.detail.summary });
+            json(res, 200, withBody(run));
+          });
+        }
         if (method === "DELETE") {
           const ref = run.detail.summary.search;
           if (ref && ref.body !== 0) return json(res, 409, { message: "This run is a changed body of a body search: it goes when the search is discarded.", issues: [] });
@@ -1370,6 +1495,18 @@ const server = createServer((req, res) => {
             runs.set(runId, { ...src, detail: copy, seed: src.seed, recent: [], tuned: null });
             broadcast({ type: "run_update", run: copy.summary });
             json(res, 200, { robot, run: copy.summary } satisfies AdoptResponse);
+          });
+        }
+        if (parts[3] === "config") {
+          if (method !== "PUT") return json(res, 405, { message: "method not allowed", issues: [] });
+          return void readBody(req).then((b) => {
+            const q = b as SearchSettings | undefined;
+            if (!q || !q.train || !q.search) return json(res, 400, { message: "Send the training settings and the search's settings.", issues: [] });
+            const issues = [...validateChange(s.info.robot_id, s.config, { ...q.train, body: q.train.body ?? null }), ...validateSearchStart(s.info.robot_id, null, q.search, null)];
+            if (issues.length) return json(res, 400, { message: "The body search settings are not valid.", issues });
+            changeSearch(s, q);
+            broadcastSearch(s);
+            json(res, 200, searchDetail(s));
           });
         }
         if (parts[3] === "bodies" && parts[5] === "revert") {

@@ -2185,3 +2185,179 @@ slow), only its switch; on the server, turning it on while running and a
 paused search are covered by the browser check and the shared code path,
 not by tests of their own; the switch is kept per browser, so a second
 browser starts with it on and applies that at its next Train more.
+
+### A brain's number, a body in Play, and settings that can change (December 2026)
+
+Three notes from the owner on the build with the Body search switch:
+
+1. "generation = brain, correct? seems like that should be the label. both
+   bodies and brains are their own separate generations if I understand.
+   brain within body."
+2. "In Play, how do I select which body to show?"
+3. "When training, I'd like to be able to change the initial parameters I
+   set when starting training."
+
+**1. The number names a brain.** Yes: generation N is the brain after N
+steps of its training, and it belongs to one body. Bodies have their own
+sequence (the rounds of the search, and who was made from whom). So
+wherever a number names a saved brain the screen says "brain 323", not
+"generation 323" or "gen 323": Play's picker, the arena's tag, the
+timeline, the Run panel, the top bar, the tiles, the charts' tooltips, the
+body in the tree. With a body it reads body, then brain: "Body 5 · brain
+150". The word "generation" stays where it means a step of training as a
+quantity ("50 generations per round", "attempts per generation"), and
+there it says whose when a body is near ("each body's brain, 50
+generations").
+
+**2. A body picker in Play.** Today Play always shows the robot's own body
+(body 0) and gives no way to see another; only the family tree in Lab
+does. Play gets a body picker in its row of chips, before the brain: state,
+body, brain, course. It lists the living bodies in rank order with their
+picture, name, place and score, marks the best and the one in training,
+and offers "follow training" (the body the search is on). Play and Lab
+share the choice: the body on screen stays when the view is switched. The
+New courses card and the brain picker then show that body's brain. Retired
+bodies stay in Lab's tree.
+
+**3. Settings can change after the start.** The form that started the
+training opens again from a "Settings" button (Play beside Train more /
+Pause, Lab in the Run panel and the Body search panel), filled with the
+settings in force, in every state. Rules, in the contract
+(`crates/model/src/protocol.rs`, "Changing the settings"):
+
+- Everything can change except what the brain or its learner is: the seed,
+  the brain's layers and clock, body tuning, the kind of learner, the
+  learner's second network, and its two starting values (step size and
+  nudge size, which adjust by themselves). Those are shown and locked,
+  with the reason. Every setting of a body search can change.
+- A brain without a search takes new settings from its next generation.
+- A search takes them at the end of the round in progress, for all its
+  bodies at once, so bodies always train the same generations with the
+  same settings and the comparison stays honest. A round in progress keeps
+  its length. The form says which round the change starts with.
+- Nothing trained is reset. The difficulty level only moves as far as the
+  new limits require. When terrain or time limits change, later test
+  scores are on other courses than earlier ones, so each change is
+  recorded (`RunDetail::config_changes`) and the charts mark it.
+
+Pieces: the contract (`PUT /runs/{id}/config`,
+`PUT /searches/{id}/config`, `validate_train_config_change`,
+`BodySearchSummary::round_end`, `RunDetail::config_changes`); the engine
+(`Trainer` and `Search` take new settings; the two optimisers take new
+values); the server (the routes, the record, handing settings to what is
+training); the web (labels, Play's body picker, the settings form in
+change mode, chart marks) and the mock.
+
+Not planned: changing the learner's step size or nudge size by hand
+(they would need their present values shown first); keeping the history of
+earlier settings; a different set of training settings per body.
+
+**Built.** A saved brain's number reads "brain N" wherever it names one
+(Play's chip, the arena's tag and timeline, the Run panel, the top bar, the
+robot picker, the course tiles, the charts' hover, the bodies of the tree),
+"Body 5 · brain 150" with a body. Play has a body chip before the brain
+chip: the living bodies by rank with picture, name, place and score, the
+best and the one in training marked, and "Follow training"; the choice is
+the one Lab's tree makes. "Settings" opens the start form in a change mode
+("Settings for Rover"): fixed settings are locked and say why, Apply is
+off until something differs, and one line says when the change applies.
+The charts draw a dashed line where settings changed and say so on hover.
+In the engine `Trainer::set_config` and `Search::set_settings` take new
+settings (`OpenAiEs::retune`, `Curriculum::set_limits`); a search keeps
+them waiting until its round ends when a body has trained in the round.
+The server keeps the newest settings asked for in the run's or the
+search's record and hands them to what is training between generations.
+
+Three faults were found while checking, and fixed:
+
+- A run's creation time was stored with every digit of the clock. JSON
+  does not read such a number back exactly, so a record that start-up
+  read and wrote again could differ in its last digit (one server test
+  failed about one whole-suite run in three). Times are whole
+  milliseconds now.
+- The page read a run again only on an update that "changes nothing",
+  which is never the case while the run trains. A change made during
+  training, or taken by a search's bodies at the end of their round, was
+  on the charts only after a reload. A run's summary now counts its
+  changes (`RunSummary::settings_changes`), and the page reads the run
+  again when the count differs.
+- With the body chip added, Play's chips ran off the arena in a narrow
+  window. They take a second line now.
+
+Checked: the Rust suite (547 passed, 1 ignored; the server's tests ten
+more times over, in which only the two known timing tests, a 5-second
+wait and a 60 Hz frame count, each failed once while the machine was
+busy); the web suite (461 passed), the type check and the
+build; the mock in the browser (both routes, the three refusals, the body
+list, the shared choice, a search changed between rounds and in the
+middle of one). A release server on a copy of real data in the browser:
+searches and runs saved before this open with `round_end` set and no
+changes recorded; a stopped brain's change is saved at once and recorded
+at its generation; a brain changed while it trained took the settings at
+its next generation, and the chart marked it without a reload; a search
+changed in the middle of a round kept that round's length and started the
+next with the new one; a change of training settings made from outside
+the page reached all four living bodies at the end of the round, and the
+body on screen showed the mark without a reload; the settings, the marks
+and the round's end were the same after the server restarted; Play's body
+list on a search of 66 bodies, and the choice kept between Play and Lab;
+Play and the settings form at 820 px; no errors in the server's log or,
+after a reload, in the console.
+
+Not checked or not done: the settings form, the body chip and the chart
+marks have no component tests (their rules are tested as functions). The
+mock checks settings only roughly and applies a brain's change at once.
+Races (a change that crosses a stop, a discard or a revert) and a crash
+between writing the record and the checkpoint are handled in the code and
+not tested. Reinforcement under a search is covered by the browser check
+and the shared code, not by a test of its own. A revived body takes the
+settings in force, not ones still waiting. Bodies made after a change
+carry no mark. More "bodies at once" that apply at once are filled at the
+next replace step. Waiting settings that are refused at the round's end
+(a practice course deleted meanwhile) keep waiting and are logged. A
+second window learns of settings that were asked for but have not taken
+hold yet only when an update happens to change nothing else.
+
+### Training in the top row, Play only plays (December 2026)
+
+Four notes from the owner on that build:
+
+1. "is there a reason training status is shown on the arena view? I feel
+   like start/pause training and status should be in the top row. the
+   arena just selects which robot we're watching."
+2. "'reset brain' and train more shouldn't be in Play. there I'm just
+   selecting a robot to play and showing it on a simplified UI."
+3. "the 'new courses' graph isn't really necessary in play, maybe there
+   should be a details palette if I want to see it"
+4. "likewise for settings, I think the right panel can go away on Play"
+
+There was no reason: the state chip and the buttons were left on the
+arena from when Play was "the arena and the next step", and Lab has its
+own copies in two panels. The rule now:
+
+- **The top row is the robot and its training.** After the robot and its
+  pencil comes one training group, the same in both views: "Train" for a
+  robot without a brain, "Train more" for one with a brain, and while it
+  trains the state with Pause and Stop ("Training · brain 1542", for a
+  search "round 11 · body 4 of 6"). Nothing is shown for "not training":
+  the button says it. When another robot is the one training, the group
+  says which and a click goes to it, as the top bar did before. An error
+  from a button is shown there too.
+- **The arena is what is being watched.** Its chips are body, brain and
+  course, with the playback bar and "Follow training". No state chip.
+- **Play only plays.** Its right column is gone and the arena has the
+  whole width. A "Details" chip opens a small palette over the arena's
+  corner with the New courses numbers; it is closed until asked for, and
+  the choice is remembered. The random terrain's own controls sit in the
+  same corner while random terrain is the course, since they choose what
+  is watched. A robot without a brain stands still under "No brain yet".
+- **Lab keeps the rest.** Settings and Reset brain are in the Run panel
+  (for a robot with a search, Settings is in the Body search panel, once),
+  with Discard and the numbers. The panels lose their own Train more,
+  Pause and Stop. "Stop after N more rounds" stays as a field of the Body
+  search panel, and the top row's "Train more" uses it.
+
+Web only: no change to the contract, the engine or the server.
+
+Not planned: a top row that differs between Play and Lab; training
+controls for a robot other than the one on screen, beyond going to it.

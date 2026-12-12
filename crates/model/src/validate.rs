@@ -630,6 +630,61 @@ pub fn validate_train_config(c: &TrainConfig) -> Vec<Issue> {
     r.0
 }
 
+/// Checks new settings for a run that exists (`PUT /runs/{id}/config`,
+/// `PUT /searches/{id}/config`): everything [`validate_train_config`]
+/// reports for `new`, plus an error for every fixed setting that differs
+/// from `old`, the run's settings. Fixed, because they say what the brain
+/// or its learner is, or only where training starts:
+///
+/// - `seed`
+/// - `brain` (layers and clock: the brain's shape and inputs)
+/// - `body` (body tuning, on or off and every setting of it)
+/// - `fixed_test_courses`
+/// - the kind of `learner`, and for [`Learner::Reinforcement`] its
+///   `value_hidden`, `learning_rate` and `action_noise` (the last two are
+///   starting values of things that adjust by themselves)
+///
+/// Everything else may differ.
+pub fn validate_train_config_change(old: &TrainConfig, new: &TrainConfig) -> Vec<Issue> {
+    let mut r = Report(validate_train_config(new));
+    let t = IssueTarget::Config;
+    const WHY: &str = "cannot be changed once training has started. Reset the brain to train with another.";
+    if new.seed != old.seed {
+        r.error(t, format!("The seed {WHY}"));
+    }
+    if new.brain != old.brain {
+        r.error(t, format!("The brain's layers and clock {WHY}"));
+    }
+    if new.body != old.body {
+        r.error(t, format!("Body tuning {WHY}"));
+    }
+    if new.fixed_test_courses != old.fixed_test_courses {
+        r.error(t, format!("Which test courses are used {WHY}"));
+    }
+    match (&old.learner, &new.learner) {
+        (Learner::Evolution, Learner::Evolution) => {}
+        (Learner::Reinforcement { settings: a }, Learner::Reinforcement { settings: b }) => {
+            if a.value_hidden != b.value_hidden {
+                r.error(t, format!("The layers of the learner's second network {WHY}"));
+            }
+            if a.learning_rate != b.learning_rate {
+                r.error(
+                    t,
+                    "The starting step size only says where training starts: the step has adjusted by itself since, so it cannot be changed now.",
+                );
+            }
+            if a.action_noise != b.action_noise {
+                r.error(
+                    t,
+                    "The size of the random nudges only says where training starts: the brain has learned its own since, so it cannot be changed now.",
+                );
+            }
+        }
+        _ => r.error(t, format!("The way the brain learns {WHY}")),
+    }
+    r.0
+}
+
 /// Checks the settings of a body search (`BodySearchConfig`). The run's
 /// `TrainConfig` is checked separately by [`validate_train_config`]; a
 /// search cannot be combined with body tuning (`TrainConfig::body`).

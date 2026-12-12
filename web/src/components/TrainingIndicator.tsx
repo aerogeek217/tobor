@@ -33,7 +33,7 @@ export function TrainingIndicator() {
     if (shownRobot === search.robot_id) return null;
     const paused = search.status === "paused";
     const round = search.round + 1;
-    const now = training !== null ? `${bodyNameLower(training)}${bodyGen !== null ? `, generation ${bodyGen}` : ""}` : "comparing the bodies";
+    const now = training !== null ? `${bodyNameLower(training)}${bodyGen !== null ? `, brain ${bodyGen}` : ""}` : "comparing the bodies";
     const limit = search.stop_at_round !== null ? ` of ${search.stop_at_round}` : "";
     return (
       <Tip text={`${paused ? "Paused" : "Searching for a better body for"} ${search.robot_name} · round ${round}${limit} · ${now}. The search runs in the background on the server. Click to watch it.`}>
@@ -52,14 +52,14 @@ export function TrainingIndicator() {
   if (!a || shownRobot === a.robot_id) return null;
   const paused = a.status === "paused";
   return (
-    <Tip text={`${paused ? "Paused" : "Training"} ${a.robot_name} · generation ${a.generation}. Training runs in the background on the server. Click to watch it.`}>
+    <Tip text={`${paused ? "Paused" : "Training"} ${a.robot_name} · brain ${a.generation}. Training runs in the background on the server. Click to watch it.`}>
       <button className={`training-ind${paused ? " paused" : ""}`} onClick={() => void openOn(a.robot_id)}>
         {paused ? <span className="led-off" /> : <span className="live-dot" />}
         <span className="wide-only">
-          {paused ? "Paused" : "Training"} {a.robot_name} · generation {a.generation}
+          {paused ? "Paused" : "Training"} {a.robot_name} · brain {a.generation}
         </span>
         <span className="narrow-only">
-          {paused ? "Paused" : "Training"} · gen {a.generation}
+          {paused ? "Paused" : "Training"} · brain {a.generation}
         </span>
       </button>
     </Tip>

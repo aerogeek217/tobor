@@ -93,3 +93,36 @@ describe("HttpBackend under one robot, one brain", () => {
     await expect(new LocalBackend(new MemStore()).revertBody()).rejects.toThrow(/server/);
   });
 });
+
+describe("changing the settings after the start", () => {
+  it("puts the new settings to the run's and the search's config routes, and a 400 carries its issues", async () => {
+    const calls: Array<[string, string | undefined, string | undefined]> = [];
+    const fake = (async (url: string, init?: RequestInit) => {
+      calls.push([url, init?.method, init?.body as string | undefined]);
+      if (url.includes("bad")) {
+        return new Response(JSON.stringify({ message: "The training settings are not valid.", issues: [{ severity: "error", target: { type: "config" }, message: "The seed cannot be changed once training has started. Reset the brain to train with another." }] }), {
+          status: 400,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    const b = new HttpBackend("/api", fake);
+    const config = { seed: 3 } as unknown as Parameters<typeof b.changeRunConfig>[1];
+    const settings = { train: config, search: { variants: 4 } } as unknown as Parameters<typeof b.changeSearchConfig>[1];
+    await b.changeRunConfig("r 1", config);
+    await b.changeSearchConfig("s1", settings);
+    expect(calls.map((c) => [c[0], c[1]])).toEqual([
+      ["/api/runs/r%201/config", "PUT"],
+      ["/api/searches/s1/config", "PUT"],
+    ]);
+    expect(JSON.parse(calls[0][2]!)).toEqual({ seed: 3 });
+    expect(JSON.parse(calls[1][2]!)).toEqual({ train: { seed: 3 }, search: { variants: 4 } });
+    const err = await b.changeRunConfig("bad", config).catch((e) => e);
+    expect(err).toBeInstanceOf(BackendError);
+    expect(err.status).toBe(400);
+    expect(err.issues[0].message).toMatch(/seed/);
+    await expect(new LocalBackend(new MemStore()).changeRunConfig()).rejects.toThrow(/server/);
+    await expect(new LocalBackend(new MemStore()).changeSearchConfig()).rejects.toThrow(/server/);
+  });
+});

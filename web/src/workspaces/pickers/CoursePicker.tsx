@@ -26,8 +26,8 @@ import { batchFor, shortTileLine, tileResult, type TileResult } from "../train/t
 function resultWords(r: TileResult & { kind: "result" }): string {
   const src =
     r.source === "try"
-      ? `One try with generation ${r.generation ?? "—"} (Try them all)`
-      : `Evaluation at generation ${r.generation}: ${r.finished} of ${r.tries} tries reached the goal; the outcome is the first try`;
+      ? `One try with brain ${r.generation ?? "—"} (Try them all)`
+      : `Evaluation of brain ${r.generation}: ${r.finished} of ${r.tries} tries reached the goal; the outcome is the first try`;
   return `${outcomeLine(r.result)}. ${src}.`;
 }
 
@@ -66,7 +66,7 @@ function TryAllButton() {
   const canTry = ready && !!run && courses.length > 0 && !batch?.running;
   return (
     <span className="try-all">
-      <Tip text={`One try on each saved course, exactly as it is, with the generation on screen. The results go on the tiles.${batch && batch.generation !== null ? ` These are from generation ${batch.generation}.` : ""}`}>
+      <Tip text={`One try on each saved course, exactly as it is, with the brain on screen. The results go on the tiles.${batch && batch.generation !== null ? ` These are from brain ${batch.generation}.` : ""}`}>
         <button type="button" className="pill small quiet" disabled={!canTry} onClick={() => void tryEverySavedCourse()}>
           {batch ? (batch.running ? `Trying ${done}/${batch.rows.length}…` : `Reached ${reached}/${batch.rows.length} · again`) : "Try them all"}
         </button>

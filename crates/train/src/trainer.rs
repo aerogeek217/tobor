@@ -15,6 +15,7 @@ use tobor_model::{
     BodyStats, BrainSnapshot, CourseRole, CourseScore, CourseSpec, EpisodeResult, EvalStats, GenParams,
     GenStats, IoLayout, Issue, IssueTarget, Learner, Randomization, ReinforcementConfig, RobotSpec, SetScore,
     Severity, TrainConfig, has_errors, io_layout, validate_course, validate_robot, validate_train_config,
+    validate_train_config_change,
 };
 use tobor_morph::Morph;
 use tobor_sim::{CourseBlueprint, EpisodeOptions, RobotBlueprint};
@@ -294,6 +295,135 @@ impl Checkpoint {
             _ => self.config.sigma,
         }
     }
+
+    /// This checkpoint with the settings changed to `new`, exactly as
+    /// [`Trainer::set_config`] changes a trainer: restoring the result is
+    /// the same as restoring this one and calling `set_config(new)` (a
+    /// trainer's practised courses aside, which a restore always takes
+    /// from the library). For changing the settings of a run that is not
+    /// training. Refused, with the issues, when `new` is invalid or changes
+    /// a fixed setting (see `tobor_model::validate_train_config_change`).
+    /// Whether the run then has anything to practise on depends on the
+    /// library and is checked when it is resumed (see
+    /// [`check_practice_courses`]).
+    pub fn with_config(&self, new: TrainConfig) -> Result<Checkpoint, TrainError> {
+        check_config_change(&self.config, &new)?;
+        let mut c = self.clone();
+        c.curriculum.set_limits(&new.terrain);
+        if let Some(state) = &c.optimizer {
+            let mut es = OpenAiEs::restore(state.clone()).map_err(|e| TrainError::BadCheckpoint(e.to_string()))?;
+            es.retune(new.population as usize, new.sigma, new.learning_rate, new.weight_decay)
+                .map_err(|e| config_issue(e.to_string()))?;
+            c.optimizer = Some(es.save());
+        }
+        c.config = new;
+        Ok(c)
+    }
+}
+
+/// Refuses `new` as a change of a run's settings `old`: any error of
+/// `tobor_model::validate_train_config_change` (an invalid setting or a
+/// changed fixed one), and optimiser settings the evolution strategy
+/// cannot use. What [`Trainer::set_config`] checks before anything that
+/// depends on the trainer or the library.
+pub fn check_config_change(old: &TrainConfig, new: &TrainConfig) -> Result<(), TrainError> {
+    let issues = validate_train_config_change(old, new);
+    if has_errors(&issues) {
+        return Err(TrainError::InvalidConfig(issues));
+    }
+    if EsConfig::from(new).validate().is_err() {
+        return Err(config_issue("The optimiser settings are unusable.".into()));
+    }
+    Ok(())
+}
+
+/// The practised courses for `config` (see the crate docs): `old`, the
+/// versions kept so far, without the ids `config` no longer practises,
+/// plus the current valid version of every practised course in `library`
+/// (the first valid one in library order when an id repeats). Empty with
+/// `practice_courses = None`.
+fn practised_for(config: &TrainConfig, library: &[CourseSpec], mut old: BTreeMap<String, Practised>) -> BTreeMap<String, Practised> {
+    let Some(ids) = &config.practice_courses else {
+        return BTreeMap::new();
+    };
+    let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    old.retain(|id, _| wanted.contains(id.as_str()));
+    let mut done: HashSet<&str> = HashSet::new();
+    for c in library {
+        let id = c.id.as_str();
+        if !wanted.contains(id) || done.contains(id) {
+            continue;
+        }
+        if old.get(id).is_some_and(|p| p.spec == *c) {
+            done.insert(id);
+            continue;
+        }
+        if has_errors(&validate_course(c)) {
+            continue;
+        }
+        let Ok(bp) = CourseBlueprint::new(c) else {
+            continue;
+        };
+        old.insert(
+            c.id.clone(),
+            Practised {
+                spec: c.clone(),
+                bp,
+            },
+        );
+        done.insert(id);
+    }
+    old
+}
+
+/// The error when a generation would run no course: no generated courses
+/// and none of the practised ones available. `resuming` picks the wording.
+fn no_courses_error(config: &TrainConfig, resuming: bool) -> TrainError {
+    let mut ids: Vec<&str> = Vec::new();
+    for id in config.practice_courses.iter().flatten() {
+        if !ids.contains(&id.as_str()) {
+            ids.push(id);
+        }
+    }
+    let list = ids.join(", ");
+    config_issue(if resuming {
+        format!(
+            "Cannot continue this run: none of the saved courses it practises on ({list}) is in the library and valid any more, and it uses no generated courses. Restore one of those courses to resume it."
+        )
+    } else {
+        format!(
+            "Nothing to practise on: none of the chosen saved courses ({list}) is in the library and valid, and no generated courses are used. Choose a saved course that exists, or use at least one generated course per generation."
+        )
+    })
+}
+
+/// Refuses settings under which a run would have nothing to practise on
+/// with `library`: no generated courses, and none of the chosen saved
+/// courses in the library and valid. What a new run, a resumed run and a
+/// change of settings all require (a running trainer also keeps the last
+/// valid version of a course it already practised, so it may accept what
+/// this refuses).
+pub fn check_practice_courses(config: &TrainConfig, library: &[CourseSpec]) -> Result<(), TrainError> {
+    if config.courses_per_gen > 0 || !practised_for(config, library, BTreeMap::new()).is_empty() {
+        Ok(())
+    } else {
+        Err(no_courses_error(config, false))
+    }
+}
+
+/// New settings for a [`Trainer`], with everything built from them that
+/// can fail, ready to be put in place by [`Trainer::commit_config`].
+pub struct PreparedConfig {
+    config: TrainConfig,
+    engine: Option<PreparedEngine>,
+    validation: Option<Vec<(f32, CourseBlueprint)>>,
+    practised: BTreeMap<String, Practised>,
+    curriculum: Curriculum,
+}
+
+enum PreparedEngine {
+    Evolution(OpenAiEs),
+    Reinforcement(Ppo, ReinforcementConfig),
 }
 
 /// Mean of `exp(log_std)`.
@@ -326,6 +456,7 @@ struct LibEntry {
 
 /// A practised library course (`config.practice_courses = Some(..)`): the
 /// last valid version of it this trainer has seen.
+#[derive(Clone)]
 struct Practised {
     spec: CourseSpec,
     bp: CourseBlueprint,
@@ -739,22 +870,101 @@ impl Trainer {
         if self.config.courses_per_gen > 0 || !self.practised.is_empty() {
             return Ok(());
         }
-        let mut ids: Vec<&str> = Vec::new();
-        for id in self.config.practice_courses.iter().flatten() {
-            if !ids.contains(&id.as_str()) {
-                ids.push(id);
+        Err(no_courses_error(&self.config, resuming))
+    }
+
+    /// Changes the settings the run trains with, from the next generation
+    /// on (see "Changing the settings" in `tobor_model::protocol`). Nothing
+    /// trained is reset: the brain, the optimiser's state, the training age
+    /// and elapsed time stay. The evolution strategy takes the new
+    /// population, σ, learning rate and weight decay
+    /// ([`OpenAiEs::retune`]); the step-by-step learner its new attempts,
+    /// horizon, λ, clip, epochs and minibatch. The curriculum takes the new
+    /// limits and switch ([`Curriculum::set_limits`]). The validation set
+    /// is rebuilt when what shapes it changed; practised and held-out
+    /// courses, time limits, fitness weights, randomisation, tries and
+    /// intervals all follow the new settings, and whether an evaluation's
+    /// validation set is the standard test is decided from them at every
+    /// evaluation. A checkpoint taken afterwards holds the new settings.
+    ///
+    /// Refused, with nothing changed, when `new` is invalid, changes a
+    /// fixed setting (`tobor_model::validate_train_config_change`), or
+    /// leaves nothing to practise on.
+    pub fn set_config(&mut self, new: TrainConfig) -> Result<(), TrainError> {
+        let p = self.prepare_config(new)?;
+        self.commit_config(p);
+        Ok(())
+    }
+
+    /// The fallible half of [`Self::set_config`]: checks `new` and builds
+    /// what it needs, changing nothing.
+    pub fn prepare_config(&self, new: TrainConfig) -> Result<PreparedConfig, TrainError> {
+        check_config_change(&self.config, &new)?;
+        let engine = match (&self.engine, &new.learner) {
+            (Engine::Evolution(es), _) => {
+                let mut es = es.clone();
+                es.retune(new.population as usize, new.sigma, new.learning_rate, new.weight_decay)
+                    .map_err(|e| config_issue(e.to_string()))?;
+                Some(PreparedEngine::Evolution(es))
             }
-        }
-        let list = ids.join(", ");
-        Err(config_issue(if resuming {
-            format!(
-                "Cannot continue this run: none of the saved courses it practises on ({list}) is in the library and valid any more, and it uses no generated courses. Restore one of those courses to resume it."
-            )
+            (Engine::Reinforcement(_), Learner::Reinforcement { settings }) => Some(PreparedEngine::Reinforcement(
+                reinforce::ppo_for(&self.mlp, settings),
+                settings.clone(),
+            )),
+            // `check_config_change` refuses another kind of learner.
+            (Engine::Reinforcement(_), Learner::Evolution) => None,
+        };
+        let scale = self.scale();
+        let params = validation_params_at(scale, &new);
+        let validation = if params == validation_params_at(scale, &self.config) {
+            None
         } else {
-            format!(
-                "Nothing to practise on: none of the chosen saved courses ({list}) is in the library and valid, and no generated courses are used. Choose a saved course that exists, or use at least one generated course per generation."
+            Some(
+                params
+                    .par_iter()
+                    .map(|p| CourseBlueprint::new(&tobor_terrain::generate(p)).map(|bp| (p.difficulty, bp)))
+                    .collect::<Result<Vec<_>, _>>()?,
             )
-        }))
+        };
+        let practised = practised_for(&new, &self.library, self.practised.clone());
+        if new.courses_per_gen == 0 && practised.is_empty() {
+            return Err(no_courses_error(&new, false));
+        }
+        let mut curriculum = self.curriculum.clone();
+        curriculum.set_limits(&new.terrain);
+        Ok(PreparedConfig {
+            config: new,
+            engine,
+            validation,
+            practised,
+            curriculum,
+        })
+    }
+
+    /// Puts settings prepared by [`Self::prepare_config`] of this trainer in
+    /// place (see [`Self::set_config`]).
+    pub fn commit_config(&mut self, p: PreparedConfig) {
+        let PreparedConfig {
+            config,
+            engine,
+            validation,
+            practised,
+            curriculum,
+        } = p;
+        match (engine, &mut self.engine) {
+            (Some(PreparedEngine::Evolution(es)), Engine::Evolution(cur)) => *cur = es,
+            (Some(PreparedEngine::Reinforcement(ppo, settings)), Engine::Reinforcement(r)) => {
+                r.ppo = ppo;
+                r.settings = settings;
+            }
+            _ => {}
+        }
+        if let Some(v) = validation {
+            self.validation = v;
+        }
+        self.practised = practised;
+        self.curriculum = curriculum;
+        self.config = config;
     }
 
     /// Resumes a run from a checkpoint; it continues exactly as the original
@@ -923,35 +1133,8 @@ impl Trainer {
     /// Records the current valid version of every practised course in the
     /// library (the first valid one in library order when an id repeats).
     fn remember_practised(&mut self) {
-        let Some(ids) = &self.config.practice_courses else {
-            return;
-        };
-        let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
-        let mut done: HashSet<&str> = HashSet::new();
-        for c in &self.library {
-            let id = c.id.as_str();
-            if !wanted.contains(id) || done.contains(id) {
-                continue;
-            }
-            if self.practised.get(id).is_some_and(|p| p.spec == *c) {
-                done.insert(id);
-                continue;
-            }
-            if has_errors(&validate_course(c)) {
-                continue;
-            }
-            let Ok(bp) = CourseBlueprint::new(c) else {
-                continue;
-            };
-            self.practised.insert(
-                c.id.clone(),
-                Practised {
-                    spec: c.clone(),
-                    bp,
-                },
-            );
-            done.insert(id);
-        }
+        let old = std::mem::take(&mut self.practised);
+        self.practised = practised_for(&self.config, &self.library, old);
     }
 
     pub fn library(&self) -> &[CourseSpec] {

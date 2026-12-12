@@ -68,4 +68,10 @@ search: SearchRef | null,
  * for a run from before the standard test existed. The one number that
  * is comparable between any two runs.
  */
-benchmark: number | null, };
+benchmark: number | null, 
+/**
+ * How many times new settings have taken hold in this run: the length
+ * of [`RunDetail::config_changes`]. A client that holds the run's
+ * detail reads it again when this differs from the summary it has.
+ */
+settings_changes: number, };

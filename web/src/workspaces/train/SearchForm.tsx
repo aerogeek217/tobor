@@ -33,7 +33,8 @@ export function SearchSettings({
   search: BodySearchConfig;
   onChange(s: BodySearchConfig): void;
   rounds: string;
-  onRounds(text: string): void;
+  /** Left out (a change of the settings of a search that exists): no "Stop after" field. */
+  onRounds?: (text: string) => void;
   /** What "Proportions only" goes back to when nothing else was ticked before it. */
   defaultChanges?: StructureChanges;
 }) {
@@ -101,7 +102,7 @@ export function SearchSettings({
     <div className="body-tune">
       <div className="adv-grid">
         {num("Bodies at once", "How many bodies the search keeps alive, the starting design included. Each has its own brain, so more bodies take longer per round.", "variants", 2, MAX_SEARCH_VARIANTS)}
-        {num("Generations per round", "How much every living body trains in a round before the bodies are compared.", "stage_generations", 1, MAX_STAGE_GENERATIONS, "gens")}
+        {num("Brain generations per round", "How many generations every living body's brain trains in a round before the bodies are compared.", "stage_generations", 1, MAX_STAGE_GENERATIONS, "gens")}
         {num("Protection for a new body", "For this many comparisons a new body cannot be retired, so its brain has time to get used to the changed body.", "grace", 0, MAX_SEARCH_GRACE, "rounds")}
         {num("Tries per course when compared", "When the bodies are compared, every test course is tried this many times: once exactly as it is and the other times with slightly different motor strength, grip and sensor noise. More tries make the comparison fairer.", "tries", 1, MAX_EVAL_TRIES)}
       </div>
@@ -187,6 +188,7 @@ export function SearchSettings({
 
       <div className="adv-grid" style={{ marginTop: 10 }}>
         {num("Extra parts", `How many more parts than the starting design a body may have (${robot.parts.length} now; never more than ${LIMITS.MAX_PARTS}). 0 = never more parts than the design.`, "max_new_parts", 0, LIMITS.MAX_PARTS)}
+        {onRounds && (
         <div className="adv-field">
           <label className="field">
             <span className="label">
@@ -198,6 +200,7 @@ export function SearchSettings({
             </span>
           </label>
         </div>
+        )}
       </div>
     </div>
   );

@@ -8,6 +8,7 @@ import type {
   BodySearchConfig,
   SearchDetail,
   SearchInfo,
+  SearchSettings,
   CourseSpec,
   GenParams,
   Issue,
@@ -77,6 +78,18 @@ export interface Backend {
    * Answers with the search as it now is.
    */
   revertBody(searchId: string, body: number): Promise<SearchDetail>;
+  /**
+   * Change the settings a brain without a search trains with (`PUT /api/runs/{id}/config`),
+   * in any state: they hold from its next generation. Answers with the run as it now is;
+   * 400 carries the issues (a fixed setting changed, or invalid settings), 409 for a body of a search.
+   */
+  changeRunConfig(runId: string, config: TrainConfig): Promise<RunDetail>;
+  /**
+   * Change a search's settings and the training settings of all its bodies
+   * (`PUT /api/searches/{id}/config`), in any state: they hold when the round
+   * in progress ends. Answers with the search as it now is; 400 carries the issues.
+   */
+  changeSearchConfig(searchId: string, settings: SearchSettings): Promise<SearchDetail>;
 }
 
 // ---------------------------------------------------------------------------
@@ -140,6 +153,8 @@ export class HttpBackend implements Backend {
   adoptBody = (searchId: string, body: number, name: string) =>
     this.req<AdoptResponse>("POST", `/searches/${encodeURIComponent(searchId)}/bodies/${body}/adopt`, { name } satisfies AdoptRequest);
   revertBody = (searchId: string, body: number) => this.req<SearchDetail>("POST", `/searches/${encodeURIComponent(searchId)}/bodies/${body}/revert`);
+  changeRunConfig = (runId: string, config: TrainConfig) => this.req<RunDetail>("PUT", `/runs/${encodeURIComponent(runId)}/config`, config);
+  changeSearchConfig = (searchId: string, settings: SearchSettings) => this.req<SearchDetail>("PUT", `/searches/${encodeURIComponent(searchId)}/config`, settings);
 }
 
 // ---------------------------------------------------------------------------
@@ -241,6 +256,8 @@ export class LocalBackend implements Backend {
   deleteSearch = () => serverOnly("Body searches");
   adoptBody = () => serverOnly("Body searches");
   revertBody = () => serverOnly("Body searches");
+  changeRunConfig = () => serverOnly("Training runs");
+  changeSearchConfig = () => serverOnly("Body searches");
 }
 
 /** Probe the server; fall back to the local library if it does not answer. */

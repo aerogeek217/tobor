@@ -91,6 +91,9 @@ impl Worker {
     /// `robot_current` computed now).
     fn run_update(&mut self) {
         self.meta.summary = self.manager.report(self.shared.summary(), &self.meta.robot);
+        // The record holds the newest settings asked for, also before the
+        // trainer has taken them.
+        self.meta.config = lock(&self.shared.config).clone();
         let r = self.dir.write_meta(&self.meta);
         self.log_err("write run.json", r);
         self.send(ServerMsg::RunUpdate {
@@ -113,6 +116,7 @@ impl Worker {
             body_step: self.trainer.checkpoint_body_step(),
             nudges: self.trainer.nudges(),
             reference_scale: self.trainer.reference_scale(),
+            config: self.trainer.config().clone(),
         };
         *lock(&self.shared.champion) = Some(Arc::new(c));
     }
@@ -161,8 +165,6 @@ impl Worker {
             self.run_update();
         }
 
-        let eval_every = self.trainer.config().eval_every.max(1);
-        let checkpoint_every = self.trainer.config().checkpoint_every.max(1);
         let mut paused = false;
         loop {
             // Commands; while paused, block here (no CPU use).
@@ -191,6 +193,7 @@ impl Worker {
                     }
                     Cmd::Pause | Cmd::Unpause => {}
                     Cmd::Library(courses) => self.trainer.set_library(courses),
+                    Cmd::Config(config) => self.take_config(*config),
                     Cmd::Stop(reply) => return self.finish(Some(reply)),
                 }
             }
@@ -208,6 +211,8 @@ impl Worker {
             self.send(ServerMsg::Gen { stats });
 
             let g = self.trainer.generation();
+            let eval_every = self.trainer.config().eval_every.max(1);
+            let checkpoint_every = self.trainer.config().checkpoint_every.max(1);
             let mut changed = false;
             if g.is_multiple_of(eval_every) {
                 self.evaluate();
@@ -219,6 +224,38 @@ impl Worker {
             }
             if changed {
                 self.run_update();
+            }
+        }
+    }
+
+    /// New settings from `PUT /runs/{id}/config`, between generations: the
+    /// trainer takes them and the record says where. Should the trainer
+    /// refuse them (a course they practise left the library since they
+    /// were checked), it goes on with the settings it has, the record says
+    /// those again, and an error goes out.
+    fn take_config(&mut self, config: tobor_model::TrainConfig) {
+        if config == *self.trainer.config() {
+            return;
+        }
+        match self.trainer.set_config(config) {
+            Ok(()) => {
+                self.meta.record_change(self.trainer.generation());
+                lock(&self.shared.summary).settings_changes = self.meta.summary.settings_changes;
+                self.publish_champion();
+                self.run_update();
+            }
+            Err(e) => {
+                // The record goes back to the settings in force, so it
+                // says what the run trains with and it can be resumed.
+                *lock(&self.shared.config) = self.trainer.config().clone();
+                self.run_update();
+                let e = super::train_error(e);
+                eprintln!("tobor-server: run {}: cannot take the new settings: {}", self.shared.id, e.message);
+                self.send(ServerMsg::Error {
+                    message: format!("Run {} goes on with its settings as they were: {}", self.shared.id, e.message),
+                    request_id: None,
+                    issues: e.issues,
+                });
             }
         }
     }

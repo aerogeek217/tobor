@@ -1484,6 +1484,13 @@ input[type="range"] {
   letter-spacing: 0.08em;
   margin-bottom: 3px;
 }
+/* A settings change near the pointer (the dashed line), in the chart's tooltip. */
+.tip-note {
+  white-space: normal;
+  width: 220px;
+  color: var(--text-2);
+  margin-bottom: 4px;
+}
 .tip-row {
   display: grid;
   grid-template-columns: 8px 1fr auto;
@@ -1793,6 +1800,18 @@ input[type="range"] {
 }
 .adv-field .help {
   margin-top: 3px;
+}
+/* A setting that cannot change once training has started (the Settings
+   dialog of a training that exists): shown, off; the reason is its tooltip. */
+.adv-field.locked,
+.field.locked {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.adv-field.locked input,
+.field.locked input,
+.adv-field.locked .scrub {
+  cursor: not-allowed;
 }
 .text-input.invalid {
   border-color: var(--danger);

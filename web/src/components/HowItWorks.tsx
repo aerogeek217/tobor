@@ -31,7 +31,7 @@ export function useHowItWorks() {
 
 export const STEPS: Array<{ n: number; title: string; text: string }> = [
   { n: 1, title: "Train", text: "Pick a robot and train it. Its one brain is saved as it learns." },
-  { n: 2, title: "Watch", text: "Watch any saved generation on any course, even while the brain trains." },
+  { n: 2, title: "Watch", text: "Watch any saved brain on any course, even while it trains." },
   { n: 3, title: "Edit", text: "The pencil opens a robot or course in its editor; New makes one." },
 ];
 
@@ -63,7 +63,7 @@ export function HowItWorks({ onClose }: { onClose(): void }) {
             A <b>brain</b> is a small neural network: sensors in, motors out.
           </li>
           <li>
-            It improves in <b>generations</b>: each one it makes a set of attempts, then learns from every moment of them.
+            It improves in <b>generations</b>: each one it makes a set of attempts, then learns from every moment of them. "Brain 120" is the brain after 120 of them.
           </li>
           <li>
             Every few generations the best brain is tested on <b>new courses</b> it never practised on.

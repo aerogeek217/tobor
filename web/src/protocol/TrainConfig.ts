@@ -9,6 +9,11 @@ import type { TerrainConfig } from "./TerrainConfig";
 /**
  * Everything that defines a training run besides the robot itself.
  * `GET /api/train-defaults` returns `TrainConfig::default()`.
+ *
+ * Most of it can be changed after the run has started (see "Changing the
+ * settings" in [`crate::protocol`]);
+ * [`validate_train_config_change`](crate::validate::validate_train_config_change)
+ * names the settings that are fixed.
  */
 export type TrainConfig = { seed: number, brain: BrainSpec, 
 /**

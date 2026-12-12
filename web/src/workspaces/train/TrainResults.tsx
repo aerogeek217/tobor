@@ -84,7 +84,7 @@ export const EvalTablePanel = memo(function EvalTablePanel({ run }: { run: RunDe
     <Panel
       id="train.eval"
       title="Latest evaluation"
-      meta={ev ? `gen ${ev.generation} · ${tries} ${tries === 1 ? "try" : "tries"} per course` : "not yet"}
+      meta={ev ? `brain ${ev.generation} · ${tries} ${tries === 1 ? "try" : "tries"} per course` : "not yet"}
       tip="The best brain, measured every few generations on courses it never practises on (generated terrain: up to the difficulty reached, every difficulty, and the standard test of 32 courses that scores every brain alike) and on saved courses. Share is the share of all tries that reached the goal; every time and at least once count courses."
     >
       {rows.length === 0 ? (
@@ -149,7 +149,7 @@ export const NewCoursesPanel = memo(function NewCoursesPanel({ run, version, onP
       meta={`of ${n}${data.source === "all" ? " · every difficulty" : ""}`}
       tip="Courses finished out of the standard test's 32 at each evaluation (for brains from before the standard test: the every-difficulty set). The line is the share of tries times the courses; the band runs from courses finished every time to those finished at least once. Click to watch the best brain from that point."
     >
-      <LineChart bare title="New courses over training" series={series} xDomain={xDomain} yDomain={[0, n]} yTicks={[0, n / 2, n]} yFormat={(v) => String(Math.round(v))} version={version} onPick={onPick} empty={<>—</>} />
+      <LineChart bare title="New courses over training" series={series} xDomain={xDomain} yDomain={[0, n]} yTicks={[0, n / 2, n]} yFormat={(v) => String(Math.round(v))} version={version} onPick={onPick} empty={<>—</>} marks={run.config_changes} />
     </Panel>
   );
 });
@@ -169,7 +169,7 @@ export const ByDifficultyPanel = memo(function ByDifficultyPanel({ run }: { run:
     <Panel
       id="train.bins"
       title="By difficulty"
-      meta={bins && ev ? `gen ${ev.generation} · ${per} courses each${tries > 1 ? ` · ${tries} tries` : ""}` : null}
+      meta={bins && ev ? `brain ${ev.generation} · ${per} courses each${tries > 1 ? ` · ${tries} tries` : ""}` : null}
       tip="New generated courses it has never practised on, in four equal bands of difficulty. Bars past the difficulty it has reached are dimmed. With several tries the figure is the share of tries that reached the goal."
     >
       {!bins ? (
@@ -206,7 +206,7 @@ export const PracticeSection = memo(function PracticeSection({ run }: { run: Run
     <Panel
       id="train.practice"
       title="Practice courses"
-      meta={ev ? `gen ${ev.generation}${head && !generated ? ` · ${pct(head.share)}` : ""}` : null}
+      meta={ev ? `brain ${ev.generation}${head && !generated ? ` · ${pct(head.share)}` : ""}` : null}
       tip={`How the best brain does on what it practises on, measured every few generations. Click a saved course to watch it.${triesTip(scores)}`}
     >
       <div className="test-table">
@@ -237,7 +237,7 @@ export const HeldOutSection = memo(function HeldOutSection({ run }: { run: RunDe
     <Panel
       id="train.heldout"
       title="Saved courses not practised on"
-      meta={ev ? `gen ${ev.generation}${head ? ` · ${pct(head.share)}` : ""}` : null}
+      meta={ev ? `brain ${ev.generation}${head ? ` · ${pct(head.share)}` : ""}` : null}
       tip={`Saved courses left unticked when this brain was started: held out to test it. Click one to watch it.${triesTip(courses)}`}
       defaultOpen={false}
     >

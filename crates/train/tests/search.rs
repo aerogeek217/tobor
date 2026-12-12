@@ -1116,3 +1116,281 @@ fn a_held_round_makes_no_child_for_a_body_reverted_to_and_does_not_owe_it_later(
     let variants = search_config().variants as usize;
     assert_eq!(rep.born.len(), variants.saturating_sub(before - rep.retired.len()));
 }
+
+// ---------------------------------------------------------------------------
+// Changing the settings
+// ---------------------------------------------------------------------------
+
+/// Training settings that show in every generation: more individuals and
+/// another course count.
+fn changed_train() -> TrainConfig {
+    let mut c = config(Learner::Evolution);
+    c.population = 12;
+    c.courses_per_gen = 3;
+    c.fitness.finish_bonus += 1.0;
+    c
+}
+
+fn settings(train: TrainConfig, search: BodySearchConfig) -> SearchSettings {
+    SearchSettings { train, search }
+}
+
+/// Trains every body of the round in progress to its end through the
+/// step-by-step interface; returns (body, generation, episodes) of every
+/// generation trained.
+fn train_round(s: &mut Search) -> Vec<(u32, u32, u32)> {
+    let c = AtomicBool::new(false);
+    let mut out = Vec::new();
+    while let Some((id, target)) = s.next_training() {
+        let t = s.trainer_mut(id).unwrap();
+        while t.generation() < target {
+            let g = t.step(&c).unwrap();
+            out.push((id, g.generation, g.episodes));
+        }
+    }
+    out
+}
+
+#[test]
+fn a_change_mid_round_waits_for_the_round_to_end() {
+    let (mut s, _) = run_search(1, 4, Learner::Evolution);
+    let end = s.round_target();
+    assert_eq!(end, s.summary().round_end);
+    let c = AtomicBool::new(false);
+    // The first body trains one generation of the round, then the request.
+    let (first, _) = s.next_training().unwrap();
+    let g = s.trainer_mut(first).unwrap().step(&c).unwrap();
+    let mut search = search_config();
+    search.stage_generations = 3;
+    let new = settings(changed_train(), search.clone());
+    assert!(!s.set_settings(new.clone()).unwrap(), "it waits");
+    assert_eq!(s.pending_settings(), Some(&new));
+    assert_eq!(s.settings(), new);
+    assert_eq!(s.train_config(), &config(Learner::Evolution));
+    assert_eq!(s.round_target(), end, "the round in progress keeps its length");
+    // Every body of this round trains the same generations with the old
+    // settings, before and after the request alike.
+    let mut gens = vec![(first, g.generation, g.episodes)];
+    gens.extend(train_round(&mut s));
+    let old_episodes = 9 * 2;
+    assert!(gens.iter().all(|x| x.2 == old_episodes), "{gens:?}");
+    for id in s.living() {
+        assert_eq!(s.trainer(id).unwrap().generation(), end);
+        assert_eq!(s.trainer(id).unwrap().config(), &config(Learner::Evolution));
+    }
+    let rep = s.finish_round();
+    assert!(rep.settings_changed);
+    assert_eq!(rep.settings_refused, None);
+    assert_eq!(s.pending_settings(), None);
+    assert_eq!(s.summary().config, search);
+    assert_eq!(s.train_config(), &new.train);
+    // The next round has the new length, and every living body, the new
+    // ones included, trains with the new settings.
+    assert_eq!(s.round_target(), end + 3);
+    for id in s.living() {
+        assert_eq!(s.trainer(id).unwrap().config(), &new.train, "body {id}");
+    }
+    let gens = train_round(&mut s);
+    assert!(gens.iter().all(|x| x.2 == 13 * 3), "{gens:?}");
+    for id in s.living() {
+        let n = gens.iter().filter(|x| x.0 == id).count();
+        assert_eq!(n, 3, "body {id}");
+    }
+}
+
+#[test]
+fn a_change_between_rounds_holds_at_once() {
+    let (mut s, _) = run_search(1, 4, Learner::Evolution);
+    let start = s.round_target() - search_config().stage_generations;
+    let mut search = search_config();
+    search.stage_generations = 1;
+    let new = settings(changed_train(), search.clone());
+    assert!(s.set_settings(new.clone()).unwrap(), "it holds at once");
+    assert_eq!(s.pending_settings(), None);
+    assert_eq!(s.round_target(), start + 1, "the round in progress has the new length");
+    assert_eq!(s.summary().round_end, start + 1);
+    assert_eq!(s.summary().config, search);
+    for id in s.living() {
+        assert_eq!(s.trainer(id).unwrap().config(), &new.train);
+    }
+    let gens = train_round(&mut s);
+    assert!(gens.iter().all(|x| x.2 == 13 * 3 && x.1 == start + 1));
+    let rep = s.finish_round();
+    assert!(!rep.settings_changed);
+    // A new search takes settings at once too.
+    let mut fresh = Search::new("n", robot("rover"), config(Learner::Evolution), search_config(), vec![], test_mutate).unwrap();
+    assert!(fresh.set_settings(settings(changed_train(), search_config())).unwrap());
+    // A fixed setting is refused, with nothing changed.
+    let before = fresh.checkpoint();
+    let mut bad = changed_train();
+    bad.seed += 1;
+    assert!(matches!(fresh.set_settings(settings(bad, search_config())), Err(TrainError::InvalidConfig(_))));
+    let mut bad_search = search_config();
+    bad_search.variants = 0;
+    assert!(fresh.set_settings(settings(changed_train(), bad_search)).is_err());
+    assert_eq!(fresh.checkpoint(), before);
+}
+
+#[test]
+fn a_change_back_to_the_settings_in_force_clears_what_waits() {
+    let (mut s, _) = run_search(1, 4, Learner::Evolution);
+    let (id, _) = s.next_training().unwrap();
+    s.trainer_mut(id).unwrap().step(&AtomicBool::new(false)).unwrap();
+    assert!(!s.set_settings(settings(changed_train(), search_config())).unwrap());
+    assert!(s.pending_settings().is_some());
+    assert!(!s.set_settings(settings(config(Learner::Evolution), search_config())).unwrap());
+    assert_eq!(s.pending_settings(), None);
+    train_round(&mut s);
+    assert!(!s.finish_round().settings_changed);
+}
+
+#[test]
+fn fewer_variants_retire_nobody_by_themselves_and_more_are_filled() {
+    let (mut s, _) = run_search(2, 4, Learner::Evolution);
+    let living = s.living();
+    assert_eq!(living.len(), 4);
+    let mut fewer = search_config();
+    fewer.variants = 2;
+    s.set_settings(settings(config(Learner::Evolution), fewer)).unwrap();
+    assert_eq!(s.living(), living, "nobody is retired by the change itself");
+    train_round(&mut s);
+    let rep = s.finish_round();
+    // The retire step keeps the best ceil(2 / 2) and the protected bodies;
+    // the breed step fills nothing beyond 2.
+    let keep = 1;
+    for (id, _) in rep.ranked.iter().skip(keep) {
+        let protected = *id == 0 || s.summary().variants[*id as usize].scores.len() as u32 <= search_config().grace;
+        assert_eq!(rep.retired.contains(id), !protected, "body {id}");
+    }
+    let survivors = s.living().len() - rep.born.len();
+    assert!(!rep.retired.is_empty());
+    assert_eq!(rep.born.len(), 2usize.saturating_sub(survivors));
+
+    let mut more = search_config();
+    more.variants = 6;
+    s.set_settings(settings(config(Learner::Evolution), more)).unwrap();
+    train_round(&mut s);
+    let rep = s.finish_round();
+    assert!(!rep.born.is_empty());
+    assert_eq!(s.living().len(), 6);
+}
+
+#[test]
+fn a_held_search_takes_new_settings_at_the_end_of_its_round() {
+    let (mut s, _) = run_search(1, 4, Learner::Evolution);
+    s.set_evolving(false);
+    let (id, _) = s.next_training().unwrap();
+    s.trainer_mut(id).unwrap().step(&AtomicBool::new(false)).unwrap();
+    let mut search = search_config();
+    search.stage_generations = 3;
+    let new = settings(changed_train(), search);
+    assert!(!s.set_settings(new.clone()).unwrap());
+    let living = s.living();
+    let end = s.round_target();
+    train_round(&mut s);
+    let rep = s.finish_round();
+    assert!(rep.settings_changed && rep.retired.is_empty() && rep.born.is_empty());
+    assert_eq!(s.living(), living);
+    assert_eq!(s.round_target(), end + 3);
+    for id in s.living() {
+        assert_eq!(s.trainer(id).unwrap().config(), &new.train);
+    }
+}
+
+#[test]
+fn a_waiting_change_saves_and_resumes_exactly_mid_round_too() {
+    let mut search = search_config();
+    search.stage_generations = 3;
+    let new = settings(changed_train(), search);
+    let c = AtomicBool::new(false);
+    let request = |s: &mut Search| {
+        let (id, _) = s.next_training().unwrap();
+        s.trainer_mut(id).unwrap().step(&c).unwrap();
+        assert!(!s.set_settings(new.clone()).unwrap());
+    };
+    let reload = |s: &Search| {
+        let json = serde_json::to_string(&s.checkpoint()).unwrap();
+        Search::restore(serde_json::from_str(&json).unwrap(), vec![], test_mutate).unwrap()
+    };
+    // Uninterrupted: a round, the request one generation into the next,
+    // then two rounds.
+    let (mut whole, _) = run_search(1, 4, Learner::Evolution);
+    request(&mut whole);
+    for _ in 0..2 {
+        whole.round(&c, &mut |_, _, _| {}).unwrap();
+    }
+    // Saved right after the request, and again in the middle of the round
+    // that follows.
+    let (mut s, _) = run_search(1, 4, Learner::Evolution);
+    request(&mut s);
+    let mut s = reload(&s);
+    assert_eq!(s.pending_settings(), Some(&new));
+    s.round(&c, &mut |_, _, _| {}).unwrap();
+    let (id, _) = s.next_training().unwrap();
+    s.trainer_mut(id).unwrap().step(&c).unwrap();
+    let mut r = reload(&s);
+    r.round(&c, &mut |_, _, _| {}).unwrap();
+    assert_eq!(r.summary(), whole.summary());
+    assert_eq!(brains(&r), brains(&whole));
+    assert_eq!(r.train_config(), &new.train);
+}
+
+#[test]
+fn a_search_saved_before_round_end_restores_where_its_round_ends() {
+    let (s, _) = run_search(2, 4, Learner::Evolution);
+    let mut v = serde_json::to_value(s.checkpoint()).unwrap();
+    v["summary"].as_object_mut().unwrap().remove("round_end");
+    let old: SearchCheckpoint = serde_json::from_value(v).unwrap();
+    assert_eq!(old.summary().round_end, 0);
+    assert_eq!(tobor_train::search::round_end_of(old.summary()), 3 * search_config().stage_generations);
+    let r = Search::restore(old, vec![], test_mutate).unwrap();
+    assert_eq!(r.round_target(), 3 * search_config().stage_generations);
+    assert_eq!(r.summary(), s.summary());
+}
+
+#[test]
+fn a_revived_body_takes_the_searchs_settings() {
+    let (mut s, saved) = run_saving(3);
+    let x = a_retired_body(&s);
+    assert_eq!(saved[&x].config(), &config(Learner::Evolution), "a retired body keeps its settings");
+    assert!(s.set_settings(settings(changed_train(), search_config())).unwrap());
+    assert!(s.trainer(x).is_none());
+    s.revert(x, Some(saved[&x].clone())).unwrap();
+    let t = s.trainer(x).unwrap();
+    assert_eq!(t.config(), &changed_train());
+    assert_eq!(t.champion(), saved[&x].brain());
+    assert_eq!(t.generation(), saved[&x].generation());
+}
+
+#[test]
+fn the_round_in_progress_is_compared_with_its_old_tries() {
+    let c = AtomicBool::new(false);
+    let (mut a, _) = run_search(1, 4, Learner::Evolution);
+    let (mut b, _) = run_search(1, 4, Learner::Evolution);
+    let (id, _) = b.next_training().unwrap();
+    b.trainer_mut(id).unwrap().step(&c).unwrap();
+    let mut more = search_config();
+    more.tries = 5;
+    assert!(!b.set_settings(settings(config(Learner::Evolution), more.clone())).unwrap());
+    a.round(&c, &mut |_, _, _| {}).unwrap();
+    b.round(&c, &mut |_, _, _| {}).unwrap();
+    // Scores and the retire and breed steps of that round as without the
+    // change (the tree differs only in its settings).
+    let mut sa = a.summary().clone();
+    sa.config = more.clone();
+    assert_eq!(b.summary(), &sa);
+    // The next comparison uses the new tries.
+    a.round(&c, &mut |_, _, _| {}).unwrap();
+    b.round(&c, &mut |_, _, _| {}).unwrap();
+    let round = b.summary().round;
+    let mut seen = 0;
+    for id in b.living() {
+        let t = b.trainer(id).unwrap();
+        let Some(last) = b.summary().variants[id as usize].scores.last() else { continue };
+        if last.round == round {
+            assert_eq!(last.score, t.validation_score(5), "body {id}");
+            seen += 1;
+        }
+    }
+    assert!(seen > 0);
+}

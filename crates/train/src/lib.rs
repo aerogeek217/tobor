@@ -83,6 +83,16 @@
 //! generation count); [`search`] is the search loop over bodies and
 //! [`search_page`] its HTML page.
 //!
+//! # Changing the settings
+//!
+//! [`Trainer::set_config`] changes a run's settings from its next
+//! generation, except those `tobor_model::validate_train_config_change`
+//! fixes; nothing trained is reset (see its docs). [`Checkpoint::with_config`]
+//! does the same to a saved run, so a run changed while stopped resumes as
+//! one changed while training. A practised course the old settings did not
+//! practise is taken from the library, one they did keeps the version the
+//! trainer has.
+//!
 //! # Evaluation
 //!
 //! [`Trainer::evaluate`] tries every course it scores `config.eval_tries`
@@ -115,8 +125,9 @@ mod trainer;
 pub use curriculum::Curriculum;
 pub use replay::{MAX_SWARM, ReplayBody, ReplayData, ReplayRequest, replay};
 pub use trainer::{
-    BODY_STEP, Checkpoint, EvalTries, LIBRARY_COURSES_PER_GEN, NON_FINITE_FITNESS_FLOOR, Trainer, TryCourse,
-    VALIDATION_BINS, VALIDATION_COURSES, benchmark_params, difficulty_bin, eval_try_options, set_score,
+    BODY_STEP, Checkpoint, EvalTries, LIBRARY_COURSES_PER_GEN, NON_FINITE_FITNESS_FLOOR, PreparedConfig, Trainer,
+    TryCourse, VALIDATION_BINS, VALIDATION_COURSES, benchmark_params, check_config_change, check_practice_courses, difficulty_bin,
+    eval_try_options, set_score,
     trained_validation_indices, validation_is_benchmark, validation_params, validation_params_at,
 };
 

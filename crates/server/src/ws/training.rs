@@ -269,7 +269,7 @@ fn compute(
     let src = match live {
         Some((shared, Some(champ))) => Source {
             robot: shared.robot.clone(),
-            config: shared.config.clone(),
+            config: champ.config.clone(),
             brain: champ.brain.clone(),
             sigma: champ.sigma,
             generation: champ.generation,

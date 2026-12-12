@@ -12,6 +12,13 @@
 //! Every summary the server reports (REST list and detail, `Hello`,
 //! `RunUpdate`) goes through [`RunManager::report`], which computes
 //! `RunSummary::robot_current` against the robot library at that moment.
+//!
+//! New settings (`PUT /runs/{id}/config`, [`RunManager::set_config`]) are
+//! held in the run's record (`RunMeta::config`), which wins over a
+//! checkpoint's settings when the run is resumed. The active run's worker
+//! gets them through its command channel between generations and keeps the
+//! newest asked for in [`Shared::config`]; a stopped run has its record and
+//! then its newest checkpoint written at once.
 
 pub mod storage;
 mod worker;
@@ -23,7 +30,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex, MutexGuard};
-use storage::{RunDir, RunMeta, latest_benchmark, latest_champion_completion, latest_completions};
+use storage::{RunDir, RunMeta, latest_benchmark, latest_champion_completion, latest_completions, now_unix};
 use tobor_model::{
     BrainSnapshot, CourseSpec, Issue, RobotSpec, RunDetail, RunStatus, RunSummary, Severity,
     ServerMsg, TrainConfig,
@@ -100,13 +107,17 @@ pub struct LiveChampion {
     pub nudges: Option<Vec<f32>>,
     /// The scale the run is pinned to (`Trainer::reference_scale`).
     pub reference_scale: Option<f32>,
+    /// The settings the champion was trained with.
+    pub config: TrainConfig,
 }
 
 /// State of the active run shared between its thread and the server.
 pub struct Shared {
     pub id: String,
     pub robot: RobotSpec,
-    pub config: TrainConfig,
+    /// The newest settings asked for (`RunDetail::config`); the trainer
+    /// takes them at its next generation boundary.
+    pub config: Mutex<TrainConfig>,
     pub summary: Mutex<RunSummary>,
     pub champion: Mutex<Option<Arc<LiveChampion>>>,
     /// Set to abandon the generation in flight (pause, stop).
@@ -129,6 +140,19 @@ enum Cmd {
     /// Stop, write a final checkpoint, free the slot, then reply.
     Stop(oneshot::Sender<()>),
     Library(Vec<CourseSpec>),
+    /// New settings, from the next generation.
+    Config(Box<TrainConfig>),
+}
+
+/// Why [`RunManager::set_config`] refused.
+#[derive(Debug)]
+pub enum ConfigError {
+    /// No such run.
+    Unknown(OpError),
+    /// The run is a body of a body search: its search's settings change it.
+    Search(OpError),
+    /// Invalid settings, a fixed setting changed, or storage.
+    Refused(OpError),
 }
 
 /// Handle to the run currently training or paused.
@@ -170,13 +194,6 @@ pub struct RunManager {
     /// The body search that is running or paused, if any (one thing trains
     /// at a time: see [`crate::searches`]).
     search: Mutex<Option<String>>,
-}
-
-fn now_unix() -> f64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0)
 }
 
 async fn blocking<T: Send + 'static>(
@@ -446,7 +463,7 @@ impl RunManager {
         let shared = Arc::new(Shared {
             id: meta.summary.id.clone(),
             robot: meta.robot.clone(),
-            config: meta.config.clone(),
+            config: Mutex::new(meta.config.clone()),
             summary: Mutex::new(meta.summary.clone()),
             champion: Mutex::new(None),
             cancel: AtomicBool::new(false),
@@ -517,12 +534,14 @@ impl RunManager {
                 tunes_body: config.body.is_some(),
                 search: None,
                 benchmark: None,
+                settings_changes: 0,
             };
             let meta = RunMeta {
                 summary,
                 layout: trainer.layout().clone(),
                 config,
                 robot,
+                config_changes: Vec::new(),
             };
             let dir = RunDir::new(&runs_dir, &id);
             dir.create(&meta)?;
@@ -559,8 +578,15 @@ impl RunManager {
                 .latest_checkpoint()?
                 .ok_or_else(|| OpError::new("This run has no checkpoint to resume from."))?;
             let generation = cp.generation();
-            let trainer = Trainer::restore(cp, library).map_err(train_error)?;
+            let mut trainer = Trainer::restore(cp, library).map_err(train_error)?;
             dir.truncate_history(generation)?;
+            meta.truncate_changes(generation);
+            // The record's settings win: they may be newer than the
+            // checkpoint's.
+            if *trainer.config() != meta.config {
+                trainer.set_config(meta.config.clone()).map_err(train_error)?;
+                meta.record_change(generation);
+            }
             let (gens, evals) = dir.history_split()?;
             let (v, t) = latest_completions(&evals);
             let s = &mut meta.summary;
@@ -755,6 +781,10 @@ impl RunManager {
         let meta = dir.read_meta()?;
         let (gens, evals) = dir.history_split()?;
         let checkpoints = dir.checkpoints()?;
+        let config = match self.active_shared().filter(|s| s.id == id) {
+            Some(s) => lock(&s.config).clone(),
+            None => meta.config,
+        };
         let summary = match live {
             Some(s) => s,
             None => {
@@ -765,7 +795,7 @@ impl RunManager {
         };
         // The newest champion body: the live champion's while this run is
         // active (training or paused), otherwise its last checkpoint's.
-        let body = if meta.config.body.is_none() {
+        let body = if config.body.is_none() {
             None
         } else {
             let live_body = self
@@ -779,14 +809,88 @@ impl RunManager {
         };
         Ok(Some(RunDetail {
             summary: self.report(summary, &meta.robot),
-            config: meta.config,
+            config,
             robot: meta.robot,
             body,
             layout: meta.layout,
             gens,
             evals,
             checkpoints,
+            config_changes: meta.config_changes,
         }))
+    }
+
+    /// `PUT /runs/{id}/config`: the settings run `id` trains with from now
+    /// on (see "Changing the settings" in `tobor_model::protocol`), checked
+    /// against its record (`tobor_train::check_config_change`) and against
+    /// `library` (something to practise on). The active run's worker takes
+    /// them at its next generation boundary and records where
+    /// (`RunMeta::config_changes`); a stopped run has its record written,
+    /// then its newest checkpoint, at once. Then `RunUpdate` goes out.
+    /// Returns the detail as it now is, `config` the new settings.
+    pub async fn set_config(
+        self: &Arc<Self>,
+        id: &str,
+        new: TrainConfig,
+        library: Vec<CourseSpec>,
+    ) -> Result<RunDetail, ConfigError> {
+        let _l = self.lifecycle.lock().await;
+        let dir = self.known_dir(id).map_err(ConfigError::Unknown)?;
+        let me = self.clone();
+        let id = id.to_string();
+        tokio::task::spawn_blocking(move || -> Result<RunDetail, ConfigError> {
+            let refused = |e: OpError| ConfigError::Refused(e);
+            let mut meta = dir.read_meta().map_err(|e| refused(e.into()))?;
+            if let Some(r) = &meta.summary.search {
+                return Err(ConfigError::Search(OpError::new(format!(
+                    "Run {id} is body {} of body search {}: change the body search's settings instead.",
+                    r.body, r.search
+                ))));
+            }
+            tobor_train::check_config_change(&meta.config, &new).map_err(|e| refused(train_error(e)))?;
+            tobor_train::check_practice_courses(&new, &library).map_err(|e| refused(train_error(e)))?;
+            let handed = {
+                let g = lock(&me.active);
+                match g.as_ref().filter(|a| a.shared.id == id) {
+                    Some(a) => {
+                        *lock(&a.shared.config) = new.clone();
+                        if let Some(cmd) = &a.cmd {
+                            let _ = cmd.send(Cmd::Config(Box::new(new.clone())));
+                        }
+                        true
+                    }
+                    None => false,
+                }
+            };
+            if handed {
+                if let Some(run) = me.active_report() {
+                    let _ = me.broadcast.send(Broadcast::Msg(Arc::new(ServerMsg::RunUpdate { run })));
+                }
+            } else if new != meta.config {
+                // Record first: its settings win when the run is resumed.
+                let cp = dir.latest_checkpoint().map_err(|e| refused(e.into()))?;
+                let changed = match &cp {
+                    Some(cp) => Some(cp.with_config(new.clone()).map_err(|e| refused(train_error(e)))?),
+                    None => None,
+                };
+                meta.config = new;
+                if let Some(cp) = &changed {
+                    meta.record_change(cp.generation());
+                }
+                dir.write_meta(&meta).map_err(|e| refused(e.into()))?;
+                if let Some(cp) = &changed {
+                    dir.write_checkpoint(cp).map_err(|e| refused(e.into()))?;
+                }
+                me.announce(&meta);
+            } else {
+                me.announce(&meta);
+            }
+            me.detail(&id)
+                .map_err(|e| refused(e.into()))?
+                .ok_or_else(|| ConfigError::Unknown(OpError::new(format!("No run with id \"{id}\"."))))
+        })
+        .await
+        .unwrap_or_else(|e| Err(ConfigError::Refused(OpError::new(format!("Internal error: {e}")))))
     }
 
     /// Deletes a stopped ordinary run. `Ok(false)` if unknown; `Err` if it
@@ -922,6 +1026,9 @@ fn recover(dir: &RunDir) -> io::Result<()> {
     let cp = dir.latest_checkpoint()?;
     let generation = cp.as_ref().map(|c| c.generation()).unwrap_or(0);
     dir.truncate_history(generation)?;
+    // A change recorded after the checkpoint is recorded again, at the
+    // checkpoint, when the record's settings take hold at the resume.
+    meta.truncate_changes(generation);
     let (gens, evals) = dir.history_split()?;
     let (v, t) = latest_completions(&evals);
     let s = &mut meta.summary;

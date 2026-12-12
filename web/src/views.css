@@ -80,8 +80,12 @@
   position: absolute;
   top: 16px;
   left: 16px;
+  /* Bounded by the arena, so in a narrow window the chips take a second
+     line and none is cut off. */
+  right: 16px;
   z-index: 3;
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   pointer-events: none;
 }
@@ -118,9 +122,88 @@
    newest shows a green dot and "newest"; holding shows a pause mark,
    "held" and a yellow outline. */
 /* The timeline opens from the chips' left edge, inside the arena card. */
-.play-chips .gen-pk {
+.play-chips .gen-pk,
+.play-chips .body-pk {
   pointer-events: auto;
   position: static;
+}
+/* The body chip (a robot with a body search): the body on screen, its
+   picture and name; opens the living bodies, as the robot picker's rows. */
+.body-pk .pk-btn {
+  height: 34px;
+  max-width: 220px;
+  padding: 0 10px 0 6px;
+  gap: 6px;
+  border-radius: 17px;
+  background: rgba(15, 18, 21, 0.85);
+  font: 700 14px var(--ui);
+}
+/* The picture keeps a small fixed place, so the name is never squeezed out. */
+.body-pk .pk-btn .body-pic,
+.body-pop .body-pic {
+  flex: none;
+  width: 40px;
+  height: 24px;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  pointer-events: none;
+}
+.body-pop .body-pic {
+  width: 52px;
+  height: 32px;
+}
+.body-pk .pk-btn .pk-name {
+  white-space: nowrap;
+}
+.pk-pop.body-pop {
+  width: min(400px, calc(100vw - 340px));
+  min-width: 300px;
+  max-height: calc(100vh - 260px);
+}
+.body-pop .pk-main {
+  gap: 10px;
+  padding: 4px 8px 4px 4px;
+}
+.body-pop .bc-badge {
+  flex: none;
+}
+.body-pop .st-fig {
+  min-width: 40px;
+}
+.pk-follow {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 40px;
+  padding: 0 12px;
+  border: 2px dashed var(--dashed);
+  border-radius: 16px;
+  background: transparent;
+  color: var(--text);
+  font: 700 14px var(--ui);
+  cursor: pointer;
+  text-align: left;
+}
+.pk-follow:hover,
+.pk-follow:focus-visible {
+  background: var(--panel-2);
+  border-color: var(--accent);
+}
+.pk-follow .follow-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--green);
+  flex: none;
+}
+.pk-follow .mono {
+  margin-left: auto;
+  color: var(--text-2);
+  font: 500 13px var(--mono);
+}
+.body-pop-note {
+  font-size: 13px;
 }
 .play-course {
   pointer-events: auto;
@@ -347,9 +430,17 @@
   height: 18px;
 }
 .play-pair {
-  display: grid;
-  grid-template-columns: 1fr auto;
+  display: flex;
+  flex-wrap: wrap;
   gap: 8px;
+}
+.play-pair > .big-btn {
+  flex: 1 1 110px;
+  min-width: 0;
+}
+/* Settings: quiet, on a line of its own under the pair, as wide as the column. */
+.play-pair .play-settings {
+  flex: 1 1 100%;
 }
 .big-pill {
   height: 46px;

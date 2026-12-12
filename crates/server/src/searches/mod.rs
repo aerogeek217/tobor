@@ -25,6 +25,16 @@
 //! `state.json` follows it. A running search reads it from its shared info
 //! right before each round is finished.
 //!
+//! The settings a search goes on with (`PUT /searches/{id}/config`,
+//! [`SearchManager::set_settings`]) are held the same way: the record's
+//! `SearchMeta::config` and `SearchMeta::search` are the newest asked for
+//! and win over `state.json` at a resume and a revert. A running search's
+//! thread gets them from [`SearchShared::settings`] between generations and
+//! hands them to `Search::set_settings`, which decides when they take hold;
+//! a stopped search has the record and then `state.json` written at once.
+//! When training settings take hold for a living body, its run's record
+//! gets them and the generation ([`hand_to_runs`]).
+//!
 //! Start-up repairs delete trained data only on positive evidence:
 //!
 //! - Discard ([`SearchManager::delete`]) keeps body 0's run as an ordinary
@@ -55,7 +65,7 @@
 pub mod storage;
 mod worker;
 
-use crate::runs::storage::{HistoryEntry, RunDir, RunMeta, latest_benchmark, latest_champion_completion, latest_completions, new_run_id};
+use crate::runs::storage::{HistoryEntry, RunDir, RunMeta, latest_benchmark, latest_champion_completion, latest_completions, new_run_id, now_unix};
 use crate::runs::{OpError, RunManager, lock, same_body, train_error};
 use crate::state::Broadcast;
 use crate::store::{Library, check_id};
@@ -67,18 +77,12 @@ use std::sync::{Arc, Mutex};
 use storage::{BodyRun, SearchDir, SearchMeta};
 use tobor_model::{
     AdoptResponse, BodySearchConfig, BodySearchSummary, CourseSpec, RobotSpec, RunStatus, RunSummary, SearchBody,
-    SearchDetail, SearchInfo, SearchRef, ServerMsg, TrainConfig, has_errors, validate_robot,
+    SearchDetail, SearchInfo, SearchRef, SearchSettings, ServerMsg, Severity, TrainConfig, has_errors,
+    validate_body_search, validate_robot,
 };
 use tobor_train::Trainer;
-use tobor_train::search::{DEFAULT_MUTATE, Search, body_run_id};
+use tobor_train::search::{DEFAULT_MUTATE, Search, body_run_id, round_end_of};
 use tokio::sync::{broadcast, oneshot};
-
-pub(crate) fn now_unix() -> f64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0)
-}
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, OpError> + Send + 'static) -> Result<T, OpError> {
     tokio::task::spawn_blocking(f)
@@ -121,6 +125,9 @@ pub(crate) fn fill_info(info: &mut SearchInfo, summary: &BodySearchSummary) {
 pub struct SearchShared {
     pub id: String,
     pub info: Mutex<SearchInfo>,
+    /// The newest settings asked for: the search's thread hands them to the
+    /// search between generations.
+    pub settings: Mutex<SearchSettings>,
     /// Set to abandon the generation in flight (pause, stop).
     pub cancel: AtomicBool,
 }
@@ -133,6 +140,20 @@ enum Cmd {
     /// `SearchShared::info.evolving` changed: hand it to the search and
     /// write the record.
     Evolve,
+    /// `SearchShared::settings` changed: hand them to the search and write
+    /// the record.
+    Settings,
+}
+
+/// Why [`SearchManager::set_settings`] refused.
+#[derive(Debug)]
+pub enum SettingsError {
+    /// No such search.
+    Unknown(OpError),
+    /// The search is being discarded.
+    Discarding(OpError),
+    /// Invalid settings, a fixed setting changed, or storage.
+    Refused(OpError),
 }
 
 struct ActiveSearch {
@@ -146,10 +167,11 @@ pub struct SearchManager {
     library: Arc<Library>,
     broadcast: broadcast::Sender<Broadcast>,
     active: Mutex<Option<ActiveSearch>>,
-    /// Held while `SearchEvolve` decides whether a search is active and
-    /// hands it the value, and while a search's thread writes its last
-    /// value and leaves: a value is either handed to a thread that will
-    /// still write it, or written as for a stopped search.
+    /// Held while `SearchEvolve` or a change of settings decides whether a
+    /// search is active and hands it the value, and while a search's
+    /// thread writes its last values and leaves: a value is either handed
+    /// to a thread that will still write it, or written as for a stopped
+    /// search.
     evolve: Mutex<()>,
 }
 
@@ -187,12 +209,14 @@ pub(crate) fn create_body_run(
             body: variant,
         }),
         benchmark: e.benchmark.as_ref().map(|b| b.completion),
+        settings_changes: 0,
     };
     let mut meta = RunMeta {
         summary: summary.clone(),
         config: trainer.config().clone(),
         robot: robot.clone(),
         layout: trainer.layout().clone(),
+        config_changes: Vec::new(),
     };
     if dir.dir.exists() {
         // Left over from a crash before the search recorded the body.
@@ -330,9 +354,15 @@ impl SearchManager {
         }
         let meta = d.read_meta()?;
         let state = d.read_state()?;
-        let info = match self.active_shared() {
-            Some(s) if s.id == id => lock(&s.info).clone(),
-            _ => meta.info.clone(),
+        let (info, settings) = match self.active_shared() {
+            Some(s) if s.id == id => (lock(&s.info).clone(), lock(&s.settings).clone()),
+            _ => (
+                meta.info.clone(),
+                SearchSettings {
+                    train: meta.config.clone(),
+                    search: meta.search.clone(),
+                },
+            ),
         };
         let removed = |v: u32| state.summary().variants.get(v as usize).is_some_and(|v| v.removed);
         let bodies = state
@@ -352,9 +382,12 @@ impl SearchManager {
         // still hold the one before.
         let mut summary = state.summary().clone();
         summary.evolving = info.evolving;
+        // The same for the settings: the newest asked for.
+        summary.config = settings.search;
+        summary.round_end = round_end_of(&summary);
         Ok(Some(SearchDetail {
             info: self.report(info, &meta.design),
-            config: meta.config,
+            config: settings.train,
             design: meta.design,
             summary,
             bodies,
@@ -380,6 +413,10 @@ impl SearchManager {
         let shared = Arc::new(SearchShared {
             id: meta.info.id.clone(),
             info: Mutex::new(meta.info.clone()),
+            settings: Mutex::new(SearchSettings {
+                train: meta.config.clone(),
+                search: meta.search.clone(),
+            }),
             cancel: AtomicBool::new(false),
         });
         let (tx, rx) = std_mpsc::channel();
@@ -601,12 +638,15 @@ impl SearchManager {
                 "Body search {id} was being discarded when that stopped with an error. Discard it again."
             )));
         }
+        let me = self.clone();
         let (s, dir, meta) = blocking(move || {
             let mut meta = dir.read_meta()?;
             let state = dir.read_state()?;
             let mut s = Search::restore(state, library, DEFAULT_MUTATE).map_err(train_error)?;
-            // The record's value wins: it may be newer than the state's.
+            // The record's values win: they may be newer than the state's.
             s.set_evolving(meta.info.evolving);
+            take_recorded_settings(&meta, &mut s)?;
+            hand_to_runs(&me.runs, &meta, &s, &s.living());
             meta.stop_at_round = rounds.map(|n| s.summary().round + n);
             meta.info.stop_at_round = meta.stop_at_round;
             meta.info.status = RunStatus::Running;
@@ -657,6 +697,7 @@ impl SearchManager {
             let courses = library.courses.list().map_err(|e| refused(e.into()))?;
             let mut s = Search::restore(state, courses, DEFAULT_MUTATE).map_err(|e| refused(train_error(e)))?;
             s.set_evolving(meta.info.evolving);
+            take_recorded_settings(&meta, &mut s).map_err(refused)?;
             // A retired body's saved brain: the checkpoint its run has at
             // the generation it was retired at.
             let revived = if v.retired.is_some() && !v.removed {
@@ -677,6 +718,8 @@ impl SearchManager {
             let removed = s.revert(variant, revived).map_err(|e| refused(train_error(e)))?;
             // From here the revert has happened.
             d.write_state(&s.checkpoint()).map_err(|e| refused(e.into()))?;
+            // A body revived has taken the training settings in force.
+            hand_to_runs(&runs, &meta, &s, &s.living());
             eprintln!(
                 "tobor-server: body search {search_id}: reverted to body {variant}, removing bodies {removed:?}"
             );
@@ -744,6 +787,69 @@ impl SearchManager {
         .await?;
         self.send(info);
         Ok(())
+    }
+
+    /// `PUT /searches/{id}/config`: the settings search `id` and the
+    /// training of its bodies go on with (see "Changing the settings" in
+    /// `tobor_model::protocol`), checked against the record
+    /// (`tobor_train::check_config_change`, `validate_body_search`) and
+    /// `library` (something to practise on). A running or paused search
+    /// gets them through its thread, which hands them to the search between
+    /// generations (the search decides when they take hold) and writes the
+    /// record; a stopped one has them written at once, the record first,
+    /// then `state.json` (and the record of every body that takes them
+    /// now). Either way `SearchUpdate` goes out. Returns the search as it
+    /// now is, reporting the new settings.
+    pub async fn set_settings(
+        self: &Arc<Self>,
+        id: &str,
+        new: SearchSettings,
+        library: Vec<CourseSpec>,
+    ) -> Result<SearchDetail, SettingsError> {
+        let _l = self.runs.lifecycle().await;
+        let d = self.known_dir(id).map_err(SettingsError::Unknown)?;
+        if d.is_discarding() {
+            return Err(SettingsError::Discarding(OpError::new(format!(
+                "Body search {id} was being discarded when that stopped with an error. Discard it again."
+            ))));
+        }
+        let me = self.clone();
+        let id = id.to_string();
+        tokio::task::spawn_blocking(move || -> Result<SearchDetail, SettingsError> {
+            let refused = |e: OpError| SettingsError::Refused(e);
+            let meta = d.read_meta().map_err(|e| refused(e.into()))?;
+            tobor_train::check_config_change(&meta.config, &new.train).map_err(|e| refused(train_error(e)))?;
+            let issues = validate_body_search(&new.search, &new.train);
+            if has_errors(&issues) {
+                return Err(refused(OpError {
+                    message: "The body search's settings are not valid.".into(),
+                    issues: issues.into_iter().filter(|i| i.severity == Severity::Error).collect(),
+                }));
+            }
+            tobor_train::check_practice_courses(&new.train, &library).map_err(|e| refused(train_error(e)))?;
+            let handed = {
+                let _g = lock(&me.evolve);
+                match lock(&me.active).as_ref().filter(|a| a.shared.id == id) {
+                    Some(a) => {
+                        *lock(&a.shared.settings) = new.clone();
+                        let _ = a.cmd.send(Cmd::Settings);
+                        true
+                    }
+                    None => false,
+                }
+            };
+            if !handed {
+                record_settings(&me.runs, &d, &new, library).map_err(refused)?;
+            }
+            let detail = me
+                .detail(&id)
+                .map_err(|e| refused(e.into()))?
+                .ok_or_else(|| SettingsError::Unknown(OpError::new(format!("No body search with id \"{id}\"."))))?;
+            me.send(detail.info.clone());
+            Ok(detail)
+        })
+        .await
+        .unwrap_or_else(|e| Err(SettingsError::Refused(OpError::new(format!("Internal error: {e}")))))
     }
 
     /// Pauses (`pause = true`) or unpauses the active search.
@@ -994,6 +1100,8 @@ impl SearchManager {
                 .filter_map(|e| if let HistoryEntry::Eval(v) = e { Some(v.clone()) } else { None })
                 .collect();
             let (v, t) = latest_completions(&evals);
+            let config_changes: Vec<u32> =
+                src_meta.config_changes.iter().copied().filter(|g| *g <= generation).collect();
             let summary = RunSummary {
                 id: new_id.clone(),
                 robot_id: robot.id.clone(),
@@ -1012,12 +1120,14 @@ impl SearchManager {
                 learner: src_meta.summary.learner,
                 search: None,
                 benchmark: latest_benchmark(&evals, src_meta.summary.benchmark),
+                settings_changes: config_changes.len() as u32,
             };
             let mut new_meta = RunMeta {
                 summary: summary.clone(),
                 config: src_meta.config.clone(),
                 robot: robot.clone(),
                 layout: src_meta.layout.clone(),
+                config_changes,
             };
             dst.create(&new_meta)?;
             for e in &history {
@@ -1053,6 +1163,89 @@ pub(crate) fn record_evolving(d: &SearchDir, on: bool) -> io::Result<SearchMeta>
         d.write_state(&state)?;
     }
     Ok(meta)
+}
+
+/// Writes new settings for a search no thread runs (blocking): the record
+/// first (its settings are the ones a resume uses), then `state.json` with
+/// the settings handed to the search (`Search::set_settings`: at once when
+/// no living body has trained in the round in progress, otherwise they
+/// wait there), then the record of every body that took them. Refused,
+/// with nothing written, when a living body refuses them. A state that
+/// cannot be restored with `library` keeps what it has: the record's
+/// settings take hold when it is resumed.
+pub(crate) fn record_settings(
+    runs: &RunManager,
+    d: &SearchDir,
+    new: &SearchSettings,
+    library: Vec<CourseSpec>,
+) -> Result<(), OpError> {
+    let mut meta = d.read_meta()?;
+    let restored = match d.read_state() {
+        Ok(state) => match Search::restore(state, library, DEFAULT_MUTATE) {
+            Ok(mut s) => {
+                s.set_evolving(meta.info.evolving);
+                s.set_settings(new.clone()).map_err(train_error)?;
+                Some(s)
+            }
+            Err(e) => {
+                eprintln!(
+                    "tobor-server: body search {}: its saved state cannot be opened now ({e}); its new settings are recorded and take hold when it is resumed",
+                    meta.info.id
+                );
+                None
+            }
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    if meta.config != new.train || meta.search != new.search {
+        meta.config = new.train.clone();
+        meta.search = new.search.clone();
+        d.write_meta(&meta)?;
+    }
+    if let Some(s) = restored {
+        d.write_state(&s.checkpoint())?;
+        hand_to_runs(runs, &meta, &s, &s.living());
+    }
+    Ok(())
+}
+
+/// A resume or a revert: the record's settings win over those of the
+/// restored search `s` (`Search::set_settings` decides when they take
+/// hold). The caller hands them to the bodies' runs ([`hand_to_runs`]).
+fn take_recorded_settings(meta: &SearchMeta, s: &mut Search) -> Result<(), OpError> {
+    let want = SearchSettings {
+        train: meta.config.clone(),
+        search: meta.search.clone(),
+    };
+    if s.settings() != want {
+        s.set_settings(want).map_err(train_error)?;
+    }
+    Ok(())
+}
+
+/// For each body of `variants` that lives in `s` and trains with other
+/// settings than its run's record says: the record takes them, and
+/// `RunDetail::config_changes` the body's generation (blocking; failures
+/// are logged). A running search's thread does this itself for the body it
+/// has entered.
+pub(crate) fn hand_to_runs(runs: &RunManager, meta: &SearchMeta, s: &Search, variants: &[u32]) {
+    for &v in variants {
+        let (Some(t), Some(run)) = (s.trainer(v), meta.run_of(v).filter(|r| check_id(r))) else {
+            continue;
+        };
+        let rd = RunDir::new(&runs.runs_dir, run);
+        match rd.read_meta() {
+            Ok(mut m) if m.config != *t.config() => {
+                m.config = t.config().clone();
+                m.record_change(t.generation());
+                let summary = m.summary.clone();
+                runs.publish(&rd, &mut m, summary);
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("tobor-server: body search {}: cannot read run {run}: {e}", meta.info.id),
+        }
+    }
 }
 
 /// Why [`SearchManager::revert`] refused.

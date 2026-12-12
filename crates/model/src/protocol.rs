@@ -18,12 +18,14 @@
 //! | `GET /runs/{id}` | → `RunDetail` |
 //! | `DELETE /runs/{id}` | → 204. This is "Reset brain". For the brain of a robot that has a body search (body 0's run) it deletes the search and every body's run with it; refused while that search is active. Refused for a changed body's run. |
 //! | `POST /runs/{id}/benchmark` | → `RunSummary` with `benchmark` set: scores the run's newest saved brain on the standard test and keeps the result in its summary (its history is not changed). 409 while the run trains: its next evaluation measures it |
+//! | `PUT /runs/{id}/config` | `TrainConfig` → `RunDetail` as it now is: changes the settings a brain trains with (see "Changing the settings" below). 404 unknown run, 409 for a run that is a body of a search (change the search's settings), 400 with the issues when the settings are invalid or change a fixed one |
 //! | `GET /search-defaults` | → `BodySearchConfig` |
 //! | `GET /searches` | → `SearchInfo[]`. A robot has at most one. |
 //! | `GET /searches/{id}` | → `SearchDetail` |
 //! | `DELETE /searches/{id}` | → 204. This is "Discard": the search and the runs of its changed bodies are deleted; body 0's run stays as the robot's brain, an ordinary run again. Adopted copies stay. Refused while the search is active. |
 //! | `POST /searches/{id}/bodies/{body}/adopt` | `AdoptRequest` → `AdoptResponse` (a changed body only; body 0 is refused) |
 //! | `POST /searches/{id}/bodies/{body}/revert` | no body → `SearchDetail` as it now is (a stopped search only; see "Reverting to a body" in [`crate::search`]). 404 unknown search or body, 409 while it runs or is paused, 400 for a body that cannot be reverted to |
+//! | `PUT /searches/{id}/config` | [`SearchSettings`](crate::search::SearchSettings) → `SearchDetail` as it now is: changes the settings of a search and of the training of its bodies (see "Changing the settings" below). 404 unknown search, 409 while it is being discarded, 400 with the issues when the settings are invalid or change a fixed one |
 //!
 //! Errors are a non-2xx status with an [`ApiError`] body.
 //!
@@ -41,6 +43,67 @@
 //! these rules is moved under them when the server starts: every extra
 //! brain gets a robot of its own with the body it was trained on, and so
 //! does a search whose robot has another brain; nothing trained is deleted.
+//!
+//! # Changing the settings
+//!
+//! The settings a training was started with can be changed afterwards, in
+//! every state (stopped, running, paused), without losing anything
+//! trained: `PUT /runs/{id}/config` for a brain without a search,
+//! `PUT /searches/{id}/config` for a search (its own settings and the
+//! training settings of all its bodies together).
+//!
+//! **What can change.** Every setting except those that say what the brain
+//! or its learner *is* ([`validate_train_config_change`](crate::validate::validate_train_config_change)
+//! lists and checks them): the seed, the brain's layers and clock, body
+//! tuning, the kind of learner, and for the step-by-step learner its second
+//! network's layers and its two starting values (step size and nudge size,
+//! which adjust by themselves once training has begun). Every setting of a
+//! search ([`BodySearchConfig`]) can change.
+//!
+//! **When it applies.**
+//!
+//! - A brain without a search: the new settings hold from the next
+//!   generation trained. For a stopped run that is the first generation of
+//!   its next resume.
+//! - A search: **at the end of the round in progress.** That round's
+//!   comparison is made exactly as it would have been: on the test of the
+//!   old training settings, with the old `tries`. Right after it the new
+//!   settings hold: that round's retire and breed steps use the new search
+//!   settings, later comparisons the new `tries`, and the next round
+//!   trains every living body with the new training settings and has the
+//!   new length. So all bodies always train
+//!   the same generations with the same settings (the comparison stays
+//!   honest), and a round in progress keeps its length
+//!   ([`BodySearchSummary::round_end`](crate::search::BodySearchSummary::round_end)).
+//!   When no living body has trained in the round in progress (a new
+//!   search, or one stopped right after a comparison), the new settings
+//!   hold at once, that round's length included.
+//!
+//! **What a change does to the state of training.** Nothing is reset. The
+//! difficulty level stays where it is, moved only as far as needed to lie
+//! within the new `start_difficulty..=max_difficulty` (when that moves it,
+//! its average and its count of generations at the level start again, as
+//! after any change of level). The tests are rebuilt from the new settings,
+//! so when the terrain or the time limits changed, later evaluations are
+//! on other courses than earlier ones:
+//! [`RunDetail::config_changes`](crate::train::RunDetail::config_changes)
+//! says where. A body that is retired keeps the settings it had and takes
+//! the search's when it is revived (a revert).
+//!
+//! **What is reported.** `RunDetail::config`, `SearchDetail::config` and
+//! `BodySearchSummary::config` are the newest settings asked for from the
+//! moment the request is answered, also while a search still finishes its
+//! round with the old ones. The server keeps them with the run or the
+//! search, so they survive a stop and a restart. After a change the server
+//! sends [`ServerMsg::RunUpdate`] for a run and [`ServerMsg::SearchUpdate`]
+//! for a search. The summary in it can be the same as the one before
+//! (settings are not part of a summary): a client that shows settings
+//! reads the detail again whenever one arrives that changes nothing it
+//! holds. When new settings take hold in a run (at once, at its next
+//! generation, or for a search's bodies at the end of their round), its
+//! [`RunSummary::settings_changes`](crate::train::RunSummary::settings_changes)
+//! goes up, in an update that can carry other news as well: a client reads
+//! the run's detail again when that number differs from the one it holds.
 //!
 //! # WebSocket `/ws`
 //!

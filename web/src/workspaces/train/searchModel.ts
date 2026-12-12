@@ -113,6 +113,51 @@ export function bodyToFollow(p: { live: boolean; shown: number | null; info: Pic
   return t;
 }
 
+/** A body's name on Play's body chip: the robot's name for the starting design (it is the robot), else "Body 5". */
+export const bodyChipName = (id: number, robotName: string): string => (id === 0 ? robotName : bodyName(id));
+
+/** A living body as Play's body picker lists it. */
+export interface PickerBody {
+  id: number;
+  /** Its place in the latest comparison ("1st" …); null when it was not in it (a new body). */
+  rank: number | null;
+  /** Its latest score, a share of tries that reached the goal; null before its first comparison. */
+  completion: number | null;
+  best: boolean;
+  training: boolean;
+}
+
+/**
+ * The living bodies in rank order, as Play's body picker lists them: those
+ * in the latest comparison by their place, then those compared earlier (a
+ * body the search was reverted to) by their latest place, then the new ones
+ * by id. Retired and removed bodies are left out (they are in Lab's tree).
+ */
+export function pickerBodies(summary: Pick<BodySearchSummary, "round" | "variants" | "best">, training: number | null): PickerBody[] {
+  const living = inSearch(summary.variants).filter((v) => v.retired === null);
+  const key = (v: BodyVariant) => {
+    const s = latestScore(v);
+    return s ? { round: s.round, rank: s.rank } : null;
+  };
+  const sorted = living.slice().sort((a, b) => {
+    const ka = key(a);
+    const kb = key(b);
+    if (ka && kb) return kb.round - ka.round || ka.rank - kb.rank || a.id - b.id;
+    if (ka || kb) return ka ? -1 : 1;
+    return a.id - b.id;
+  });
+  return sorted.map((v) => {
+    const s = latestScore(v);
+    return {
+      id: v.id,
+      rank: s && s.round === summary.round ? s.rank : null,
+      completion: s ? s.score.completion : null,
+      best: summary.round > 0 && summary.best === v.id,
+      training: training === v.id,
+    };
+  });
+}
+
 /** The round being worked on (rounds completed + 1) while it runs; rounds completed when stopped. */
 export function roundText(s: Pick<SearchInfo, "status" | "round">): string {
   if (s.status === "stopped") return s.round === 0 ? "no round finished yet" : `${s.round} round${s.round === 1 ? "" : "s"} done`;
@@ -305,14 +350,40 @@ export function firstReplacementRound(summary: Pick<BodySearchSummary, "config" 
 // ---------------------------------------------------------------- the round, the line of parents
 
 /**
- * How far a living body is through the round being trained, 0 to 1. Rounds
- * count from where the brain stood when the search began: every body starts
- * round r + 1 at `start + r × stage` (`BodySearchSummary::start_generation`);
- * a new body starts with its parent's brain, at its parent's generation.
+ * Where the round in progress ends: every living body trains to it, then
+ * they are compared (`BodySearchSummary::round_end`, which keeps the round's
+ * length when the setting changes). 0 is data saved before that field:
+ * `start_generation + (round + 1) × stage_generations` then.
  */
-export function roundProgress(generation: number | null, roundsDone: number, stage: number, start: number): number | null {
-  if (generation === null || !(stage > 0)) return null;
-  return Math.max(0, Math.min(1, (generation - start - roundsDone * stage) / stage));
+export function roundEnd(s: Pick<BodySearchSummary, "round" | "start_generation" | "round_end" | "config">): number {
+  if (s.round_end > 0) return s.round_end;
+  return (s.start_generation ?? 0) + (s.round + 1) * s.config.stage_generations;
+}
+
+/**
+ * Where the round in progress began: the training age at the latest
+ * comparison (every body compared then had trained to it), or
+ * `start_generation` before the first. A new body starts there too, with its
+ * parent's brain.
+ */
+export function roundBegan(s: Pick<BodySearchSummary, "round" | "variants" | "start_generation" | "round_end" | "config">): number {
+  if (s.round === 0) return s.start_generation ?? 0;
+  const design = s.variants.find((v) => v.id === 0)?.scores.find((x) => x.round === s.round);
+  if (design) return design.generations;
+  for (const v of s.variants) {
+    const x = v.scores.find((c) => c.round === s.round);
+    if (x) return x.generations;
+  }
+  return Math.max(0, roundEnd(s) - s.config.stage_generations);
+}
+
+/**
+ * How far a living body is through the round being trained, 0 to 1: from
+ * where the round began (`roundBegan`) to where it ends (`roundEnd`).
+ */
+export function roundProgress(generation: number | null, began: number, end: number): number | null {
+  if (generation === null || !(end > began)) return null;
+  return Math.max(0, Math.min(1, (generation - began) / (end - began)));
 }
 
 /** The bodies from the design down to `id`, design first (for "made from …"). */

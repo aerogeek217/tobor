@@ -5,8 +5,10 @@
 //!
 //! # A round ([`Search::round`])
 //!
-//! 1. **Train.** Every living body, in id order, trains
-//!    `stage_generations` generations with the run's `TrainConfig`. Bodies
+//! 1. **Train.** Every living body, in id order, trains to the round's end
+//!    ([`BodySearchSummary::round_end`], [`Search::round_target`]) with the
+//!    run's `TrainConfig`: `stage_generations` generations past the end of
+//!    the round before, the length that held when that round ended. Bodies
 //!    train one after another; each generation uses the whole thread pool
 //!    as an ordinary run does, so the result does not depend on the number
 //!    of threads.
@@ -51,8 +53,8 @@
 //! starts from a saved trainer state instead: body 0 is that trainer,
 //! restored exactly (same run id, generation, curriculum and pinned scale,
 //! if any), and the first changed bodies are bred from it. Rounds count from
-//! its generation ([`BodySearchSummary::start_generation`]): round `r` ends
-//! at `start_generation + r × stage_generations`.
+//! its generation ([`BodySearchSummary::start_generation`]): the first
+//! round ends at `start_generation + stage_generations`.
 //!
 //! # A new body
 //!
@@ -94,13 +96,39 @@
 //! [`BREED_ATTEMPTS`] attempts all fail, its place stays empty as any
 //! place does.
 //!
+//! # Changing the settings ([`Search::set_settings`])
+//!
+//! New training settings and search settings ([`SearchSettings`]) are
+//! checked at once (`tobor_model::validate_train_config_change` against the
+//! settings in force, `validate_body_search`). The round in progress has
+//! begun at `round_end − stage_generations` (with the `stage_generations` in
+//! force): when no living body is past that, they hold at once, for every
+//! living body, and the round in progress ends `stage_generations` (the new
+//! value) after its beginning. Otherwise they wait
+//! ([`Search::pending_settings`], saved in the checkpoint; a later request
+//! replaces them, and one equal to the settings in force clears them) until
+//! [`Search::finish_round`]: the comparison is made as before (the
+//! `tries` and validation sets in force), then the new search settings hold
+//! for the retire and breed steps, every body still living after the retire
+//! step takes the new training settings before the breed step (so new bodies
+//! inherit them), and the next round ends the new `stage_generations` after
+//! this one. With `evolving` false the settings take hold the same way after
+//! the comparison. Should a body refuse the new training settings when they
+//! are due (a course they practise was deleted from the library since), no
+//! settings change and they go on waiting ([`RoundReport::settings_refused`]).
+//! A body that is retired keeps its settings; a body revived by a revert
+//! takes the training settings in force.
+//!
 //! # Saving and resuming
 //!
-//! [`Search::checkpoint`] is the whole search at a round boundary: the
-//! summary, every body's robot, and every living body's [`Checkpoint`].
-//! [`Search::restore`] continues exactly as an uninterrupted search; a
-//! search that was reverted saves and resumes the same way (`removed` and
-//! `restored` are part of the summary).
+//! [`Search::checkpoint`] is the whole search at any point between
+//! generations: the summary, every body's robot, every living body's
+//! [`Checkpoint`] and any settings that wait. [`Search::restore`] continues
+//! exactly as an uninterrupted search; a search that was reverted saves and
+//! resumes the same way (`removed` and `restored` are part of the summary).
+//! Data saved before [`BodySearchSummary::round_end`] existed restores with
+//! `start_generation + (round + 1) × stage_generations`, where its round in
+//! progress ended then ([`round_end_of`]).
 
 use crate::{Checkpoint, TrainError, Trainer};
 use serde::{Deserialize, Serialize};
@@ -109,7 +137,7 @@ use std::sync::atomic::AtomicBool;
 use tobor_brain::rng::derive_key;
 use tobor_model::{
     BodySearchConfig, BodySearchSummary, BodyVariant, BodyVariantRobot, CourseSpec, GenStats, Issue, IssueTarget,
-    RobotSpec, SetScore, Severity, TrainConfig, VariantScore, has_errors, validate_body_search,
+    RobotSpec, SearchSettings, SetScore, Severity, TrainConfig, VariantScore, has_errors, validate_body_search,
 };
 use tobor_morph::structure::Mutation;
 
@@ -149,6 +177,9 @@ pub struct SearchCheckpoint {
     robots: Vec<BodyVariantRobot>,
     /// Every living body's trainer.
     bodies: Vec<(u32, Checkpoint)>,
+    /// Settings that wait for the end of the round in progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending: Option<SearchSettings>,
 }
 
 impl SearchCheckpoint {
@@ -188,6 +219,23 @@ impl SearchCheckpoint {
     pub fn living(&self) -> Vec<u32> {
         self.bodies.iter().map(|(id, _)| *id).collect()
     }
+
+    /// Settings that wait for the end of the round in progress (see
+    /// [`Search::set_settings`]).
+    pub fn pending_settings(&self) -> Option<&SearchSettings> {
+        self.pending.as_ref()
+    }
+}
+
+/// Where the round in progress of `summary` ends:
+/// [`BodySearchSummary::round_end`], or for data saved before that field
+/// (0) `start_generation + (round + 1) × stage_generations`.
+pub fn round_end_of(summary: &BodySearchSummary) -> u32 {
+    if summary.round_end > 0 {
+        summary.round_end
+    } else {
+        summary.start_generation + (summary.round + 1) * summary.config.stage_generations
+    }
 }
 
 /// `tobor_morph::structure::mutate`, the change function real searches use.
@@ -201,6 +249,12 @@ pub struct RoundReport {
     pub ranked: Vec<(u32, VariantScore)>,
     pub retired: Vec<u32>,
     pub born: Vec<u32>,
+    /// True when settings that waited took hold at the end of this round
+    /// (see [`Search::set_settings`]).
+    pub settings_changed: bool,
+    /// Why settings that were due at the end of this round did not take
+    /// hold (they go on waiting).
+    pub settings_refused: Option<String>,
 }
 
 /// A body search in memory. See the module docs.
@@ -213,6 +267,8 @@ pub struct Search {
     trainers: BTreeMap<u32, Trainer>,
     library: Vec<CourseSpec>,
     mutate: MutateFn,
+    /// Settings that wait for the end of the round in progress.
+    pending: Option<SearchSettings>,
 }
 
 fn config_error(m: String) -> TrainError {
@@ -315,11 +371,12 @@ impl Search {
         let mut s = Search {
             run_id: run_id.to_string(),
             summary: BodySearchSummary {
-                config,
+                config: config.clone(),
                 round: 0,
                 variants: vec![variant_of(0, None, 0, &design, start)],
                 best: 0,
                 start_generation: start,
+                round_end: start + config.stage_generations,
                 evolving: true,
             },
             robots: BTreeMap::from([(0, design.clone())]),
@@ -328,11 +385,14 @@ impl Search {
             train,
             library,
             mutate,
+            pending: None,
         };
         s.breed(0, &[0], 0);
         s
     }
 
+    /// The family tree and the round. Its `config` is the search settings
+    /// in force; [`Search::settings`] has any that wait.
     pub fn summary(&self) -> &BodySearchSummary {
         &self.summary
     }
@@ -341,6 +401,7 @@ impl Search {
         &self.design
     }
 
+    /// The training settings in force (every living body's).
     pub fn train_config(&self) -> &TrainConfig {
         &self.train
     }
@@ -394,11 +455,68 @@ impl Search {
     }
 
     /// The generation every living body trains to in the current round:
-    /// `start_generation + (rounds completed + 1) × stage_generations`.
-    /// Every living body has the same training age at a round boundary (a
-    /// new body inherits its parent's), so this is where each one stops.
+    /// [`BodySearchSummary::round_end`]. Every living body has the same
+    /// training age at a round boundary (a new body inherits its parent's),
+    /// so this is where each one stops.
     pub fn round_target(&self) -> u32 {
-        self.summary.start_generation + (self.summary.round + 1) * self.summary.config.stage_generations
+        self.summary.round_end
+    }
+
+    /// The training age at which the round in progress began.
+    fn round_start(&self) -> u32 {
+        self.summary.round_end.saturating_sub(self.summary.config.stage_generations)
+    }
+
+    /// The settings the search goes on with: those that wait, else those in
+    /// force.
+    pub fn settings(&self) -> SearchSettings {
+        self.pending.clone().unwrap_or_else(|| SearchSettings {
+            train: self.train.clone(),
+            search: self.summary.config.clone(),
+        })
+    }
+
+    /// Settings that wait for the end of the round in progress.
+    pub fn pending_settings(&self) -> Option<&SearchSettings> {
+        self.pending.as_ref()
+    }
+
+    /// New settings for the search and the training of its bodies (see
+    /// "Changing the settings" in the module docs). Returns true when they
+    /// hold at once, false when they wait for the end of the round in
+    /// progress. Refused, with nothing changed, when they are invalid,
+    /// change a fixed training setting, or (holding at once) a living body
+    /// refuses them ([`Trainer::set_config`]).
+    pub fn set_settings(&mut self, new: SearchSettings) -> Result<bool, TrainError> {
+        crate::check_config_change(&self.train, &new.train)?;
+        let issues = validate_body_search(&new.search, &new.train);
+        if has_errors(&issues) {
+            return Err(TrainError::InvalidConfig(issues));
+        }
+        let start = self.round_start();
+        if self.trainers.values().any(|t| t.generation() > start) {
+            let in_force = new.train == self.train && new.search == self.summary.config;
+            self.pending = (!in_force).then_some(new);
+            return Ok(false);
+        }
+        let prepared = self.prepare_all(&new.train)?;
+        for (id, p) in prepared {
+            self.trainers.get_mut(&id).expect("a living body").commit_config(p);
+        }
+        self.summary.round_end = start + new.search.stage_generations;
+        self.summary.config = new.search;
+        self.train = new.train;
+        self.pending = None;
+        Ok(true)
+    }
+
+    /// Every living body's trainer prepared for `train`; the first refusal
+    /// otherwise.
+    fn prepare_all(&self, train: &TrainConfig) -> Result<Vec<(u32, crate::PreparedConfig)>, TrainError> {
+        self.trainers
+            .iter()
+            .map(|(&id, t)| t.prepare_config(train.clone()).map(|p| (id, p)))
+            .collect()
     }
 
     /// Step-by-step driving (for the server): the body that trains next in
@@ -463,14 +581,38 @@ impl Search {
             ranked.push((*id, vs));
         }
         self.summary.best = ranked.first().map_or(0, |r| r.0);
+        // Settings that waited for this round's end take hold, for every
+        // body that lives on, or wait on if a body refuses them.
+        let mut prepared = Vec::new();
+        let mut settings_changed = false;
+        let mut settings_refused = None;
+        if let Some(p) = self.pending.take() {
+            match self.prepare_all(&p.train) {
+                Ok(v) => {
+                    prepared = v;
+                    self.summary.config = p.search;
+                    self.train = p.train;
+                    settings_changed = true;
+                }
+                Err(e) => {
+                    settings_refused = Some(e.to_string());
+                    self.pending = Some(p);
+                }
+            }
+        }
+        let cfg = self.summary.config.clone();
         if !self.summary.evolving {
             // Keeping the bodies: no retire step, no breed step.
+            self.commit_prepared(prepared);
             self.summary.round = round;
+            self.summary.round_end += cfg.stage_generations;
             return RoundReport {
                 round,
                 ranked,
                 retired: Vec::new(),
                 born: Vec::new(),
+                settings_changed,
+                settings_refused,
             };
         }
         // 3. Retire: every body ranked below the best ceil(variants / 2)
@@ -491,6 +633,9 @@ impl Search {
             self.trainers.remove(id);
             retired.push(*id);
         }
+        // The survivors take the new training settings before any body is
+        // made from them.
+        self.commit_prepared(prepared);
         // 4. Breed from the survivors, best first; right after a revert,
         // from the bodies reverted to only.
         let survivors: Vec<u32> = ranked
@@ -511,11 +656,24 @@ impl Search {
             self.breed(round, &reverted, k)
         };
         self.summary.round = round;
+        self.summary.round_end += cfg.stage_generations;
         RoundReport {
             round,
             ranked,
             retired,
             born,
+            settings_changed,
+            settings_refused,
+        }
+    }
+
+    /// Puts prepared settings in place for the bodies of `prepared` that
+    /// still live.
+    fn commit_prepared(&mut self, prepared: Vec<(u32, crate::PreparedConfig)>) {
+        for (id, p) in prepared {
+            if let Some(t) = self.trainers.get_mut(&id) {
+                t.commit_config(p);
+            }
         }
     }
 
@@ -616,7 +774,12 @@ impl Search {
                         "That saved brain is not body {id}'s brain from when it was retired."
                     )));
                 }
-                Some(Trainer::restore(cp, self.library.clone())?)
+                // A body revived takes the training settings in force.
+                let mut t = Trainer::restore(cp, self.library.clone())?;
+                if *t.config() != self.train {
+                    t.set_config(self.train.clone())?;
+                }
+                Some(t)
             }
         };
         let round = self.summary.round;
@@ -659,7 +822,7 @@ impl Search {
         out
     }
 
-    /// The whole search, for saving at a round boundary.
+    /// The whole search, for saving between any two generations.
     pub fn checkpoint(&self) -> SearchCheckpoint {
         SearchCheckpoint {
             format: SEARCH_FORMAT,
@@ -676,6 +839,7 @@ impl Search {
                 })
                 .collect(),
             bodies: self.trainers.iter().map(|(&id, t)| (id, t.checkpoint())).collect(),
+            pending: self.pending.clone(),
         }
     }
 
@@ -698,15 +862,18 @@ impl Search {
         if robots.len() != cp.summary.variants.len() {
             return Err(config_error("the search's bodies and robots do not match".into()));
         }
+        let mut summary = cp.summary;
+        summary.round_end = round_end_of(&summary);
         Ok(Search {
             run_id: cp.run_id,
             design: cp.design,
             train: cp.train,
-            summary: cp.summary,
+            summary,
             robots,
             trainers,
             library,
             mutate,
+            pending: cp.pending,
         })
     }
 }

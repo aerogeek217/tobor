@@ -53,7 +53,7 @@ export function trainingText(t: RobotTraining): string {
     case "untrained":
       return "Untrained";
     case "training":
-      return `${t.run.status === "paused" ? "Training paused" : "Training now"}${how(t.run)} · generation ${t.run.generation}`;
+      return `${t.run.status === "paused" ? "Training paused" : "Training now"}${how(t.run)} · brain ${t.run.generation}`;
     case "trained": {
       const v = t.run.validation_completion;
       return `Trained${how(t.run)} · ${t.run.generation} generations${v !== null && v !== undefined ? ` · reaches the goal in ${pctText(v)} of tries on new terrain` : ""}`;
@@ -69,7 +69,7 @@ export function trainingShort(t: RobotTraining): string {
     case "untrained":
       return "untrained";
     case "training":
-      return `training${how(t.run)} · gen ${t.run.generation}`;
+      return `training${how(t.run)} · brain ${t.run.generation}`;
     case "trained": {
       const v = t.run.validation_completion;
       return v !== null && v !== undefined ? `trained${how(t.run)} · ${pctText(v)} new terrain` : `trained${how(t.run)}`;

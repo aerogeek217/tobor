@@ -2,7 +2,7 @@
 //!
 //! | file | content |
 //! |---|---|
-//! | `run.json` | [`RunMeta`]: summary, config, robot snapshot, layout (rewritten atomically on every `RunUpdate`) |
+//! | `run.json` | [`RunMeta`]: summary, the newest settings asked for, robot snapshot, layout, where the settings changed (rewritten atomically on every `RunUpdate`) |
 //! | `history.jsonl` | append-only: one `{"type":"gen",…GenStats}` or `{"type":"eval",…EvalStats}` per line |
 //! | `checkpoints/gen-NNNNNN.json` | one `tobor_train::Checkpoint` per checkpointed generation |
 //!
@@ -21,9 +21,32 @@ use tobor_train::Checkpoint;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunMeta {
     pub summary: RunSummary,
+    /// The newest settings asked for (`RunDetail::config`): they win over a
+    /// checkpoint's when the run is resumed.
     pub config: TrainConfig,
     pub robot: RobotSpec,
     pub layout: IoLayout,
+    /// `RunDetail::config_changes`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub config_changes: Vec<u32>,
+}
+
+impl RunMeta {
+    /// Records that new settings took hold with `generation` generations
+    /// completed (`RunDetail::config_changes`): oldest first, no value
+    /// twice; a value above it (work rolled back since) goes.
+    pub fn record_change(&mut self, generation: u32) {
+        self.config_changes.retain(|&g| g < generation);
+        self.config_changes.push(generation);
+        self.summary.settings_changes = self.config_changes.len() as u32;
+    }
+
+    /// Drops changes recorded after `generation` (the history was cut back
+    /// to it).
+    pub fn truncate_changes(&mut self, generation: u32) {
+        self.config_changes.retain(|&g| g <= generation);
+        self.summary.settings_changes = self.config_changes.len() as u32;
+    }
 }
 
 /// One line of `history.jsonl`.
@@ -89,7 +112,10 @@ impl RunDir {
     }
 
     pub fn read_meta(&self) -> io::Result<RunMeta> {
-        serde_json::from_slice(&fs::read(self.meta_path())?).map_err(invalid)
+        let mut meta: RunMeta = serde_json::from_slice(&fs::read(self.meta_path())?).map_err(invalid)?;
+        // The summary's count is the record's, whatever was written.
+        meta.summary.settings_changes = meta.config_changes.len() as u32;
+        Ok(meta)
     }
 
     pub fn write_meta(&self, meta: &RunMeta) -> io::Result<()> {
@@ -276,9 +302,32 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
+/// Now, in seconds since the Unix epoch, to the millisecond. Whole
+/// milliseconds read back from JSON exactly, so a record that is read and
+/// written again does not change (a value with all the clock's digits can
+/// come back one digit short).
+pub(crate) fn now_unix() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as f64 / 1000.0)
+        .unwrap_or(0.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_time_is_the_same_text_after_reading_and_writing() {
+        // Times a millisecond apart over a few seconds, as `now_unix` makes
+        // them, and now itself.
+        let times = (0..5000u64).map(|i| (1_797_104_880_000 + i) as f64 / 1000.0).chain([now_unix()]);
+        for t in times {
+            let text = serde_json::to_string(&t).unwrap();
+            let back: f64 = serde_json::from_str(&text).unwrap();
+            assert_eq!(serde_json::to_string(&back).unwrap(), text);
+        }
+    }
 
     #[test]
     fn run_ids() {

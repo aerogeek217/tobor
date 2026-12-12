@@ -6,7 +6,7 @@ import type { EvalStats, RunDetail } from "../../api/types";
 import { bandRuns, type BandPoint } from "./tries";
 import { theme } from "../../render/theme";
 import { InfoTip } from "../../components/Tip";
-import { decimate, generationDomain, generationTicks, linearScale, nearestIndex, niceTicks, paddedExtent } from "./chartMath";
+import { decimate, generationDomain, generationTicks, linearScale, markNear, nearestIndex, niceTicks, paddedExtent, settingsChangedText } from "./chartMath";
 import { headlineValidation, latestGen, pct } from "./runModel";
 import { trainStore, useTrain } from "./trainStore";
 import { learnerWords } from "./learnerWords";
@@ -66,6 +66,8 @@ interface ChartProps {
   empty?: ReactNode;
   /** Plot only: no title row or legend (inside a Lab panel, whose header names it). */
   bare?: boolean;
+  /** Where the settings changed (`RunDetail::config_changes`): a thin dashed line each, explained on hover. */
+  marks?: readonly number[];
 }
 
 const PAD = { l: 34, r: 10, t: 6, b: 18 };
@@ -202,6 +204,20 @@ export function LineChart(p: ChartProps) {
         }
       }
     }
+    // Settings changes: thin dashed lines, quiet.
+    if (p.marks?.length) {
+      ctx.strokeStyle = "rgba(160,200,225,0.32)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      for (const m of p.marks) {
+        const x = Math.round(xs(m)) + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(x, PAD.t);
+        ctx.lineTo(x, size.h - PAD.b);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
     // Crosshair.
     if (hoverGen !== null) {
       const x = Math.round(xs(hoverGen)) + 0.5;
@@ -227,7 +243,7 @@ export function LineChart(p: ChartProps) {
     }
     ctx.restore();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [size, xs, ys, p.series, p.version, p.yTicks, p.xDomain, hoverGen]);
+  }, [size, xs, ys, p.series, p.version, p.yTicks, p.xDomain, hoverGen, p.marks]);
 
   const tooltip = useMemo(() => {
     if (hoverGen === null || !mine) return null;
@@ -242,6 +258,8 @@ export function LineChart(p: ChartProps) {
   }, [hoverGen, p.series, mine]);
 
   const hx = hoverGen === null ? 0 : xs(hoverGen);
+  // A settings change within a few pixels of the pointer.
+  const mark = hoverGen !== null && mine && p.marks?.length ? markNear(p.marks, hoverGen, (4 * (p.xDomain[1] - p.xDomain[0])) / Math.max(1, size.w - PAD.l - PAD.r)) : null;
 
   return (
     <div className={`chart${p.bare ? " bare" : ""}`}>
@@ -297,10 +315,11 @@ export function LineChart(p: ChartProps) {
       >
         <canvas ref={canvas} style={{ width: "100%", height: "100%", display: "block" }} />
         {p.series.every((s) => s.n === 0) && p.empty && <div className="chart-empty">{p.empty}</div>}
-        {tooltip && (
+        {(tooltip || mark !== null) && (
           <div className="chart-tip" style={{ left: hx > size.w * 0.6 ? undefined : hx + 12, right: hx > size.w * 0.6 ? size.w - hx + 12 : undefined }}>
-            <div className="tip-gen">gen {hoverGen}</div>
-            {tooltip.map(({ s, i, gx }) => {
+            <div className="tip-gen">brain {hoverGen}</div>
+            {mark !== null && <div className="tip-note">{settingsChangedText(mark)}</div>}
+            {tooltip?.map(({ s, i, gx }) => {
               const b = bandAt(s.band, i);
               return (
                 <div key={s.key}>
@@ -447,8 +466,9 @@ export function TrainCharts({ run, version, onPick }: { run: RunDetail; version:
         version={version}
         onPick={onPick}
         empty={waiting}
+        marks={run.config_changes}
       />
-      <LineChart title="Score" subtitle={`Advanced. Score per attempt: (progress + finish bonus) ÷ gait penalties − effort and falls. ${words.scoreTip}`} series={fitSeries} xDomain={xDomain} yDomain={fitDomain} yTicks={fitTicks} yFormat={fmtNum} version={version} onPick={onPick} empty={waiting} />
+      <LineChart title="Score" subtitle={`Advanced. Score per attempt: (progress + finish bonus) ÷ gait penalties − effort and falls. ${words.scoreTip}`} series={fitSeries} xDomain={xDomain} yDomain={fitDomain} yTicks={fitTicks} yFormat={fmtNum} version={version} onPick={onPick} empty={waiting} marks={run.config_changes} />
       <LineChart
         title="Difficulty"
         subtitle={run.config.courses_per_gen > 0 ? "How hard its generated practice terrain is, 0–1" : "No generated terrain in this session, so this stays put"}
@@ -460,6 +480,7 @@ export function TrainCharts({ run, version, onPick }: { run: RunDetail; version:
         version={version}
         onPick={onPick}
         empty={waiting}
+        marks={run.config_changes}
       />
     </div>
   );

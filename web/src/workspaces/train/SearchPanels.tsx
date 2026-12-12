@@ -23,7 +23,7 @@ import { bodyStats } from "../../model/body";
 import { formatAmount, statLines } from "../../model/bodyCompare";
 import { BodyPicture } from "./BodyPicture";
 import { BudgetMeter, limitText } from "./BodySummary";
-import { LearnerTag, PauseGlyph, useTrainingControls, type TrainingControls } from "./TrainPanels";
+import { LearnerTag, PauseGlyph, SettingsButton, useTrainingControls, type TrainingControls } from "./TrainPanels";
 import { trainStore, useTrain } from "./trainStore";
 import { upsertSummary } from "./runModel";
 import { useSearch } from "./searchStore";
@@ -51,6 +51,8 @@ import {
   revertQuestion,
   revertTip,
   revertedText,
+  roundBegan,
+  roundEnd,
   roundProgress,
   roundSeries,
   roundStep,
@@ -109,7 +111,7 @@ function SearchStatus({ detail, s }: { detail: SearchDetail; s: SearchInfo }) {
         <i />
         {SEARCH_STATUS[s.status]}
       </span>
-      <Tip text={`Rounds done: ${s.round}${stopAt ? `; it ${stopAt}` : "; it runs until you stop it"}. In a round every living body trains ${detail.summary.config.stage_generations} generations, one body at a time, then all are compared on the same test.`}>
+      <Tip text={`Rounds done: ${s.round}${stopAt ? `; it ${stopAt}` : "; it runs until you stop it"}. In a round every living body's brain trains ${roundEnd(detail.summary) - roundBegan(detail.summary)} generations, one body at a time, then all are compared on the same test.`}>
         <span tabIndex={0}>
           {roundText(s)}
           {s.stop_at_round !== null && s.status !== "stopped" ? ` of ${s.stop_at_round}` : ""}
@@ -163,6 +165,7 @@ function SearchControls({ s, c, onError }: { s: SearchInfo; c: TrainingControls;
             {Icon.stop} Stop
           </button>
         </Tip>
+        <SettingsButton />
       </>
     );
   }
@@ -180,6 +183,7 @@ function SearchControls({ s, c, onError }: { s: SearchInfo; c: TrainingControls;
           more rounds
         </label>
       </Tip>
+      <SettingsButton />
       <Tip text="End the body search: the changed bodies go with their brains, and the robot keeps its brain as the search trained it. Robots saved from it stay.">
         <button className="btn small danger-btn" disabled={!ready || c.busy || discarding || !detail} onClick={() => detail && void discard(detail)}>
           {Icon.trash} Discard
@@ -223,7 +227,9 @@ export function SearchPanel({ detail }: { detail: SearchDetail }) {
 function RoundSteps({ detail, s, all }: { detail: SearchDetail; s: SearchInfo; all: boolean }) {
   const training = useSteadyTraining(s);
   const summary = detail.summary;
-  const { stage_generations: stage, tries, grace } = summary.config;
+  const { tries, grace } = summary.config;
+  // The round in progress keeps its length when the setting changes.
+  const stage = roundEnd(summary) - roundBegan(summary);
   // Removed bodies are no longer part of the search: not counted, not drawn.
   const kept = inSearch(summary.variants);
   const living = kept.filter((v) => v.retired === null).map((v) => v.id);
@@ -240,10 +246,10 @@ function RoundSteps({ detail, s, all }: { detail: SearchDetail; s: SearchInfo; a
   const cls = (step: "train" | "compare") => (at === step ? ` now ${s.status}` : "");
   return (
     <div className="round-steps">
-      <Tip text={`Every living body trains in turn, ${stage} generations each, from where its brain stood. The body in training is marked in the tree.`}>
+      <Tip text={`Every living body's brain trains in turn, ${stage} generations each, from where it stood. The body in training is marked in the tree.`}>
         <span className={`round-step${cls("train")}`} tabIndex={0}>
           <b>1 Train</b>
-          {at === "train" && place > 0 ? `body ${place} of ${living.length}` : `each body, ${stage} generations`}
+          {at === "train" && place > 0 ? `body ${place} of ${living.length}` : `each body's brain, ${stage} generations`}
         </span>
       </Tip>
       <span className="round-arrow" aria-hidden>
@@ -334,8 +340,8 @@ function FamilyTree({ detail, s, all }: { detail: SearchDetail; s: SearchInfo; a
   const ancestors = useMemo(() => new Set(chosen !== null ? lineage(variants, chosen) : []), [variants, chosen]);
   const n = searchSetSize(summary);
   const best = summary.round > 0 ? summary.best : null;
-  const stage = summary.config.stage_generations;
-  const start = summary.start_generation ?? 0;
+  const began = roundBegan(summary);
+  const end = roundEnd(summary);
   const generation = (id: number): number | null => {
     const runId = bodies.get(id)?.run_id;
     return runId ? (runs.find((r) => r.id === runId)?.generation ?? null) : null;
@@ -491,7 +497,7 @@ function FamilyTree({ detail, s, all }: { detail: SearchDetail; s: SearchInfo; a
           const on = chosen === t.id;
           const training_ = training === t.id && s.status !== "stopped";
           const gen = generation(t.id);
-          const progress = v.retired === null ? roundProgress(gen, s.round, stage, start) : null;
+          const progress = v.retired === null ? roundProgress(gen, began, end) : null;
           const more = t.hidden > 0 ? ` ${t.hidden === 1 ? "1 retired body" : `${t.hidden} retired bodies`} made from it ${t.hidden === 1 ? "is" : "are"} not drawn.` : "";
           return (
             <Tip key={t.id} text={bodyTip(v, n) + more}>
@@ -523,7 +529,7 @@ function FamilyTree({ detail, s, all }: { detail: SearchDetail; s: SearchInfo; a
                       <span className={`tn-line now${s.status === "paused" ? " paused" : ""}`}>
                         <i className={`run-led ${s.status}`} />
                         {s.status === "paused" ? "paused" : "training"}
-                        {gen !== null ? ` · gen ${gen}` : ""}
+                        {gen !== null ? ` · brain ${gen}` : ""}
                       </span>
                     ) : (
                       <span className="tn-line">{v.retired !== null ? `retired, round ${v.retired}` : v.parent === null ? "the robot itself" : changesShort(v.changes)}</span>
@@ -644,7 +650,7 @@ function SearchChart({ detail }: { detail: SearchDetail }) {
         {hp && (
           <div className="chart-tip" style={{ left: x(hp.round) > size.w * 0.6 ? undefined : x(hp.round) + 12, right: x(hp.round) > size.w * 0.6 ? size.w - x(hp.round) + 12 : undefined }}>
             <div className="tip-gen">
-              round {hp.round} · {hp.generations} generations
+              round {hp.round} · brain {hp.generations}
             </div>
             <div className="tip-row">
               <i style={{ background: BEST_COLOR }} />
@@ -776,7 +782,7 @@ export function SearchBodySection({ detail, id }: { detail: SearchDetail; id: nu
             {v.scores.slice(-MAX_SCORE_ROWS).map((s) => (
               <li key={s.round}>
                 <span>
-                  round {s.round} · {s.generations} generations · {ordinal(s.rank)}
+                  round {s.round} · brain {s.generations} · {ordinal(s.rank)}
                 </span>
                 <b className="mono">{n !== null ? `${coursesText(inCourses(s.score.completion, n))} of ${n}` : `${Math.round(s.score.completion * 100)}%`}</b>
               </li>

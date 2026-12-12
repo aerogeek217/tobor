@@ -374,10 +374,12 @@ fn write_run_of(
             learner: LearnerKind::Evolution,
             search,
             benchmark,
+            settings_changes: 0,
         },
         config: tiny(),
         robot: robot.clone(),
         layout: t.layout().clone(),
+        config_changes: Vec::new(),
     };
     let dir = RunDir::new(&data.join("runs"), id);
     dir.create(&meta).unwrap();

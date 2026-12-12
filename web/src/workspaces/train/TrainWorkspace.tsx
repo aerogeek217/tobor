@@ -4,9 +4,11 @@
 // Play, to watch its own brain and decide what next, or Lab, with every panel.
 // A robot has one training (oneBrain.ts): its brain, and its body search when
 // it has one, whose starting design is the robot and whose body 0's run is
-// the robot's brain. So nothing is chosen but the robot; in Lab a robot with a
-// search shows the search, every panel following the body chosen in its strip.
-// The course is chosen in the arena's own header.
+// the robot's brain. So nothing is chosen but the robot and, for a robot with
+// a search, the body on screen: one choice for both views (Lab's family tree,
+// Play's body chip), as is the search's Live. The course is chosen in the
+// arena's own header. Settings opens the dialog that started the training, to
+// change its settings (its search's when it has one).
 //
 // Data flow: trainStore.ts (runs list + selected RunDetail, kept live by Gen /
 // Eval / RunUpdate and re-synced on reconnect), searchStore.ts (searches and
@@ -31,7 +33,7 @@ import { nearestCheckpoint } from "./runModel";
 import { clock, pickGeneration, replayClient, trainArena, useArena } from "./arenaStore";
 import { SettingsDialog } from "./NewRunForm";
 import { brainOf, evolveTargets, evolveTip, searchOf, switchOpensSettings, trainMode } from "./oneBrain";
-import { NoBrainCard, SearchLab, TrainLab, TrainPlay } from "./TrainViews";
+import { NoBrainCard, SearchLab, SearchPlay, TrainLab, TrainPlay } from "./TrainViews";
 import { cancelBatch, openRunInArena, useTryAll } from "./courseChoice";
 import { InTopBar } from "../../components/TopBarSlot";
 
@@ -50,8 +52,8 @@ function StageMessage({ title, children }: { title: string; children?: React.Rea
   );
 }
 
-/** Open the training settings ("train") or the body search settings ("search"). */
-export const openSettings = (panel: "train" | "search") => trainStore.getState().set({ panel, startError: null });
+/** Open the training settings ("train"), the body search settings ("search"), or the settings of the robot's training to change them ("change"). */
+export const openSettings = (panel: "train" | "search" | "change") => trainStore.getState().set({ panel, startError: null });
 
 export function TrainWorkspace() {
   const sync = useSync();
@@ -82,10 +84,11 @@ export function TrainWorkspace() {
   const evolve = useEvolve((s) => s.on);
 
   // The robot's one brain (body 0's run when it has a search) and its one
-  // search. Lab shows the search when there is one; Play the robot's brain.
+  // search. Both views show the search when there is one (the body chosen in
+  // it), else the robot's brain.
   const brain = robotId ? brainOf(robotId, runs) : null;
   const search = robotId ? searchOf(robotId, searches) : null;
-  const wantSearch = view === "lab" && search ? search.id : null;
+  const wantSearch = search ? search.id : null;
   const brainId = brain?.id ?? null;
   // A body of the search on screen: Live is the search's, not the body's own.
   const inSearch = selectedSearch !== null;
@@ -97,11 +100,11 @@ export function TrainWorkspace() {
     }
   }, [kind, sync]);
 
-  // The search on screen is the robot's, in Lab.
+  // The search on screen is the robot's, in both views.
   useEffect(() => {
     if (searchStore.getState().selected !== wantSearch) getSearchSync().select(wantSearch);
   }, [wantSearch]);
-  // Otherwise the robot's brain (another body of a search is shown only in Lab, chosen in the search).
+  // Otherwise the robot's brain.
   useEffect(() => {
     if (!runsLoaded || wantSearch !== null) return;
     if (selectedId !== brainId) sync.select(brainId);
@@ -128,6 +131,14 @@ export function TrainWorkspace() {
   useEffect(() => {
     if (inSearch) useArena.getState().set({ follow: searchLive });
   }, [inSearch, searchLive]);
+  // "Newest" on the timeline of the body in training (Play's brain chip) follows the search again.
+  const arenaFollow = useArena((a) => a.follow);
+  useEffect(() => {
+    if (!inSearch || !arenaFollow || searchLive) return;
+    const st = searchStore.getState();
+    const info = st.searches.find((x) => x.id === st.selected);
+    if (info && info.status !== "stopped" && info.training !== null && info.training === st.body) getSearchSync().setLive(true);
+  }, [inSearch, arenaFollow, searchLive]);
 
   // A newer brain while live, training stopped while live (the final brain),
   // the brain rolled back (server restarted after a crash), or a search that
@@ -151,9 +162,10 @@ export function TrainWorkspace() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // A settings dialog for something the robot already has closes (another tab started it).
+  // A settings dialog for something the robot already has closes (another tab started it);
+  // so does the change of settings of a training that went (reset or discarded elsewhere).
   useEffect(() => {
-    if ((panel === "train" && brain) || (panel === "search" && search)) trainStore.getState().set({ panel: "run" });
+    if ((panel === "train" && brain) || (panel === "search" && search) || (panel === "change" && !brain && !search)) trainStore.getState().set({ panel: "run" });
   }, [panel, brain, search]);
 
   // The Body search switch. A click saves it and tells the robot's search
@@ -203,7 +215,11 @@ export function TrainWorkspace() {
   } else if (wantSearch !== null) {
     stage =
       searchDetail && searchDetail.info.id === wantSearch ? (
-        <SearchLab detail={searchDetail} sync={sync} onPick={onPick} />
+        view === "play" ? (
+          <SearchPlay detail={searchDetail} />
+        ) : (
+          <SearchLab detail={searchDetail} sync={sync} onPick={onPick} />
+        )
       ) : searchError ? (
         <StageMessage title="Could not load this body search.">
           <p className="note box">{searchError}</p>
@@ -256,6 +272,11 @@ export function TrainWorkspace() {
       <div className={`train-body view-${view}`}>{stage}</div>
       {panel === "train" && robot && !brain && <SettingsDialog sync={sync} robotId={robot.id} mode="train" />}
       {panel === "search" && robot && !search && <SettingsDialog sync={sync} robotId={robot.id} mode="search" brain={brain} onCancel={askedBySwitch ? () => useEvolve.getState().setOn(false) : undefined} />}
+      {/* Changing the settings: the search's when the robot has one, else its brain's (keyed, so another training opens a fresh form). */}
+      {panel === "change" && robot && search && searchDetail && searchDetail.info.id === search.id && (
+        <SettingsDialog key={search.id} sync={sync} robotId={robot.id} mode="change" change={{ kind: "search", detail: searchDetail }} />
+      )}
+      {panel === "change" && robot && !search && brain && run && runId === brain.id && <SettingsDialog key={brain.id} sync={sync} robotId={robot.id} mode="change" change={{ kind: "brain", run }} />}
     </div>
   );
 }

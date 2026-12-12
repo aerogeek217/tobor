@@ -4,7 +4,7 @@
 //! then broadcast.
 
 use super::storage::{BodyRun, SearchDir, SearchMeta};
-use super::{Cmd, SearchManager, SearchShared, create_body_run, fill_info, recover, relist_bodies};
+use super::{Cmd, SearchManager, SearchShared, create_body_run, fill_info, hand_to_runs, recover, relist_bodies};
 use crate::runs::storage::{HistoryEntry, RunDir, RunMeta};
 use crate::runs::{LiveChampion, RunManager, Shared, lock};
 use crate::state::Broadcast;
@@ -67,6 +67,7 @@ pub(super) fn run(ctx: Ctx) {
         paused: false,
     };
     let outcome = catch_unwind(AssertUnwindSafe(|| w.main(&cmd)));
+    let crashed = outcome.is_err();
     let reply = match outcome {
         Ok(r) => r,
         Err(_) => {
@@ -93,6 +94,23 @@ pub(super) fn run(ctx: Ctx) {
         {
             eprintln!("tobor-server: body search {id}: cannot write whether it changes its bodies: {e}");
         }
+        // The same for the settings: handed to the search and saved, or
+        // after a crash recorded for the next resume.
+        let want = lock(&shared.settings).clone();
+        if want.train != w.meta.config || want.search != w.meta.search {
+            if !crashed {
+                w.sync_settings();
+                w.save_state();
+            }
+            let r = w.dir.read_meta().and_then(|mut m| {
+                m.config = want.train;
+                m.search = want.search;
+                w.dir.write_meta(&m)
+            });
+            if let Err(e) = r {
+                eprintln!("tobor-server: body search {id}: cannot write its new settings: {e}");
+            }
+        }
         manager.clear_active(&id);
     }
     runs.set_search(None);
@@ -112,6 +130,11 @@ impl Worker {
     fn update(&mut self) {
         let info = lock(&self.shared.info).clone();
         self.meta.info = self.manager.report(info, &self.meta.design);
+        // The record holds the newest settings asked for, also while they
+        // wait for the end of a round.
+        let want = lock(&self.shared.settings).clone();
+        self.meta.config = want.train;
+        self.meta.search = want.search;
         let r = self.dir.write_meta(&self.meta);
         self.log_err("write search.json", r);
         self.manager.send(self.meta.info.clone());
@@ -128,8 +151,60 @@ impl Worker {
         self.search.set_evolving(on);
     }
 
+    /// Hands the search the settings the server holds for it, if they are
+    /// not the ones it goes on with already; the bodies that take them now
+    /// have their runs' records written. Should the search refuse them (a
+    /// course they practise left the library since they were checked), it
+    /// goes on as it was, the server holds its settings again and an error
+    /// goes out.
+    fn sync_settings(&mut self) {
+        let want = lock(&self.shared.settings).clone();
+        if want == self.search.settings() {
+            return;
+        }
+        match self.search.set_settings(want) {
+            Ok(true) => self.hand_settings(&self.search.living()),
+            Ok(false) => {}
+            Err(e) => {
+                *lock(&self.shared.settings) = self.search.settings();
+                let e = crate::runs::train_error(e);
+                eprintln!("tobor-server: body search {}: cannot take the new settings: {}", self.shared.id, e.message);
+                let _ = self.manager.broadcast.send(Broadcast::Msg(Arc::new(ServerMsg::Error {
+                    message: format!(
+                        "Body search {} goes on with its settings as they were: {}",
+                        self.shared.id, e.message
+                    ),
+                    request_id: None,
+                    issues: e.issues,
+                })));
+            }
+        }
+    }
+
+    /// The bodies of `variants` have taken new training settings: their
+    /// runs' records say so (the body in training through its live record).
+    fn hand_settings(&mut self, variants: &[u32]) {
+        let entered = self.body.as_ref().map(|b| b.variant);
+        if let Some(mut b) = self.body.take() {
+            if variants.contains(&b.variant)
+                && let Some(t) = self.search.trainer(b.variant)
+                && b.meta.config != *t.config()
+            {
+                b.meta.config = t.config().clone();
+                b.meta.record_change(t.generation());
+                lock(&b.shared.summary).settings_changes = b.meta.summary.settings_changes;
+                *lock(&b.shared.config) = t.config().clone();
+                self.publish_body(&mut b);
+            }
+            self.body = Some(b);
+        }
+        let others: Vec<u32> = variants.iter().copied().filter(|v| Some(*v) != entered).collect();
+        hand_to_runs(&self.runs, &self.meta, &self.search, &others);
+    }
+
     fn save_state(&mut self) {
         self.sync_evolving();
+        self.sync_settings();
         let r = self.dir.write_state(&self.search.checkpoint());
         self.log_err("write state.json", r);
     }
@@ -161,6 +236,7 @@ impl Worker {
             body_step: t.checkpoint_body_step(),
             nudges: t.nudges(),
             reference_scale: t.reference_scale(),
+            config: t.config().clone(),
         };
         *lock(&b.shared.champion) = Some(Arc::new(c));
     }
@@ -221,7 +297,7 @@ impl Worker {
         let shared = Arc::new(Shared {
             id: run_id,
             robot: meta.robot.clone(),
-            config: meta.config.clone(),
+            config: Mutex::new(meta.config.clone()),
             summary: Mutex::new(meta.summary.clone()),
             champion: Mutex::new(None),
             cancel: AtomicBool::new(false),
@@ -261,8 +337,6 @@ impl Worker {
 
     fn main(&mut self, cmd: &std_mpsc::Receiver<Cmd>) -> Option<oneshot::Sender<()>> {
         self.update();
-        let eval_every = self.search.train_config().eval_every.max(1);
-        let checkpoint_every = self.search.train_config().checkpoint_every.max(1);
         loop {
             loop {
                 let c = if self.paused {
@@ -294,6 +368,10 @@ impl Worker {
                         self.sync_evolving();
                         self.update();
                     }
+                    Cmd::Settings => {
+                        self.sync_settings();
+                        self.update();
+                    }
                     Cmd::Stop(reply) => return self.finish(Some(reply)),
                 }
             }
@@ -310,6 +388,8 @@ impl Worker {
                     let Some(t) = self.search.trainer_mut(variant) else { continue };
                     let Some(stats) = t.step(&self.shared.cancel) else { continue };
                     let g = t.generation();
+                    let eval_every = t.config().eval_every.max(1);
+                    let checkpoint_every = t.config().checkpoint_every.max(1);
                     let eval = g.is_multiple_of(eval_every).then(|| t.evaluate());
                     let Some(mut b) = self.body.take() else { continue };
                     let r = b.dir.append(&HistoryEntry::Gen(stats.clone()));
@@ -357,10 +437,17 @@ impl Worker {
                     }
                 }
                 None => {
-                    // The value that holds now decides this round's retire
+                    // The values that hold now decide this round's retire
                     // and breed steps.
                     self.sync_evolving();
+                    self.sync_settings();
                     let report = self.search.finish_round();
+                    if let Some(why) = &report.settings_refused {
+                        eprintln!(
+                            "tobor-server: body search {}: its new settings wait another round: {why}",
+                            self.shared.id
+                        );
+                    }
                     for v in &report.born {
                         let robot = self.search.robot(*v).expect("a new body has a robot").clone();
                         let t = self.search.trainer_mut(*v).expect("a new body has a trainer");
@@ -368,6 +455,13 @@ impl Worker {
                         let r = create_body_run(&self.runs, &self.shared.id, *v, t, &robot);
                         self.log_err("create a body's run", r);
                         self.meta.bodies.push(BodyRun { variant: *v, run_id });
+                    }
+                    if report.settings_changed {
+                        // Every body that lived on took the new training
+                        // settings; the bodies just made were born with them.
+                        let kept: Vec<u32> =
+                            self.search.living().into_iter().filter(|v| !report.born.contains(v)).collect();
+                        self.hand_settings(&kept);
                     }
                     self.save_state();
                     fill_info(&mut lock(&self.shared.info), self.search.summary());

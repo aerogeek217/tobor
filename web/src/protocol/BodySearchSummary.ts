@@ -25,9 +25,21 @@ best: number,
  * The design's training age (generations) when the search began: 0
  * when the search made the robot's brain, the brain's generation when
  * it started from one. Round `r` ends at
- * `start_generation + r × config.stage_generations`.
+ * `start_generation + r × config.stage_generations` as long as
+ * `stage_generations` has never been changed.
  */
 start_generation: number, 
+/**
+ * The training age at which the round in progress ends: every living
+ * body trains to it, then they are compared. It is fixed while a
+ * living body has trained in that round; when a round ends it moves
+ * on by the `config.stage_generations` that holds then, so a changed
+ * length applies to the rounds after the one in progress. 0 only in
+ * data saved before this field: it is then
+ * `start_generation + (round + 1) × config.stage_generations`, and
+ * the server reports that value.
+ */
+round_end: number, 
 /**
  * False while the search keeps its bodies as they are: rounds train
  * and compare the living bodies, and none is retired or made (see the

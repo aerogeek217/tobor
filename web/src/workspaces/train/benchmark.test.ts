@@ -56,6 +56,7 @@ const summary = (p: Partial<RunSummary> = {}): RunSummary => ({
   learner: "evolution",
   search: null,
   benchmark: null,
+  settings_changes: 0,
   ...p,
 });
 
@@ -66,7 +67,7 @@ describe("measuring a brain on the standard test", () => {
     ws.connect();
     sock.onopen?.({});
     const calls: string[] = [];
-    const detail: RunDetail = { summary: summary(), config: FALLBACK_TRAIN_DEFAULTS, robot: rover, body: null, layout: ioLayout(rover), gens: [], evals: [], checkpoints: [0, 40] };
+    const detail: RunDetail = { summary: summary(), config: FALLBACK_TRAIN_DEFAULTS, robot: rover, body: null, layout: ioLayout(rover), gens: [], evals: [], checkpoints: [0, 40], config_changes: [] };
     const backend = {
       kind: "server",
       listRuns: async () => [summary(), summary({ id: "r2" })],

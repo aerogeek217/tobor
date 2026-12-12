@@ -5,9 +5,15 @@
 // with a brain only the search's own settings (SearchForm.tsx), since the
 // search starts from that brain with its settings; for one without (titled
 // "Train" all the same), the brain's settings first, then the search's.
+// A third kind, "change", opens the same dialog over a training that exists
+// (its Settings button, in every state): filled with the settings in force, a
+// brain without a search showing the training sections, a search "The bodies"
+// too; the settings that say what the brain is are shown locked with the
+// reason in a tooltip, and what only belongs to a start is left out. "Apply"
+// sends only when something changed, and one line says when it holds.
 // Labels and controls only; explanations are tooltips.
 import { useEffect, useMemo, useState } from "react";
-import type { ReinforcementConfig, RunSummary, TerrainFeature, TrainConfig } from "../../api/types";
+import type { Issue, ReinforcementConfig, RunDetail, RunSummary, SearchDetail, TerrainFeature, TrainConfig } from "../../api/types";
 import { ALL_TERRAIN_FEATURES, MOVING_TERRAIN_FEATURES } from "../../api/types";
 import { NumberField, Switch } from "../../components/fields";
 import { Icon } from "../../components/icons";
@@ -21,6 +27,7 @@ import {
   ADVANCED_FIELDS,
   COURSES_PER_GEN_FIELD,
   EVAL_TRIES_FIELD,
+  EVOLUTION_FIELDS,
   FALLBACK_TRAIN_DEFAULTS,
   FEATURE_HELP,
   GROUP_LABELS,
@@ -32,6 +39,7 @@ import {
   toForm,
   validateForm,
   type ConfigForm,
+  type EvolutionFieldDef,
   type NumericFieldDef,
   type ReinforcementFieldDef,
 } from "./configForm";
@@ -40,10 +48,11 @@ import { learnerWords } from "./learnerWords";
 import { activeRun, trainStore, useTrain, type TrainSync } from "./trainStore";
 import type { BodySearchConfig } from "../../api/types";
 import { searchStore, useSearch } from "./searchStore";
-import { activeSearch, copySearch, FALLBACK_SEARCH_DEFAULTS, validateSearch } from "./searchModel";
+import { activeSearch, copySearch, FALLBACK_SEARCH_DEFAULTS, inSearch, validateSearch } from "./searchModel";
 import { getSearchSync } from "./sync";
 import { parseRounds, SearchSettings } from "./SearchForm";
 import { startsFromText } from "./oneBrain";
+import { brainChangeHolds, changedConfig, FIXED_REASONS, fixedSettings, formChanged, searchChanged, searchChangeHolds, type FixedSetting } from "./settingsChange";
 
 /** A new brain always learns step by step. */
 const WORDS = learnerWords("reinforcement");
@@ -56,12 +65,49 @@ export const SEARCH_TIP =
 export const NO_BRAIN_SEARCH_LINE = "Body search is on: changed bodies are tried alongside. The switch in the top bar turns it off.";
 
 /** What the training settings are, for the training dialog's title. */
-export const TRAIN_TIP = "The settings are kept with the brain: training more goes on with them. To train with other settings, reset the brain.";
+export const TRAIN_TIP = "The settings are kept with the brain: training more goes on with them, and most of them can be changed later from Settings.";
 
-export function SettingsDialog({ sync, robotId, mode, brain = null, onCancel }: { sync: TrainSync; robotId: string; mode: "train" | "search"; brain?: RunSummary | null; onCancel?: () => void }) {
-  const searching = mode === "search";
+/** What changing the settings does, for the change dialog's title. */
+export const CHANGE_TIP = "Change how it trains from here on. Nothing trained is lost. The locked settings say what the brain is; to train with others, reset the brain.";
+
+/** What the change dialog changes: a brain without a search, or a search (its own settings and those of all its bodies). */
+export type ChangeTarget = { kind: "brain"; run: RunDetail } | { kind: "search"; detail: SearchDetail };
+
+/** The living bodies' generations (from the runs list, else as the search last counted them), to tell whether the round in progress has begun. */
+export function livingGenerations(detail: SearchDetail, runs: readonly RunSummary[]): number[] {
+  return inSearch(detail.summary.variants)
+    .filter((v) => v.retired === null)
+    .map((v) => {
+      const runId = detail.bodies.find((b) => b.variant === v.id)?.run_id;
+      return runs.find((r) => r.id === runId)?.generation ?? v.generations;
+    });
+}
+
+export function SettingsDialog({
+  sync,
+  robotId,
+  mode,
+  brain = null,
+  onCancel,
+  change,
+}: {
+  sync: TrainSync;
+  robotId: string;
+  mode: "train" | "search" | "change";
+  brain?: RunSummary | null;
+  onCancel?: () => void;
+  /** Mode "change": what is changed, as it was when the dialog opened. */
+  change?: ChangeTarget;
+}) {
+  const changing = mode === "change" && change !== undefined;
+  // The settings in force when the dialog opened: what the form starts from and what the fixed ones keep.
+  const [opened] = useState(() => (change ? (change.kind === "brain" ? { train: change.run.config, search: null } : { train: change.detail.config, search: copySearch(change.detail.summary.config) }) : null));
+  const old = opened?.train ?? null;
+  const evolution = old?.learner.type === "evolution";
+  const fixed = useMemo(() => new Set<FixedSetting>(old ? fixedSettings(old) : []), [old]);
+  const searching = mode === "search" || (changing && change.kind === "search");
   // A search on a robot with a brain starts from it, with its settings: only the search's own are asked.
-  const fromBrain = searching && brain !== null;
+  const fromBrain = mode === "search" && brain !== null;
   const robots = useApp((s) => s.robots);
   const courses = useApp((s) => s.courses);
   const ready = useApp(selectServerReady);
@@ -75,20 +121,25 @@ export function SettingsDialog({ sync, robotId, mode, brain = null, onCancel }: 
   const searchDefaults = useSearch((s) => s.defaults);
   const searchPending = useSearch((s) => s.pending);
   const searchStartError = useSearch((s) => s.startError);
-  const [searchCfg, setSearchCfg] = useState<BodySearchConfig>(() => copySearch(searchDefaults ?? FALLBACK_SEARCH_DEFAULTS));
+  const [searchCfg, setSearchCfg] = useState<BodySearchConfig>(() => copySearch(opened?.search ?? searchDefaults ?? FALLBACK_SEARCH_DEFAULTS));
   const [searchTouched, setSearchTouched] = useState(false);
   const [roundsText, setRoundsText] = useState("");
   useEffect(() => {
+    if (changing) return;
     void getSearchSync().loadDefaults();
     searchStore.getState().set({ startError: null });
-  }, []);
+  }, [changing]);
   useEffect(() => {
-    if (searchDefaults && !searchTouched) setSearchCfg(copySearch(searchDefaults));
-  }, [searchDefaults, searchTouched]);
-  const base: TrainConfig = defaults ?? FALLBACK_TRAIN_DEFAULTS;
-  // Training uses the saved robot (the server trains a copy of it).
-  const robot = robots.find((r) => r.id === robotId);
-  const [form, setForm] = useState<ConfigForm>(() => toForm(base, useApp.getState().courses));
+    if (searchDefaults && !searchTouched && !changing) setSearchCfg(copySearch(searchDefaults));
+  }, [searchDefaults, searchTouched, changing]);
+  const base: TrainConfig = old ?? defaults ?? FALLBACK_TRAIN_DEFAULTS;
+  // Training uses the saved robot (the server trains a copy of it); a change shows the body the brain was trained on.
+  const libraryRobot = robots.find((r) => r.id === robotId);
+  const robot = change ? (change.kind === "brain" ? change.run.robot : change.detail.design) : libraryRobot;
+  const robotName = libraryRobot?.name ?? robot?.name ?? "this robot";
+  const [openedForm] = useState<ConfigForm>(() => toForm(base, useApp.getState().courses));
+  const [form, setForm] = useState<ConfigForm>(openedForm);
+  const [changeError, setChangeError] = useState<{ message: string; issues: Issue[] } | null>(null);
   const [advanced, setAdvanced] = useState(false);
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -110,8 +161,8 @@ export function SettingsDialog({ sync, robotId, mode, brain = null, onCancel }: 
   };
 
   useEffect(() => {
-    void sync.loadDefaults(FALLBACK_TRAIN_DEFAULTS);
-  }, [sync]);
+    if (!changing) void sync.loadDefaults(FALLBACK_TRAIN_DEFAULTS);
+  }, [sync, changing]);
   // Starting values for the step-by-step settings (the local backend, or a server
   // without the route, falls back to the copy in model/learner.ts).
   useEffect(() => {
@@ -125,14 +176,15 @@ export function SettingsDialog({ sync, robotId, mode, brain = null, onCancel }: 
       live = false;
     };
   }, [backend]);
+  // (A change keeps the settings in force: no defaults are put in.)
   useEffect(() => {
-    if (rlDefaults && !rlTouched) setForm((f) => ({ ...f, reinforcement: copyReinforcement(rlDefaults), valueHidden: rlDefaults.value_hidden.join(", ") }));
-  }, [rlDefaults, rlTouched]);
+    if (rlDefaults && !rlTouched && !changing) setForm((f) => ({ ...f, reinforcement: copyReinforcement(rlDefaults), valueHidden: rlDefaults.value_hidden.join(", ") }));
+  }, [rlDefaults, rlTouched, changing]);
   // Adopt server defaults when they arrive, unless the user already edited.
   useEffect(() => {
-    if (defaults && !touched)
+    if (defaults && !touched && !changing)
       setForm((f) => ({ ...toForm(defaults, courses), reinforcement: f.reinforcement, valueHidden: f.valueHidden }));
-  }, [defaults, touched, courses]);
+  }, [defaults, touched, courses, changing]);
   useEffect(() => {
     const k = (e: KeyboardEvent) => e.key === "Escape" && !busy && close();
     window.addEventListener("keydown", k);
@@ -152,13 +204,32 @@ export function SettingsDialog({ sync, robotId, mode, brain = null, onCancel }: 
     setRlTouched(true);
     setForm((f) => ({ ...f, reinforcement: { ...f.reinforcement, [k]: v } }));
   };
-  const rlField = (d: ReinforcementFieldDef) => (
-    <div key={d.key} className="adv-field">
+  const editEvo = (k: EvolutionFieldDef["key"], v: number) => {
+    setTouched(true);
+    setForm((f) => ({ ...f, evolution: { ...f.evolution, [k]: v } }));
+  };
+  /** A setting that cannot change any more (change mode): shown, off, with the reason in its tooltip. */
+  const lockOf = (k: FixedSetting): string | null => (changing && fixed.has(k) ? FIXED_REASONS[k] : null);
+  const locked = (why: string | null, field: React.ReactElement) =>
+    why ? (
+      <Tip key={field.key ?? undefined} text={why}>
+        <div className="adv-field locked">{field}</div>
+      </Tip>
+    ) : (
+      <div key={field.key ?? undefined} className="adv-field">
+        {field}
+      </div>
+    );
+  const rlField = (d: ReinforcementFieldDef) => {
+    const why = d.key === "learning_rate" || d.key === "action_noise" ? lockOf(d.key) : null;
+    return locked(
+      why,
       <NumberField
+        key={d.key}
         label={
           <>
             {d.label}
-            <InfoTip text={d.help} />
+            {!why && <InfoTip text={d.help} />}
           </>
         }
         value={form.reinforcement[d.key]}
@@ -168,20 +239,52 @@ export function SettingsDialog({ sync, robotId, mode, brain = null, onCancel }: 
         step={d.step}
         precision={d.precision}
         unit={d.unit}
-      />
-    </div>
-  );
+        disabled={!!why}
+      />,
+    );
+  };
+  const evoField = (d: EvolutionFieldDef) =>
+    locked(
+      null,
+      <NumberField
+        key={d.key}
+        label={
+          <>
+            {d.label}
+            <InfoTip text={d.help} />
+          </>
+        }
+        value={form.evolution[d.key]}
+        onChange={(v) => editEvo(d.key, d.integer ? Math.round(v) : v)}
+        min={d.min}
+        max={d.max}
+        step={d.step}
+        precision={d.precision}
+      />,
+    );
 
   const hidden = parseHidden(form.hidden);
-  const robotIssues = useMemo(() => (robot ? validateRobot(robot, { hints: false }) : []), [robot]);
+  // A change trains the body it was trained on: the library robot's issues do not matter then.
+  const robotIssues = useMemo(() => (robot && !changing ? validateRobot(robot, { hints: false }) : []), [robot, changing]);
   const shape = useMemo(() => {
     if (!robot || hidden === null) return null;
     const spec = { hidden, clock_hz: form.numbers.clock_hz };
     return brainSummary(spec, ioLayout(robot, spec));
   }, [robot, hidden, form.numbers.clock_hz]);
-  const problems = fromBrain ? [] : validateForm(form);
-  if (searching) problems.push(...validateSearch(searchCfg, parseRounds(roundsText)));
+  const problems = fromBrain ? [] : validateForm(form, evolution ? "evolution" : "reinforcement");
+  if (searching) problems.push(...validateSearch(searchCfg, changing ? null : parseRounds(roundsText)));
   const canStart = ready && !!robot && problems.length === 0 && !hasErrors(robotIssues) && !pending && !searchPending && !busy;
+  // Change mode: anything changed, and when it holds.
+  const trainDirty = changing && formChanged(openedForm, form);
+  const dirty = trainDirty || (changing && opened?.search != null && searchChanged(opened.search, searchCfg));
+  const canApply = ready && problems.length === 0 && dirty && !busy;
+  const liveRuns = useTrain((s) => s.runs);
+  const liveDetail = useSearch((s) => (change?.kind === "search" && s.detail?.info.id === change.detail.info.id ? s.detail : null));
+  const holds = !change
+    ? null
+    : change.kind === "brain"
+      ? brainChangeHolds(liveRuns.find((r) => r.id === change.run.summary.id)?.status ?? change.run.summary.status)
+      : searchChangeHolds((liveDetail ?? change.detail).summary, livingGenerations(liveDetail ?? change.detail, liveRuns));
 
   const toggleFeature = (f: TerrainFeature, on: boolean) => {
     const set = new Set(form.features);
@@ -197,6 +300,18 @@ export function SettingsDialog({ sync, robotId, mode, brain = null, onCancel }: 
     edit({ practiceCourses: courses.filter((c) => set.has(c.id)).map((c) => c.id) });
   };
   const heldOut = courses.filter((c) => !form.practiceCourses.includes(c.id));
+
+  // Apply a change: nothing is sent when nothing changed; the answer is put in the stores by the sync.
+  const apply = async () => {
+    if (!change || !old || !canApply) return;
+    setBusy(true);
+    setChangeError(null);
+    const train = trainDirty ? changedConfig(form, old) : old;
+    const err = change.kind === "brain" ? await sync.changeConfig(change.run.summary.id, train) : await getSearchSync().changeConfig(change.detail.info.id, { train, search: searchCfg });
+    setBusy(false);
+    if (err) setChangeError(err);
+    else trainStore.getState().set({ panel: "run" });
+  };
 
   // Only one thing trains at a time: stop the other brain or search first, then start.
   const start = async () => {
@@ -217,18 +332,19 @@ export function SettingsDialog({ sync, robotId, mode, brain = null, onCancel }: 
     // On success the new brain's RunUpdate (or the new search's SearchUpdate) closes the dialog and selects it.
   };
   // A robot without a brain is trained, whichever the mode: the search makes the brain.
-  const title = fromBrain ? "Body search for" : "Train";
+  const title = changing ? "Settings for" : fromBrain ? "Body search for" : "Train";
   // This robot's own brain, training: the search starts from it, so it is not "another one" to stop.
   const own = fromBrain && !otherSearch && other !== undefined && other.id === brain?.id;
-  const blocker = own ? null : otherSearch ? `${otherSearch.robot_name}'s body search is ${otherSearch.status === "paused" ? "paused" : "running"}` : other ? `${other.robot_name}'s brain is ${other.status === "paused" ? "paused" : "training"}` : null;
+  const blocker = changing || own ? null : otherSearch ? `${otherSearch.robot_name}'s body search is ${otherSearch.status === "paused" ? "paused" : "running"}` : other ? `${other.robot_name}'s brain is ${other.status === "paused" ? "paused" : "training"}` : null;
+  const hiddenWhy = lockOf("hidden");
 
   return (
     <div className="modal-backdrop" onClick={() => !busy && close()}>
-      <div className="modal new-brain" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={`${title} ${robot?.name ?? "this robot"}`}>
+      <div className="modal new-brain" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={`${title} ${robotName}`}>
         <div className="modal-head">
           <h2>
-            {title} {robot?.name ?? "this robot"}
-            <InfoTip text={searching ? SEARCH_TIP : TRAIN_TIP} />
+            {title} {robotName}
+            <InfoTip text={changing ? CHANGE_TIP : searching ? SEARCH_TIP : TRAIN_TIP} />
           </h2>
           <button className="icon-btn" onClick={close} disabled={busy} aria-label="Close">
             ×
@@ -245,7 +361,7 @@ export function SettingsDialog({ sync, robotId, mode, brain = null, onCancel }: 
             </Tip>
           )}
           {!fromBrain && shape && (
-            <Tip text="What the brain will be: inputs → hidden layers → outputs">
+            <Tip text={changing ? "What the brain is: inputs → hidden layers → outputs" : "What the brain will be: inputs → hidden layers → outputs"}>
               <div className="brain-shape" tabIndex={0}>
                 <div className="layers">
                   {shape.sizes.map((n, i) => (
@@ -264,9 +380,9 @@ export function SettingsDialog({ sync, robotId, mode, brain = null, onCancel }: 
             <>
               <h3 className="modal-sub">
                 Learning
-                <InfoTip text={WORDS.generation} />
+                <InfoTip text={evolution ? learnerWords("evolution").generation : WORDS.generation} />
               </h3>
-              <div className="adv-grid learn-main">{REINFORCEMENT_FIELDS.filter((d) => d.main).map(rlField)}</div>
+              <div className="adv-grid learn-main">{evolution ? EVOLUTION_FIELDS.map(evoField) : REINFORCEMENT_FIELDS.filter((d) => d.main).map(rlField)}</div>
 
               <h3 className="modal-sub">What it practises on</h3>
               <div className="row">
@@ -366,7 +482,7 @@ export function SettingsDialog({ sync, robotId, mode, brain = null, onCancel }: 
           )}
 
           {searching && robot && <h3 className="modal-sub">The bodies</h3>}
-          {searching && robot && !fromBrain && (
+          {searching && robot && !fromBrain && !changing && (
             <p className="note" style={{ margin: "0 0 6px" }}>
               {NO_BRAIN_SEARCH_LINE}
             </p>
@@ -380,7 +496,7 @@ export function SettingsDialog({ sync, robotId, mode, brain = null, onCancel }: 
                 setSearchCfg(s);
               }}
               rounds={roundsText}
-              onRounds={setRoundsText}
+              onRounds={changing ? undefined : setRoundsText}
               defaultChanges={searchDefaults?.changes}
             />
           )}
@@ -388,40 +504,50 @@ export function SettingsDialog({ sync, robotId, mode, brain = null, onCancel }: 
           {!fromBrain && (
             <div className={`collapsible adv-wrap${advanced ? " open" : ""}`}>
               <button className="btn ghost small" onClick={() => setAdvanced(!advanced)}>
-                {advanced ? "▾" : "▸"} Advanced{!fromServer ? " · local defaults" : ""}
+                {advanced ? "▾" : "▸"} Advanced{!fromServer && !changing ? " · local defaults" : ""}
               </button>
               {advanced && (
                 <>
-                  <div className="field">
-                    <span className="label">
-                      hidden layers
-                      <InfoTip text="Neurons per hidden layer, input side first. Empty = a direct input-to-output brain." />
-                    </span>
-                    <input className={`text-input mono${hidden === null ? " invalid" : ""}`} value={form.hidden} onChange={(e) => edit({ hidden: e.target.value })} placeholder="e.g. 32, 32" />
-                  </div>
-                  <div className="field">
-                    <span className="label">
-                      expectation network
-                      <InfoTip text={VALUE_HIDDEN_HELP} />
-                    </span>
-                    <input
-                      className={`text-input mono${problems.some((p) => p.field === "rl.value_hidden") ? " invalid" : ""}`}
-                      value={form.valueHidden}
-                      onChange={(e) => (setRlTouched(true), edit({ valueHidden: e.target.value }))}
-                      placeholder="e.g. 64, 64"
-                    />
-                  </div>
+                  <Tip text={hiddenWhy ?? ""}>
+                    <div className={`field${hiddenWhy ? " locked" : ""}`}>
+                      <span className="label">
+                        hidden layers
+                        {!hiddenWhy && <InfoTip text="Neurons per hidden layer, input side first. Empty = a direct input-to-output brain." />}
+                      </span>
+                      <input className={`text-input mono${hidden === null ? " invalid" : ""}`} value={form.hidden} disabled={!!hiddenWhy} onChange={(e) => edit({ hidden: e.target.value })} placeholder="e.g. 32, 32" />
+                    </div>
+                  </Tip>
+                  {!evolution && (
+                    <Tip text={lockOf("value_hidden") ?? ""}>
+                      <div className={`field${lockOf("value_hidden") ? " locked" : ""}`}>
+                        <span className="label">
+                          expectation network
+                          {!lockOf("value_hidden") && <InfoTip text={VALUE_HIDDEN_HELP} />}
+                        </span>
+                        <input
+                          className={`text-input mono${problems.some((p) => p.field === "rl.value_hidden") ? " invalid" : ""}`}
+                          value={form.valueHidden}
+                          disabled={!!lockOf("value_hidden")}
+                          onChange={(e) => (setRlTouched(true), edit({ valueHidden: e.target.value }))}
+                          placeholder="e.g. 64, 64"
+                        />
+                      </div>
+                    </Tip>
+                  )}
                   {(Object.keys(GROUP_LABELS) as Array<NumericFieldDef["group"]>).map((g) => (
                     <div key={g} className="adv-group">
                       <div className="label adv-head">{GROUP_LABELS[g].split(" (")[0]}</div>
                       <div className="adv-grid">
-                        {ADVANCED_FIELDS.filter((d) => d.group === g).map((d) => (
-                          <div key={d.key} className="adv-field">
+                        {ADVANCED_FIELDS.filter((d) => d.group === g).map((d) => {
+                          const why = d.key === "seed" || d.key === "clock_hz" ? lockOf(d.key) : null;
+                          return locked(
+                            why,
                             <NumberField
+                              key={d.key}
                               label={
                                 <>
                                   {d.label}
-                                  <InfoTip text={d.help} />
+                                  {!why && <InfoTip text={d.help} />}
                                 </>
                               }
                               value={form.numbers[d.key]}
@@ -431,18 +557,23 @@ export function SettingsDialog({ sync, robotId, mode, brain = null, onCancel }: 
                               step={d.step}
                               precision={d.precision}
                               unit={d.unit}
-                            />
-                          </div>
-                        ))}
-                        {g === "optimiser" && REINFORCEMENT_FIELDS.filter((d) => !d.main).map(rlField)}
+                              disabled={!!why}
+                            />,
+                          );
+                        })}
+                        {g === "optimiser" && !evolution && REINFORCEMENT_FIELDS.filter((d) => !d.main).map(rlField)}
                       </div>
                     </div>
                   ))}
-                  <button className="btn small ghost" onClick={() => (
-                      setForm(resetForm()), setTouched(false), setRlTouched(false)
-                    )}>
-                    {Icon.reset} Reset to defaults
-                  </button>
+                  {changing ? (
+                    <button className="btn small ghost" disabled={!trainDirty} onClick={() => setForm(openedForm)}>
+                      {Icon.undo} Back to the settings in force
+                    </button>
+                  ) : (
+                    <button className="btn small ghost" onClick={() => (setForm(resetForm()), setTouched(false), setRlTouched(false))}>
+                      {Icon.reset} Reset to defaults
+                    </button>
+                  )}
                 </>
               )}
             </div>
@@ -456,12 +587,27 @@ export function SettingsDialog({ sync, robotId, mode, brain = null, onCancel }: 
                 {p.message}
               </p>
             ))}
+            {holds && (
+              <Tip text={holds.tip}>
+                <p className="note" tabIndex={0} style={{ margin: 0 }}>
+                  {holds.line}
+                </p>
+              </Tip>
+            )}
+            {changeError && (
+              <div className="start-error">
+                <p className="note" style={{ color: "var(--danger)", margin: 0 }}>
+                  {changeError.message}
+                </p>
+                {changeError.issues.length > 0 && <IssuesList issues={changeError.issues} />}
+              </div>
+            )}
             {blocker && !busy && (
               <p className="note" style={{ margin: 0 }}>
                 {blocker}; only one thing trains at a time.
               </p>
             )}
-            {(stopError || startError || searchStartError) && (
+            {!changing && (stopError || startError || searchStartError) && (
               <div className="start-error">
                 <p className="note" style={{ color: "var(--danger)", margin: 0 }}>
                   {stopError ?? startError?.message ?? searchStartError?.message}
@@ -474,10 +620,16 @@ export function SettingsDialog({ sync, robotId, mode, brain = null, onCancel }: 
           <button className="btn ghost" onClick={close} disabled={busy}>
             Cancel
           </button>
-          <button className="btn primary" disabled={!canStart} onClick={() => void start()}>
-            {Icon.play}{" "}
-            {busy ? (blocker ? "Stopping the other one…" : "Starting…") : pending || searchPending ? "Starting…" : blocker ? "Stop it and start this one" : fromBrain ? "Start the search" : "Start training"}
-          </button>
+          {changing ? (
+            <button className="btn primary" disabled={!canApply} onClick={() => void apply()}>
+              {busy ? "Applying…" : "Apply"}
+            </button>
+          ) : (
+            <button className="btn primary" disabled={!canStart} onClick={() => void start()}>
+              {Icon.play}{" "}
+              {busy ? (blocker ? "Stopping the other one…" : "Starting…") : pending || searchPending ? "Starting…" : blocker ? "Stop it and start this one" : fromBrain ? "Start the search" : "Start training"}
+            </button>
+          )}
         </div>
       </div>
     </div>

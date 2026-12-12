@@ -154,6 +154,11 @@ pub struct GenParams {
 
 /// Everything that defines a training run besides the robot itself.
 /// `GET /api/train-defaults` returns `TrainConfig::default()`.
+///
+/// Most of it can be changed after the run has started (see "Changing the
+/// settings" in [`crate::protocol`]);
+/// [`validate_train_config_change`](crate::validate::validate_train_config_change)
+/// names the settings that are fixed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct TrainConfig {
@@ -1062,6 +1067,11 @@ pub struct RunSummary {
     /// is comparable between any two runs.
     #[serde(default)]
     pub benchmark: Option<f32>,
+    /// How many times new settings have taken hold in this run: the length
+    /// of [`RunDetail::config_changes`]. A client that holds the run's
+    /// detail reads it again when this differs from the summary it has.
+    #[serde(default)]
+    pub settings_changes: u32,
 }
 
 /// Everything about a run, as returned by `GET /api/runs/{id}`.
@@ -1086,6 +1096,14 @@ pub struct RunDetail {
     /// Generations for which a checkpoint exists (replays can be requested at
     /// these).
     pub checkpoints: Vec<u32>,
+    /// Where the run's settings changed (`PUT /runs/{id}/config`, or its
+    /// search's): for each change, the generations completed when the new
+    /// settings took hold, so generation `g + 1` is the first trained with
+    /// them. Oldest first, no value twice. `config` is the newest; earlier
+    /// settings are not kept. Charts mark these: scores before and after
+    /// one can be on different courses and different rewards.
+    #[serde(default)]
+    pub config_changes: Vec<u32>,
 }
 
 /// Convenience bundle used by tests and tools: a robot with a course.

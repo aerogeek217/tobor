@@ -255,6 +255,36 @@ impl OpenAiEs {
         &self.s.config
     }
 
+    /// New values for the population, σ, the learning rate and weight
+    /// decay, from the next generation on; the mean, Adam's moments and
+    /// step count and the generation counter stay. A σ or learning rate
+    /// that changes starts again from the new value (any annealing then
+    /// goes on from there); one that does not change keeps its current,
+    /// possibly annealed, value. The other settings stay as they are.
+    ///
+    /// A changed population is sound because noise is drawn per pair from
+    /// `(seed, generation, pair)`: the next generation draws pairs
+    /// `0..population / 2` of its own counter, whatever the population of
+    /// earlier generations was, and [`Optimizer::tell`] takes one fitness
+    /// per candidate of the population in force. Refused, with nothing
+    /// changed, if the result is invalid (see [`EsConfig::validate`]).
+    pub fn retune(&mut self, population: usize, sigma: f32, learning_rate: f32, weight_decay: f32) -> Result<(), BrainError> {
+        let mut c = self.s.config.clone();
+        c.population = population;
+        c.sigma = sigma;
+        c.learning_rate = learning_rate;
+        c.weight_decay = weight_decay;
+        c.validate()?;
+        if c.sigma != self.s.config.sigma {
+            self.s.sigma = c.sigma;
+        }
+        if c.learning_rate != self.s.config.learning_rate {
+            self.s.learning_rate = c.learning_rate;
+        }
+        self.s.config = c;
+        Ok(())
+    }
+
     /// Current σ (after any annealing).
     pub fn sigma(&self) -> f32 {
         self.s.sigma

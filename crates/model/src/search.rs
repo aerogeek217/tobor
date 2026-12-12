@@ -31,7 +31,9 @@
 //! a robot without a brain makes the brain. Rounds count from the brain's
 //! training age at that moment ([`BodySearchSummary::start_generation`]):
 //! round `r` ends when every living body has trained to
-//! `start_generation + r × stage_generations`. While a robot has a search,
+//! `start_generation + r × stage_generations` (as long as the length of a
+//! round has not been changed; [`BodySearchSummary::round_end`] is where
+//! the round in progress ends). While a robot has a search,
 //! its brain trains only as part of it.
 //!
 //! # Reverting to a body
@@ -86,6 +88,20 @@
 //! so a change made while a round is in progress applies to that round.
 //! Nothing else differs: the design stays the control, a round is as long,
 //! and the search saves and resumes exactly.
+//!
+//! # Changing the settings
+//!
+//! A search's settings ([`BodySearchConfig`]) and the training settings of
+//! its bodies (`TrainConfig`) can be changed after it has started
+//! (`PUT /searches/{id}/config` with [`SearchSettings`]). They take hold at
+//! the end of the round in progress, for every living body at once, or at
+//! once when no living body has trained in that round: see "Changing the
+//! settings" in [`crate::protocol`] for the rules. A smaller `variants`
+//! makes no body retire by itself: the retire step keeps the best
+//! `ceil(variants / 2)` as always and the breed step fills no place beyond
+//! `variants`, so the number comes down over the next rounds. A tighter
+//! budget or fewer kinds of change bind the bodies made from then on;
+//! bodies already made stay.
 //!
 //! Rules that keep the comparison honest:
 //!
@@ -321,9 +337,20 @@ pub struct BodySearchSummary {
     /// The design's training age (generations) when the search began: 0
     /// when the search made the robot's brain, the brain's generation when
     /// it started from one. Round `r` ends at
-    /// `start_generation + r × config.stage_generations`.
+    /// `start_generation + r × config.stage_generations` as long as
+    /// `stage_generations` has never been changed.
     #[serde(default)]
     pub start_generation: u32,
+    /// The training age at which the round in progress ends: every living
+    /// body trains to it, then they are compared. It is fixed while a
+    /// living body has trained in that round; when a round ends it moves
+    /// on by the `config.stage_generations` that holds then, so a changed
+    /// length applies to the rounds after the one in progress. 0 only in
+    /// data saved before this field: it is then
+    /// `start_generation + (round + 1) × config.stage_generations`, and
+    /// the server reports that value.
+    #[serde(default)]
+    pub round_end: u32,
     /// False while the search keeps its bodies as they are: rounds train
     /// and compare the living bodies, and none is retired or made (see the
     /// module docs). True for a new search and for one saved before this.
@@ -463,6 +490,19 @@ pub struct SearchDetail {
     /// Every body ever made, by id (retired ones included: their runs are
     /// kept until the search is deleted).
     pub bodies: Vec<SearchBody>,
+}
+
+/// `PUT /api/searches/{id}/config`: the settings a search goes on with.
+/// Both parts are given whole, also when only one changed (send the other
+/// as it is in `SearchDetail`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SearchSettings {
+    /// The training settings of every body. Checked with
+    /// `validate_train_config_change` against `SearchDetail::config`.
+    pub train: TrainConfig,
+    /// The search's own settings. Checked with `validate_body_search`.
+    pub search: BodySearchConfig,
 }
 
 /// `POST /api/searches/{id}/bodies/{body}/adopt`.

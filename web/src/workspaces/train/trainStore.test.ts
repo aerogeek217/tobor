@@ -42,6 +42,7 @@ const summary = (p: Partial<RunSummary> = {}): RunSummary => ({
   tunes_body: false,
   search: null,
   benchmark: null,
+  settings_changes: 0,
   learner: "evolution",
   ...p,
 });
@@ -70,6 +71,7 @@ const detail = (gens: number[], p: Partial<RunDetail> = {}): RunDetail => ({
   gens: gens.map((g) => gen(g)),
   evals: [],
   checkpoints: [0],
+  config_changes: [],
   ...p,
 });
 
@@ -293,5 +295,73 @@ describe("train sync", () => {
     expect(await t.sync.deleteRun("locked")).toBe("Run is training");
     expect(await t.sync.deleteRun("r1")).toBeNull();
     expect(t.store.getState().runs).toEqual([]);
+  });
+});
+
+describe("changing a brain's settings", () => {
+  it("puts the run the server answers in the store at once; an error carries its issues", async () => {
+    const t = setup([summary({ status: "stopped" })]);
+    await t.sync.refreshRuns();
+    t.sync.select("r1");
+    t.detail.resolve(detail([0, 1, 2], { summary: summary({ status: "stopped", generation: 2 }) }));
+    await flush();
+    const sent: unknown[] = [];
+    const config = { ...FALLBACK_TRAIN_DEFAULTS, max_episode_secs: 60 };
+    Object.assign(t.backend, {
+      changeRunConfig: async (id: string, c: unknown) => {
+        sent.push([id, c]);
+        if (id === "body") throw new BackendError("This run is a body of a body search: change the search's settings instead.", 409);
+        return detail([0, 1, 2], { summary: summary({ status: "stopped", generation: 2 }), config, config_changes: [2] });
+      },
+    });
+    expect(await t.sync.changeConfig("r1", config)).toBeNull();
+    expect(sent).toEqual([["r1", config]]);
+    const run = t.store.getState().run!;
+    expect(run.detail.config.max_episode_secs).toBe(60);
+    expect(run.detail.config_changes).toEqual([2]);
+    expect(await t.sync.changeConfig("body", config)).toEqual({ message: "This run is a body of a body search: change the search's settings instead.", issues: [] });
+  });
+
+  it("reads the run on screen again on a RunUpdate that changes nothing (another window changed its settings)", async () => {
+    const t = setup([summary({ status: "stopped", generation: 2 })]);
+    await t.sync.refreshRuns();
+    t.sync.select("r1");
+    t.detail.resolve(detail([0, 1, 2], { summary: summary({ status: "stopped", generation: 2 }) }));
+    await flush();
+    const again = t.nextDetail();
+    t.sock.push({ type: "run_update", run: summary({ status: "stopped", generation: 2 }) });
+    again.resolve(detail([0, 1, 2], { summary: summary({ status: "stopped", generation: 2 }), config: { ...FALLBACK_TRAIN_DEFAULTS, eval_tries: 3 } }));
+    await flush();
+    expect(t.store.getState().run!.detail.config.eval_tries).toBe(3);
+    // An update that changes something is applied as it is, without a fetch.
+    const none = t.nextDetail();
+    t.sock.push({ type: "run_update", run: summary({ status: "running", generation: 2 }) });
+    none.resolve(detail([], { config: { ...FALLBACK_TRAIN_DEFAULTS, eval_tries: 9 } }));
+    await flush();
+    expect(t.store.getState().run!.detail.config.eval_tries).toBe(3);
+    expect(t.store.getState().run!.detail.summary.status).toBe("running");
+  });
+
+  it("reads the run on screen again when new settings took hold while it trains (the update carries other news too)", async () => {
+    const t = setup([summary({ status: "running", generation: 2 })]);
+    await t.sync.refreshRuns();
+    t.sync.select("r1");
+    t.detail.resolve(detail([0, 1, 2], { summary: summary({ status: "running", generation: 2 }) }));
+    await flush();
+    expect(t.store.getState().run!.detail.config_changes).toEqual([]);
+    const again = t.nextDetail();
+    const now = summary({ status: "running", generation: 3, settings_changes: 1 });
+    t.sock.push({ type: "run_update", run: now });
+    again.resolve(detail([0, 1, 2, 3], { summary: now, config_changes: [3] }));
+    await flush();
+    expect(t.store.getState().run!.detail.config_changes).toEqual([3]);
+    expect(t.store.getState().run!.detail.summary.settings_changes).toBe(1);
+    // The next update has the same count: applied as it is, without a fetch.
+    const none = t.nextDetail();
+    t.sock.push({ type: "run_update", run: summary({ status: "running", generation: 4, settings_changes: 1 }) });
+    none.resolve(detail([], { config_changes: [] }));
+    await flush();
+    expect(t.store.getState().run!.detail.config_changes).toEqual([3]);
+    expect(t.store.getState().run!.detail.summary.generation).toBe(4);
   });
 });

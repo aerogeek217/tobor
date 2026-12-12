@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ClientMsg, SearchDetail, SearchInfo, ServerMsg } from "../../api/types";
+import { BackendError } from "../../api/backend";
 import { WsClient, type SocketLike } from "../../api/wsClient";
 import type { Backend } from "../../api/backend";
 import { presetRobots } from "../../api/presets";
@@ -54,6 +55,7 @@ const detail = (i: SearchInfo, n = 32): SearchDetail => ({
     round: i.round,
     best: i.best ?? 0,
     start_generation: 0,
+    round_end: 0,
     evolving: true,
     variants: [0, 1].map((id) => ({
       id,
@@ -105,11 +107,14 @@ function setup(list: SearchInfo[] = []) {
   const store = createSearchStore();
   const selected: Array<string | null> = [];
   let started = 0;
-  const sync = connectSearchSync(store, ws, () => backend, { selectRun: (id) => selected.push(id), onStarted: () => started++ });
-  return { sock, store, sync, details, selected, reverts, refuseWith: (m: string | null) => (refuse = m), get fetches() {
+  let refreshed = 0;
+  const sync = connectSearchSync(store, ws, () => backend, { selectRun: (id) => selected.push(id), onStarted: () => started++, refreshRun: () => refreshed++ });
+  return { sock, store, sync, backend, details, selected, reverts, refuseWith: (m: string | null) => (refuse = m), get fetches() {
     return fetches;
   }, get started() {
     return started;
+  }, get refreshed() {
+    return refreshed;
   } };
 }
 
@@ -315,5 +320,47 @@ describe("Live in a search", () => {
     const t = await open(info({ training: 0 }));
     t.sock.push({ type: "search_update", search: info({ training: 7 }) });
     expect(nextBody(t.store.getState())).toBeNull();
+  });
+});
+
+describe("changing a search's settings", () => {
+  it("shows the search as the server answers at once and reads the body on screen again; an error carries its issues", async () => {
+    const t = setup([info({ status: "running", training: 1 })]);
+    await t.sync.refresh();
+    t.details.set("s1", detail(info({ status: "running", training: 1 })));
+    t.sync.select("s1");
+    await flush();
+    const sent: unknown[] = [];
+    const answer = detail(info({ status: "running", training: 1 }));
+    answer.summary = { ...answer.summary, config: { ...FALLBACK_SEARCH_DEFAULTS, stage_generations: 80 } };
+    Object.assign(t.backend, {
+      changeSearchConfig: async (id: string, settings: unknown) => {
+        sent.push([id, settings]);
+        if (id === "bad") throw new BackendError("The body search settings are not valid.", 400, [{ severity: "error", target: { type: "config" }, message: "The seed cannot be changed once training has started. Reset the brain to train with another." }]);
+        return answer;
+      },
+    });
+    const settings = { train: FALLBACK_TRAIN_DEFAULTS, search: answer.summary.config };
+    expect(await t.sync.changeConfig("s1", settings)).toBeNull();
+    expect(sent).toEqual([["s1", settings]]);
+    expect(t.store.getState().detail?.summary.config.stage_generations).toBe(80);
+    expect(t.refreshed).toBe(1);
+    const err = await t.sync.changeConfig("bad", settings);
+    expect(err?.message).toMatch(/not valid/);
+    expect(err?.issues[0].message).toMatch(/seed/);
+  });
+
+  it("reads the detail again on an update that changes nothing (another window changed the settings)", async () => {
+    const i = info({ status: "running", training: 1 });
+    const t = setup([i]);
+    await t.sync.refresh();
+    t.details.set("s1", detail(i));
+    t.sync.select("s1");
+    await flush();
+    const before = t.fetches;
+    t.sock.push({ type: "search_update", search: { ...i } });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(t.fetches).toBe(before + 1);
+    expect(t.refreshed).toBe(1);
   });
 });

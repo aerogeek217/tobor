@@ -50,7 +50,7 @@ export function StatusBar({ status }: { status: RobotStatus }) {
 
 export function StatusFigure({ status }: { status: RobotStatus }) {
   if (!status.hasBrain) return <span className="st-fig" />;
-  if (status.share === null) return <span className="st-fig quiet">{status.generation} gen</span>;
+  if (status.share === null) return <span className="st-fig quiet">brain {status.generation}</span>;
   return (
     <span className="st-fig">
       {ofThirtyTwo(status.share)}

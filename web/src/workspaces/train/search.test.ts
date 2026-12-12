@@ -16,7 +16,11 @@ import {
   isBrainRun,
   lineage,
   proportionsOnly,
+  roundBegan,
+  roundEnd,
   roundProgress,
+  bodyChipName,
+  pickerBodies,
   protectedFor,
   roundSeries,
   roundStep,
@@ -57,6 +61,7 @@ const run = (p: Partial<RunSummary>): RunSummary => ({
   learner: "evolution",
   search: null,
   benchmark: null,
+  settings_changes: 0,
   ...p,
 });
 
@@ -145,6 +150,7 @@ describe("rounds and the bodies", () => {
     round: 2,
     best: 2,
     start_generation: 0,
+    round_end: 0,
     evolving: true,
     variants: [
       variant({ id: 0, scores: [score(1, 0.5, 2), score(2, 0.55, 2)] }),
@@ -245,25 +251,65 @@ describe("rounds and the bodies", () => {
   });
 
   it("says how far a body is through the round", () => {
-    // Round 3 of a search with 50 generations per round: every body starts it at generation 100.
-    expect(roundProgress(100, 2, 50, 0)).toBe(0);
-    expect(roundProgress(125, 2, 50, 0)).toBe(0.5);
-    expect(roundProgress(150, 2, 50, 0)).toBe(1);
-    // Never outside 0..1, and nothing without a generation.
-    expect(roundProgress(90, 2, 50, 0)).toBe(0);
-    expect(roundProgress(175, 2, 50, 0)).toBe(1);
-    expect(roundProgress(null, 2, 50, 0)).toBeNull();
-    expect(roundProgress(10, 0, 0, 0)).toBeNull();
+    // Round 3 of a search with 50 generations per round: every body starts it at generation 100 and trains to 150.
+    expect(roundProgress(100, 100, 150)).toBe(0);
+    expect(roundProgress(125, 100, 150)).toBe(0.5);
+    expect(roundProgress(150, 100, 150)).toBe(1);
+    // Never outside 0..1, and nothing without a generation or a round of no length.
+    expect(roundProgress(90, 100, 150)).toBe(0);
+    expect(roundProgress(175, 100, 150)).toBe(1);
+    expect(roundProgress(null, 100, 150)).toBeNull();
+    expect(roundProgress(10, 0, 0)).toBeNull();
   });
 
-  it("counts the rounds from where the brain stood when the search began", () => {
-    // Started from a brain at generation 1500, 50 per round: round 1 runs 1500 to 1550, round 3 1600 to 1650.
-    expect(roundProgress(1500, 0, 50, 1500)).toBe(0);
-    expect(roundProgress(1525, 0, 50, 1500)).toBe(0.5);
-    expect(roundProgress(1625, 2, 50, 1500)).toBe(0.5);
-    expect(roundProgress(1650, 2, 50, 1500)).toBe(1);
-    // Counted from 0 it would look finished long ago.
-    expect(roundProgress(1525, 0, 50, 0)).toBe(1);
+  it("finds where the round in progress began and where it ends", () => {
+    const base = { config: { ...FALLBACK_SEARCH_DEFAULTS, stage_generations: 50 }, start_generation: 0, round_end: 0 };
+    // Before the first comparison: from the brain's age when the search began.
+    expect(roundBegan({ ...base, round: 0, start_generation: 1500, round_end: 1550, variants: [variant({ id: 0 })] })).toBe(1500);
+    // After one: the training age of the latest comparison.
+    const two = [variant({ id: 0, scores: [score(1, 0.4, 1, 1550), score(2, 0.5, 1, 1600)] }), variant({ id: 3, scores: [score(2, 0.3, 2, 1600)] })];
+    expect(roundBegan({ ...base, round: 2, start_generation: 1500, round_end: 1650, variants: two })).toBe(1600);
+    // The round in progress keeps its length when the setting changes: round_end says where it ends.
+    expect(roundEnd({ ...base, round: 2, start_generation: 1500, round_end: 1650, config: { ...base.config, stage_generations: 80 } })).toBe(1650);
+    // Data from before round_end (0): start + (round + 1) × stage.
+    expect(roundEnd({ ...base, round: 2, start_generation: 1500 })).toBe(1650);
+    expect(roundEnd({ ...base, round: 0 })).toBe(50);
+    // No comparison of the latest round kept (bodies removed): from where it ends, back one length.
+    expect(roundBegan({ ...base, round: 2, round_end: 150, variants: [variant({ id: 0 })] })).toBe(100);
+  });
+
+  it("names a body on Play's chip: the robot's name for the starting design", () => {
+    expect(bodyChipName(0, "Dog")).toBe("Dog");
+    expect(bodyChipName(5, "Dog")).toBe("Body 5");
+  });
+
+  it("lists the living bodies for Play's picker in rank order, marking the best and the one training", () => {
+    const summary = {
+      round: 3,
+      best: 4,
+      variants: [
+        variant({ id: 0, scores: [score(2, 0.5, 1), score(3, 0.5, 2)] }),
+        variant({ id: 1, parent: 0, retired: 2, scores: [score(1, 0.2, 3), score(2, 0.1, 4)] }),
+        variant({ id: 2, parent: 0, removed: true, retired: 3, scores: [score(3, 0.9, 1)] }),
+        variant({ id: 4, parent: 0, scores: [score(3, 0.6, 1)] }),
+        variant({ id: 5, parent: 4, born: 3 }),
+        // Reverted to: compared last in round 1.
+        variant({ id: 6, parent: 0, restored: 3, scores: [score(1, 0.3, 2)] }),
+        variant({ id: 7, parent: 0, scores: [score(3, 0.2, 3)] }),
+      ],
+    };
+    const rows = pickerBodies(summary, 7);
+    expect(rows.map((r) => r.id)).toEqual([4, 0, 7, 6, 5]);
+    expect(rows.map((r) => r.rank)).toEqual([1, 2, 3, null, null]);
+    expect(rows.find((r) => r.best)?.id).toBe(4);
+    expect(rows.filter((r) => r.training).map((r) => r.id)).toEqual([7]);
+    expect(rows.find((r) => r.id === 5)?.completion).toBeNull();
+    expect(rows.find((r) => r.id === 6)?.completion).toBeCloseTo(0.3);
+    // No best before the first comparison.
+    expect(pickerBodies({ ...summary, round: 0, best: 0, variants: [variant({ id: 0 }), variant({ id: 1, parent: 0 })] }, null).map((r) => [r.id, r.best])).toEqual([
+      [0, false],
+      [1, false],
+    ]);
   });
 
   it("knows a body's line and its protection", () => {
@@ -358,6 +404,7 @@ describe("a search reverted to a body", () => {
     round: 3,
     best: 2,
     start_generation: 0,
+    round_end: 0,
     evolving: true,
     variants: [
       variant({ id: 0, scores: [score(1, 0.5, 2), score(2, 0.5, 3), score(3, 0.5, 3)] }),

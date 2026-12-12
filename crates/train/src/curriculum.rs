@@ -99,6 +99,26 @@ impl Curriculum {
         }
     }
 
+    /// New limits and switch from changed settings (`t`), as [`Self::new`]
+    /// derives them. The level stays where it is, moved only as far as
+    /// needed to lie within the new floor and cap; when that moves it, the
+    /// moving average and the count of generations at the level restart as
+    /// after any change of level. Returns true when the level moved.
+    pub fn set_limits(&mut self, t: &TerrainConfig) -> bool {
+        let fresh = Curriculum::new(t);
+        self.floor = fresh.floor;
+        self.cap = fresh.cap;
+        self.auto = fresh.auto;
+        let level = self.level.clamp(self.floor, self.cap);
+        if level == self.level {
+            return false;
+        }
+        self.level = level;
+        self.smoothed = 0.5 * (RAISE_THRESHOLD + LOWER_THRESHOLD);
+        self.gens_at_level = 0;
+        true
+    }
+
     /// Difficulties of the `k` generated courses of a generation, easiest
     /// first: evenly spaced over `[level · (1 − SPREAD), level]`.
     pub fn course_difficulties(&self, k: usize) -> Vec<f32> {
@@ -236,6 +256,26 @@ mod tests {
             assert_eq!(c.update(0.0), LevelChange::Held);
         }
         assert_eq!(c.update(0.0), LevelChange::Lowered);
+    }
+
+    #[test]
+    fn new_limits_move_the_level_only_as_far_as_needed() {
+        let mut c = Curriculum::new(&terrain(0.0, 1.0, true));
+        c.level = 0.5;
+        c.smoothed = 0.7;
+        c.gens_at_level = 6;
+        // Limits around the level: only the limits and the switch change.
+        assert!(!c.set_limits(&terrain(0.2, 0.8, false)));
+        assert_eq!((c.level, c.smoothed, c.gens_at_level), (0.5, 0.7, 6));
+        assert_eq!((c.floor, c.cap, c.auto), (0.2, 0.8, false));
+        // A cap below the level brings it down to the cap and restarts the
+        // average and the count.
+        assert!(c.set_limits(&terrain(0.2, 0.3, true)));
+        assert_eq!((c.level, c.gens_at_level), (0.3, 0));
+        assert_eq!(c.smoothed, 0.5 * (RAISE_THRESHOLD + LOWER_THRESHOLD));
+        // A floor above it brings it up.
+        assert!(c.set_limits(&terrain(0.6, 1.0, true)));
+        assert_eq!(c.level, 0.6);
     }
 
     #[test]

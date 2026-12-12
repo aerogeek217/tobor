@@ -158,6 +158,35 @@ export const REINFORCEMENT_FIELDS: ReinforcementFieldDef[] = [
   { key: "minibatch", label: "Moments per learning step", help: "How many moments of the attempts each small learning step looks at. Larger is steadier; smaller takes more steps.", min: MIN_MINIBATCH, max: MAX_MINIBATCH, step: 256, precision: 0, integer: true },
 ];
 
+/** A setting of the earlier learner, evolution (only brains trained that way show these). */
+export type EvolutionKey = "population" | "sigma" | "learning_rate" | "weight_decay";
+
+export interface EvolutionFieldDef {
+  key: EvolutionKey;
+  label: string;
+  help: string;
+  min: number;
+  max: number;
+  step: number;
+  precision: number;
+  integer?: boolean;
+}
+
+/** `MAX_POPULATION` (limits.rs). */
+export const MAX_POPULATION = 8192;
+
+/**
+ * Evolution's own settings, in display order, with the limits of
+ * `validate_train_config`. Shown only when a brain that learned by
+ * evolution has its settings changed: a new brain always learns step by step.
+ */
+export const EVOLUTION_FIELDS: EvolutionFieldDef[] = [
+  { key: "population", label: "Variations per generation", help: `How many changed copies of the brain try the courses each generation, an even number from 8 to ${MAX_POPULATION}. More moves steadier; each generation takes longer.`, min: 8, max: MAX_POPULATION, step: 2, precision: 0, integer: true },
+  { key: "sigma", label: "Size of a change", help: "How far each copy's numbers are moved from the brain's. Bigger tries out more; smaller fine-tunes.", min: 0.0001, max: 10, step: 0.005, precision: 4 },
+  { key: "learning_rate", label: "Step size", help: "How far the brain moves toward the copies that did better, each generation.", min: 0.00001, max: 10, step: 0.005, precision: 5 },
+  { key: "weight_decay", label: "Pull toward zero", help: "How strongly the brain's numbers are pulled back toward zero each generation, which keeps them from growing without need. 0 switches it off.", min: 0, max: 1, step: 0.001, precision: 4 },
+];
+
 export const VALUE_HIDDEN_HELP = `Neurons per hidden layer of a second network that guesses how well things will go from each moment. It is used only while training and is never part of the brain. Up to ${MAX_HIDDEN_LAYERS} layers of 1 to ${MAX_HIDDEN_UNITS}.`;
 
 /** Shown with the generated-terrain switch, not under Advanced. */
@@ -211,6 +240,8 @@ export interface ConfigForm {
   reinforcement: ReinforcementConfig;
   /** Hidden layers of the expectation network, as text like "64, 64". */
   valueHidden: string;
+  /** Evolution's settings (used only for a brain that learns by evolution). */
+  evolution: Record<EvolutionKey, number>;
 }
 
 /**
@@ -237,6 +268,7 @@ export function toForm(
   return {
     reinforcement: rl,
     valueHidden: rl.value_hidden.join(", "),
+    evolution: { population: c.population, sigma: c.sigma, learning_rate: c.learning_rate, weight_decay: c.weight_decay },
     generatedTerrain: c.courses_per_gen > 0,
     practiceCourses: practiceIds(c, library),
     features: c.terrain.features.slice(),
@@ -298,11 +330,23 @@ export function reinforcementFromForm(f: ConfigForm): ReinforcementConfig | null
   return { ...s, attempts: Math.round(s.attempts), epochs: Math.round(s.epochs), minibatch: Math.round(s.minibatch), value_hidden: valueHidden };
 }
 
-export function validateForm(f: ConfigForm): FormProblem[] {
+/** The checks of `validate_train_config` on evolution's settings, in the interface's words. */
+export function validateEvolution(e: ConfigForm["evolution"]): FormProblem[] {
+  const p: FormProblem[] = [];
+  if (!Number.isInteger(e.population) || e.population < 8 || e.population > MAX_POPULATION || e.population % 2 !== 0) p.push({ field: "evo.population", message: `Variations per generation: an even number from 8 to ${MAX_POPULATION}.` });
+  if (!(e.sigma > 0 && e.sigma <= 10)) p.push({ field: "evo.sigma", message: "Size of a change: above 0, at most 10." });
+  if (!(e.learning_rate > 0 && e.learning_rate <= 10)) p.push({ field: "evo.learning_rate", message: "Step size: above 0, at most 10." });
+  if (!(e.weight_decay >= 0 && e.weight_decay <= 1)) p.push({ field: "evo.weight_decay", message: "Pull toward zero: between 0 and 1." });
+  return p;
+}
+
+/** The form's problems. `learner` "evolution": a brain that learns by evolution, whose evolution settings are checked instead of the step-by-step ones. */
+export function validateForm(f: ConfigForm, learner: "evolution" | "reinforcement" = "reinforcement"): FormProblem[] {
   const p: FormProblem[] = [];
   if (parseHidden(f.hidden) === null) p.push({ field: "hidden", message: "Hidden layers: up to 8 whole numbers between 1 and 1024, e.g. 32, 32." });
   if (f.start_difficulty > f.numbers.max_difficulty) p.push({ field: "start_difficulty", message: "Start difficulty is above the maximum difficulty." });
   if (!f.generatedTerrain && f.practiceCourses.length === 0) p.push({ field: "practice", message: "Tick at least one saved course to practise on, or switch generated terrain on." });
+  if (learner === "evolution") return [...p, ...validateEvolution(f.evolution)];
   const rl = reinforcementFromForm(f);
   if (rl === null) p.push({ field: "rl.value_hidden", message: `Expectation network: up to ${MAX_HIDDEN_LAYERS} whole numbers between 1 and ${MAX_HIDDEN_UNITS}, e.g. 64, 64.` });
   for (const x of validateReinforcement(rl ?? { ...f.reinforcement, value_hidden: [] })) p.push({ field: `rl.${x.field}`, message: x.message });

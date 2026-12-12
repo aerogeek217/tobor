@@ -14,7 +14,7 @@ import {
   validateForm,
 } from "./configForm";
 import { applyEval, applyGen, applyRunUpdate, binLabel, difficultyBins, evalAt, formatFactor, fromDetail, gaitQuality, headlineValidation, mergeByGeneration, mergeDetail, nearestCheckpoint, realTimeFactor, upsertSummary } from "./runModel";
-import { decimate, generationDomain, linearScale, nearestIndex, niceTicks, paddedExtent } from "./chartMath";
+import { decimate, generationDomain, linearScale, markNear, nearestIndex, niceTicks, paddedExtent, settingsChangedText } from "./chartMath";
 import { PlaybackClock, END_HOLD_SECS, angleDelta, frameBlend, interpolateExtra, interpolateMovers, interpolatePose, lerpAngle, replayDuration, scheduleMovers } from "./playback";
 import { trailingMean } from "./Charts";
 import { brainGeometry, edgesOfNode, hitNode, layerOffsets, sensorReadingsFromActivations, strongestEdges } from "./brainLayout";
@@ -38,6 +38,7 @@ const summary = (p: Partial<RunSummary> = {}): RunSummary => ({
   tunes_body: false,
   search: null,
   benchmark: null,
+  settings_changes: 0,
   learner: "evolution",
   ...p,
 });
@@ -87,6 +88,7 @@ const detail = (p: Partial<RunDetail> = {}): RunDetail => ({
   gens: [gen(0), gen(1), gen(2)],
   evals: [ev(0)],
   checkpoints: [0],
+  config_changes: [],
   ...p,
 });
 
@@ -521,5 +523,16 @@ describe("brain layout", () => {
     const m = sensorReadingsFromActivations(layout.inputs, acts);
     expect(m.get(3)).toBeCloseTo(0.7);
     expect(m.size).toBe(3);
+  });
+});
+
+describe("marks of a settings change on a brain's charts", () => {
+  it("finds the change near the pointer and says what it means", () => {
+    expect(markNear([40, 120], 41, 3)).toBe(40);
+    expect(markNear([40, 120], 118, 3)).toBe(120);
+    expect(markNear([40, 120], 80, 3)).toBeNull();
+    expect(markNear([40, 43], 42, 3)).toBe(43);
+    expect(markNear([], 10, 5)).toBeNull();
+    expect(settingsChangedText(150)).toBe("Settings changed after brain 150: scores before and after can be on different courses.");
   });
 });

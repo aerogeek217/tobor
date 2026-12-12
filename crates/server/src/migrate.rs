@@ -31,7 +31,7 @@
 //! nothing. Each move is logged and appended to `one-brain-migration.json`.
 
 use crate::runs::same_body;
-use crate::runs::storage::{RunDir, RunMeta};
+use crate::runs::storage::{RunDir, RunMeta, now_unix};
 use crate::searches::fresh_id;
 use crate::searches::storage::{SearchDir, SearchMeta};
 use crate::store::{Library, check_id, write_atomic};
@@ -187,12 +187,6 @@ fn execute(
     }
 }
 
-fn now_unix() -> f64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0)
-}
 
 /// Appends one move to the log file (rewritten atomically).
 fn append_log(data_dir: &Path, m: &Move) -> io::Result<()> {

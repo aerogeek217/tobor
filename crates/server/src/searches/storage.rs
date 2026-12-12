@@ -2,8 +2,8 @@
 //!
 //! | file | content |
 //! |---|---|
-//! | `search.json` | [`SearchMeta`]: the reported `SearchInfo`, the run settings, the design, the search settings, the round limit and which run holds which body (rewritten atomically) |
-//! | `state.json` | `tobor_train::search::SearchCheckpoint`: the family tree, every body's robot and every living body's trainer, at the last consistent point (rewritten atomically) |
+//! | `search.json` | [`SearchMeta`]: the reported `SearchInfo`, the newest training settings asked for, the design, the newest search settings asked for, the round limit and which run holds which body (rewritten atomically) |
+//! | `state.json` | `tobor_train::search::SearchCheckpoint`: the family tree, every body's robot, every living body's trainer and any settings that wait for the end of a round, at the last consistent point (rewritten atomically) |
 //! | `discarding` | present only while a Discard is in progress: written first, so a Discard cut short is recognised at start-up and finished |
 //!
 //! Each body's brain, history and checkpoints live in an ordinary run
@@ -35,8 +35,12 @@ pub struct BodyRun {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SearchMeta {
     pub info: SearchInfo,
+    /// The newest training settings asked for (`SearchDetail::config`):
+    /// they win over `state.json`'s at a resume.
     pub config: TrainConfig,
     pub design: RobotSpec,
+    /// The newest search settings asked for (`BodySearchSummary::config`
+    /// as reported), likewise.
     pub search: BodySearchConfig,
     /// Stop by itself once this many rounds are complete; `None` = until
     /// stopped.
