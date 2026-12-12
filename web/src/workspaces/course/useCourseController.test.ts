@@ -13,7 +13,8 @@ vi.mock("react", async (original) => ({
 
 import { useCourseEditor } from "../../state/courseStore";
 import { makeViewport, worldToScreen } from "../../render/viewport";
-import { useCourseController } from "./useCourseController";
+import { deletePoints } from "../../model/course";
+import { parseRef, useCourseController } from "./useCourseController";
 
 const st = () => useCourseEditor.getState();
 const doc = () => st().history.present;
@@ -40,6 +41,22 @@ const pressEscape = () => {
   st().cancelGesture();
   st().set({ selection: [], moverSelection: [] });
 };
+
+/** What the editor's key handler does on Delete with no moving part selected (CourseWorkspace). */
+const pressDelete = () => {
+  const s = st();
+  if (!s.selection.length) return;
+  s.apply((d) => deletePoints(d, s.selection.map(parseRef)));
+  s.set({ selection: [] });
+};
+
+const click = (x: number, y: number) => {
+  h.down!(at(x, y));
+  h.up!(at(x, y));
+};
+
+/** The points the selection names now. */
+const selectedPoints = () => st().selection.map(parseRef).map((r) => doc().terrain[r.line]?.points[r.index]);
 
 let h: ReturnType<typeof useCourseController>["handlers"];
 
@@ -110,5 +127,58 @@ describe("a drag in the course editor ends with its gesture", () => {
     expect(st().selection).toEqual([]);
     h.up!(at(11, -1));
     expect(st().history.gestureBase).toBeNull();
+  });
+});
+
+describe("a point selection never comes to name another point", () => {
+  it("a stroke that extends the line at its start drops the selection, so Delete removes nothing else", () => {
+    click(5, 0);
+    expect(selectedPoints()).toEqual([{ x: 5, y: 0 }]);
+    st().setTool("draw");
+    h.down!(at(0, 0));
+    h.move!(at(-1, 0));
+    h.move!(at(-2, 0));
+    h.up!(at(-2, 0));
+    expect(doc().terrain[0].points).toEqual([{ x: -2, y: 0 }, { x: 0, y: 0 }, { x: 5, y: 0 }, { x: 10, y: 0 }]);
+    expect(selectedPoints()).toEqual([]);
+    pressDelete();
+    expect(doc().terrain[0].points).toHaveLength(4);
+  });
+
+  it("undoing an inserted point drops the selection, so Delete removes nothing else", () => {
+    click(2.5, 0); // on the segment: inserts a point there
+    expect(doc().terrain[0].points).toHaveLength(4);
+    click(5, 0);
+    expect(selectedPoints()).toEqual([{ x: 5, y: 0 }]);
+    st().undo();
+    expect(doc().terrain[0].points).toEqual([{ x: 0, y: 0 }, { x: 5, y: 0 }, { x: 10, y: 0 }]);
+    expect(selectedPoints()).toEqual([]);
+    pressDelete();
+    expect(doc().terrain[0].points).toHaveLength(3);
+  });
+
+  it("the eraser and going back to the saved version drop it too", () => {
+    click(5, 0);
+    st().setTool("erase");
+    click(2.5, 0); // cuts the line in two: "0:1" is now the cut's left edge
+    expect(doc().terrain.map((pl) => pl.points.length)).toEqual([2, 3]);
+    expect(selectedPoints()).toEqual([]);
+    st().setTool("edit");
+    click(5, 0);
+    expect(selectedPoints()).toEqual([{ x: 5, y: 0 }]);
+    st().revert();
+    expect(selectedPoints()).toEqual([]);
+  });
+
+  it("moving the selected points, and undoing the move, keeps them selected", () => {
+    h.down!(at(5, 0));
+    h.move!(at(5, 1));
+    h.up!(at(5, 1));
+    expect(selectedPoints()).toEqual([{ x: 5, y: 1 }]);
+    st().undo();
+    expect(selectedPoints()).toEqual([{ x: 5, y: 0 }]);
+    // Edits elsewhere in the course leave the terrain, and so the selection, alone.
+    st().apply((d) => ({ ...d, goal_radius: 1 }));
+    expect(selectedPoints()).toEqual([{ x: 5, y: 0 }]);
   });
 });

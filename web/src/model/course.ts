@@ -138,6 +138,22 @@ export function nearestSegment(
   return best;
 }
 
+/**
+ * True when `after` has the very same points as `before`, each at the same
+ * place in the same line, except for the `selected` ones ("line:index"),
+ * which may have been replaced (moved). False as soon as a point was added,
+ * removed or reordered, or any other point changed: then "line:index" may
+ * name a different point than it did.
+ */
+export function samePointsExcept(before: Polyline[], after: Polyline[], selected: ReadonlySet<string>): boolean {
+  if (before.length !== after.length) return false;
+  return before.every((pl, line) => {
+    const now = after[line];
+    if (now === pl || now.points === pl.points) return true;
+    return now.points.length === pl.points.length && pl.points.every((p, index) => p === now.points[index] || selected.has(`${line}:${index}`));
+  });
+}
+
 const withTerrain = (c: CourseSpec, terrain: Polyline[]): CourseSpec => ({ ...c, terrain });
 
 export function movePoints(c: CourseSpec, refs: PointRef[], delta: Vec2, base: CourseSpec = c): CourseSpec {
