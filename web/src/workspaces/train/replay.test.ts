@@ -126,6 +126,43 @@ describe("replay client", () => {
   });
 });
 
+describe("a saved course that was edited", () => {
+  const key = replayKey("r1", 10, lib, { type: "champion" });
+
+  it("is asked for again: its cached replays showed the course as it was", () => {
+    const { sock, client } = setup();
+    const first = client.request({ runId: "r1", generation: 10, course: lib, who: { type: "champion" } });
+    sock.push({ type: "replay", request_id: first.requestId, header: header(500, 10) });
+    sock.bin(bin(500));
+    // Another saved course's replay stays.
+    const other = { type: "library" as const, id: "other" };
+    const o = client.request({ runId: "r1", generation: 10, course: other, who: { type: "champion" } });
+    sock.push({ type: "replay", request_id: o.requestId, header: header(501, 10) });
+    sock.bin(bin(501));
+    expect(client.cache.has(key)).toBe(true);
+
+    client.forgetCourse("c");
+    expect(client.cache.has(key)).toBe(false);
+    const again = client.request({ runId: "r1", generation: 10, course: lib, who: { type: "champion" } });
+    expect(again.cached).toBeNull();
+    expect(sock.sent.at(-1)).toMatchObject({ type: "replay_request", request_id: again.requestId, course: lib });
+    expect(client.request({ runId: "r1", generation: 10, course: other, who: { type: "champion" } }).cached).not.toBeNull();
+  });
+
+  it("does not keep or show an answer that was already on its way", () => {
+    const { sock, client, results } = setup();
+    const r = client.request({ runId: "r1", generation: 10, course: lib, who: { type: "champion" } });
+    sock.push({ type: "replay", request_id: r.requestId, header: header(500, 10) });
+    client.forgetCourse("c");
+    // Whoever waits for it is told, so nothing waits for ever.
+    expect(results).toEqual([{ ok: false, error: "The course was changed.", requestId: r.requestId }]);
+    expect(client.isLoading).toBe(false);
+    sock.bin(bin(500));
+    expect(results).toHaveLength(1);
+    expect(client.cache.has(key)).toBe(false);
+  });
+});
+
 describe("two replay clients on one socket", () => {
   it("never take each other's answers (separate request-id ranges)", () => {
     const sock = new FakeSocket();
@@ -152,6 +189,7 @@ describe("two replay clients on one socket", () => {
 describe("replay cache", () => {
   const entry = (key: string, bytes: number): Replay => ({
     key,
+    course: "lib:c",
     bytes,
     header: header(1, 0),
     traj: decodeTrajectory(bin(1)),
