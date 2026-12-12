@@ -231,6 +231,87 @@ fn trajectory_header_carries_moving_parts() {
     assert_eq!(encode_trajectory(&h, &data).len(), 40 + 4 * data.len());
 }
 
+#[test]
+fn hinges_and_rangefinders_have_to_be_within_the_robots_extent() {
+    let errors = |f: &dyn Fn(&mut RobotSpec)| -> Vec<(IssueTarget, String)> {
+        let mut r = robot("rover");
+        f(&mut r);
+        validate_robot(&r).into_iter().filter(|i| i.severity == Severity::Error).map(|i| (i.target, i.message)).collect()
+    };
+    let set_origin = |r: &mut RobotSpec, at: Vec2| {
+        if let SensorSpec::Rangefinder { origin, .. } = &mut r.sensors[0] {
+            *origin = at;
+        }
+    };
+    let joint = (IssueTarget::Joint { id: 1 }, "Joint anchor is not a valid position.".to_string());
+    let sensor = (IssueTarget::Sensor { id: 1 }, "Rangefinder position or direction is not valid.".to_string());
+    assert_eq!(errors(&|_| {}), []);
+    // As far as a part may be: fine.
+    assert_eq!(errors(&|r| r.joints[0].anchor = Vec2::new(-20.0, 20.0)), []);
+    assert_eq!(errors(&|r| set_origin(r, Vec2::new(20.0, -20.0))), []);
+    // Farther is not a place on the robot.
+    assert_eq!(errors(&|r| r.joints[0].anchor = Vec2::new(1e30, 0.0)), [joint.clone()]);
+    assert_eq!(errors(&|r| r.joints[0].anchor = Vec2::new(0.0, -20.5)), [joint.clone()]);
+    assert_eq!(errors(&|r| r.joints[0].anchor = Vec2::new(f32::NAN, 0.0)), [joint]);
+    assert_eq!(errors(&|r| set_origin(r, Vec2::new(0.0, 1e30))), [sensor.clone()]);
+    assert_eq!(errors(&|r| set_origin(r, Vec2::new(-20.5, 0.0))), [sensor]);
+}
+
+#[test]
+fn a_moving_part_has_to_stay_in_range_wherever_it_goes() {
+    let errors = |shape: MoverShape, motion: Motion| -> Vec<String> {
+        let mut c = course_with_movers();
+        c.movers.truncate(1);
+        c.movers[0].shape = shape;
+        c.movers[0].motion = motion;
+        validate_course(&c).into_iter().filter(|i| i.severity == Severity::Error).map(|i| i.message).collect()
+    };
+    let bar = |x0: f32, x1: f32| MoverShape::Capsule {
+        a: Vec2::new(x0, 1.0),
+        b: Vec2::new(x1, 1.0),
+        radius: 0.05,
+    };
+    let slide = |dx: f32| Motion::Slide {
+        travel: Vec2::new(dx, 0.0),
+        period: 60.0,
+    };
+    let turn = |x: f32| Motion::Turn {
+        pivot: Vec2::new(x, 1.0),
+        speed: 0.01,
+    };
+    let hinge = |x: f32| Motion::Hinge {
+        pivot: Vec2::new(x, 1.0),
+        density: 100.0,
+        limits: None,
+        damping: 0.0,
+    };
+    let none: [&str; 0] = [];
+    // A slide takes all of the part along, not only its first point.
+    assert_eq!(errors(bar(1990.0, 1999.0), slide(1.0)), none);
+    assert_eq!(errors(bar(1990.0, 1999.0), slide(5.0)), ["Moving part 1: where it travels to is out of range."]);
+    assert_eq!(errors(bar(-1999.0, -1990.0), slide(-5.0)), ["Moving part 1: where it travels to is out of range."]);
+    // A part on a pivot goes all the way round it.
+    assert_eq!(errors(bar(0.0, 2.0), turn(1000.0)), none);
+    assert_eq!(errors(bar(0.0, 2.0), turn(1498.0)), ["Moving part 1: where it turns to is out of range."]);
+    assert_eq!(errors(bar(0.0, 2.0), hinge(1000.0)), none);
+    assert_eq!(errors(bar(0.0, 2.0), hinge(1498.0)), ["Moving part 1: where it swings to is out of range."]);
+    let ball = MoverShape::Circle {
+        center: Vec2::new(-500.0, 1.0),
+        radius: 0.25,
+    };
+    assert_eq!(errors(ball, turn(800.0)), ["Moving part 1: where it turns to is out of range."]);
+    let crate_ = MoverShape::Box {
+        center: Vec2::new(0.0, 1.0),
+        half: Vec2::new(1.0, 1.0),
+        radius: 0.05,
+        angle: 0.0,
+    };
+    assert_eq!(errors(crate_, hinge(1000.0)), ["Moving part 1: where it swings to is out of range."]);
+    assert_eq!(errors(crate_, hinge(999.0)), none);
+    // A pivot that is itself out of range is reported as that, once.
+    assert_eq!(errors(bar(0.0, 2.0), turn(2500.0)), ["Moving part 1: its pivot is out of range."]);
+}
+
 fn course_with_movers() -> CourseSpec {
     let bar = |x0: f32, x1: f32, y: f32| MoverShape::Capsule {
         a: Vec2::new(x0, y),

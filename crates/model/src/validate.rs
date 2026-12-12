@@ -71,6 +71,11 @@ fn in_range(v: f32, lo: f32, hi: f32) -> bool {
     v.is_finite() && v >= lo && v <= hi
 }
 
+/// A position in robot design space: a part's, a hinge's or a rangefinder's.
+fn in_robot_extent(p: crate::geom::Vec2) -> bool {
+    p.is_finite() && p.x.abs() <= MAX_ROBOT_EXTENT && p.y.abs() <= MAX_ROBOT_EXTENT
+}
+
 pub fn validate_robot(robot: &RobotSpec) -> Vec<Issue> {
     let mut r = Report(Vec::new());
     let whole = IssueTarget::Robot;
@@ -100,10 +105,7 @@ pub fn validate_robot(robot: &RobotSpec) -> Vec<Issue> {
             PartShape::Capsule { a, b, radius } => (vec![a, b], radius),
             PartShape::Circle { center, radius } => (vec![center], radius),
         };
-        if points
-            .iter()
-            .any(|q| !q.is_finite() || q.x.abs() > MAX_ROBOT_EXTENT || q.y.abs() > MAX_ROBOT_EXTENT)
-        {
+        if points.iter().any(|&q| !in_robot_extent(q)) {
             r.error(t, "Part position is out of range.");
         }
         if !in_range(radius, MIN_RADIUS, MAX_RADIUS) {
@@ -139,7 +141,7 @@ pub fn validate_robot(robot: &RobotSpec) -> Vec<Issue> {
         if !part_ids.contains(&j.a) || !part_ids.contains(&j.b) {
             r.error(t, "The joint refers to a part that does not exist.");
         }
-        if !j.anchor.is_finite() {
+        if !in_robot_extent(j.anchor) {
             r.error(t, "Joint anchor is not a valid position.");
         }
         if let Some(lim) = j.limits {
@@ -206,7 +208,7 @@ pub fn validate_robot(robot: &RobotSpec) -> Vec<Issue> {
             ..
         } = *s
         {
-            if !origin.is_finite() || !angle.is_finite() {
+            if !in_robot_extent(origin) || !angle.is_finite() {
                 r.error(t, "Rangefinder position or direction is not valid.");
             }
             if !(range > 0.0 && in_range(range, 0.0, MAX_RANGE)) {
@@ -372,9 +374,17 @@ pub fn validate_course(course: &CourseSpec) -> Vec<Issue> {
             r.error(t, format!("{what}: friction must be between 0 and {MAX_FRICTION}."));
         }
         let density_ok = |d: f32| in_range(d, MIN_DENSITY, MAX_DENSITY);
+        // A part on a pivot goes all the way round it (a hinge with limits
+        // is held to the same): the circle its farthest point draws has to
+        // be in range.
+        let sweeps_in_extent = |pivot: crate::geom::Vec2| {
+            let reach = points.iter().map(|&q| q.distance(pivot)).fold(0.0, f32::max);
+            !(reach.is_finite() && in_extent(pivot))
+                || (pivot.x.abs() + reach <= MAX_COURSE_EXTENT && pivot.y.abs() + reach <= MAX_COURSE_EXTENT)
+        };
         match m.motion {
             Motion::Slide { travel, period } => {
-                if !travel.is_finite() || !in_extent(points[0] + travel) {
+                if !travel.is_finite() || points.iter().any(|&q| q.is_finite() && !in_extent(q + travel)) {
                     r.error(t, format!("{what}: where it travels to is out of range."));
                 }
                 if !in_range(period, MIN_SLIDE_PERIOD, MAX_SLIDE_PERIOD) {
@@ -396,6 +406,8 @@ pub fn validate_course(course: &CourseSpec) -> Vec<Issue> {
             Motion::Turn { pivot, speed } => {
                 if !in_extent(pivot) {
                     r.error(t, format!("{what}: its pivot is out of range."));
+                } else if !sweeps_in_extent(pivot) {
+                    r.error(t, format!("{what}: where it turns to is out of range."));
                 }
                 if !in_range(speed, -MAX_TURN_SPEED, MAX_TURN_SPEED) {
                     r.error(
@@ -412,6 +424,8 @@ pub fn validate_course(course: &CourseSpec) -> Vec<Issue> {
             } => {
                 if !in_extent(pivot) {
                     r.error(t, format!("{what}: its pivot is out of range."));
+                } else if !sweeps_in_extent(pivot) {
+                    r.error(t, format!("{what}: where it swings to is out of range."));
                 }
                 if !density_ok(density) {
                     r.error(

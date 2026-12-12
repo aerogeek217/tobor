@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { hasErrors, validateCourse, validateRobot } from "./validate";
 import { presetCourses, presetRobots } from "../api/presets";
-import type { RobotSpec } from "../api/types";
+import type { Motion, MoverShape, RobotSpec } from "../api/types";
 
 const preset = (id: string) => presetRobots().find((r) => r.id === id) as RobotSpec;
 const errors = (r: RobotSpec) => validateRobot(r).filter((i) => i.severity === "error");
@@ -65,6 +65,48 @@ describe("validation port", () => {
     expect(i).toHaveLength(1);
     expect(i[0].hint).toBe(true);
     expect(validateRobot(r, { hints: false })).toEqual([]);
+  });
+  it("keeps hinges and rangefinders within the robot's extent", () => {
+    const messages = (edit: (r: RobotSpec) => void) => {
+      const r = preset("rover");
+      edit(r);
+      return errors(r).map((i) => [i.target, i.message]);
+    };
+    const origin = (r: RobotSpec, at: { x: number; y: number }) => {
+      const s = r.sensors[0];
+      if (s.type === "rangefinder") s.origin = at;
+    };
+    const joint = [{ type: "joint", id: 1 }, "Joint anchor is not a valid position."];
+    const sensor = [{ type: "sensor", id: 1 }, "Rangefinder position or direction is not valid."];
+    // As far as a part may be: fine. Farther is not a place on the robot.
+    expect(messages((r) => (r.joints[0].anchor = { x: -20, y: 20 }))).toEqual([]);
+    expect(messages((r) => origin(r, { x: 20, y: -20 }))).toEqual([]);
+    expect(messages((r) => (r.joints[0].anchor = { x: 1e30, y: 0 }))).toEqual([joint]);
+    expect(messages((r) => (r.joints[0].anchor = { x: 0, y: -20.5 }))).toEqual([joint]);
+    expect(messages((r) => origin(r, { x: 0, y: 1e30 }))).toEqual([sensor]);
+    expect(messages((r) => origin(r, { x: -20.5, y: 0 }))).toEqual([sensor]);
+  });
+  it("keeps a moving part in range wherever it goes", () => {
+    const c = presetCourses().find((p) => (p.movers ?? []).length > 0)!;
+    const messages = (shape: MoverShape, motion: Motion) =>
+      validateCourse({ ...c, movers: [{ id: 1, friction: 1, shape, motion }] }).map((i) => i.message);
+    const bar = (x0: number, x1: number): MoverShape => ({ type: "capsule", a: { x: x0, y: 1 }, b: { x: x1, y: 1 }, radius: 0.05 });
+    const slide = (dx: number): Motion => ({ type: "slide", travel: { x: dx, y: 0 }, period: 60 });
+    const turn = (x: number): Motion => ({ type: "turn", pivot: { x, y: 1 }, speed: 0.01 });
+    const hinge = (x: number): Motion => ({ type: "hinge", pivot: { x, y: 1 }, density: 100, limits: null, damping: 0 });
+    // A slide takes all of the part along, not only its first point.
+    expect(messages(bar(1990, 1999), slide(1))).toEqual([]);
+    expect(messages(bar(1990, 1999), slide(5))).toEqual(["Moving part 1: where it travels to is out of range."]);
+    // A part on a pivot goes all the way round it.
+    expect(messages(bar(0, 2), turn(1000))).toEqual([]);
+    expect(messages(bar(0, 2), turn(1498))).toEqual(["Moving part 1: where it turns to is out of range."]);
+    expect(messages(bar(0, 2), hinge(1000))).toEqual([]);
+    expect(messages(bar(0, 2), hinge(1498))).toEqual(["Moving part 1: where it swings to is out of range."]);
+    const crate: MoverShape = { type: "box", center: { x: 0, y: 1 }, half: { x: 1, y: 1 }, angle: 0, radius: 0.05 };
+    expect(messages(crate, hinge(1000))).toEqual(["Moving part 1: where it swings to is out of range."]);
+    expect(messages(crate, hinge(999))).toEqual([]);
+    // A pivot that is itself out of range is reported as that, once.
+    expect(messages(bar(0, 2), turn(2500))).toEqual(["Moving part 1: its pivot is out of range."]);
   });
   it("validates courses", () => {
     const c = presetCourses()[0];
