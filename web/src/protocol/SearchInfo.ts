@@ -68,4 +68,10 @@ stop_at_round: number | null,
  * True while the library still holds the design unchanged (as
  * `RunSummary::robot_current`). Computed each time it is reported.
  */
-robot_current: boolean, };
+robot_current: boolean, 
+/**
+ * [`BodySearchSummary::evolving`]: false while the search keeps its
+ * bodies as they are. For a running or paused search this is the value
+ * the round in progress will end with.
+ */
+evolving: boolean, };

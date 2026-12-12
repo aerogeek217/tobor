@@ -33,6 +33,40 @@ export const useView = create<ViewState>()((set) => ({
 
 export const setView = (v: View) => useView.getState().setView(v);
 
+// ---------------------------------------------------------------- body search
+
+/**
+ * "Body search" in the top bar: one switch for the whole app, on unless the
+ * user turned it off. On, training also tries changed bodies; off, it
+ * changes no body (a search keeps the bodies it has).
+ */
+export const EVOLVE_KEY = "tobor.bodySearch";
+
+export function readEvolve(): boolean {
+  try {
+    return globalThis.localStorage?.getItem(EVOLVE_KEY) !== "off";
+  } catch {
+    return true;
+  }
+}
+
+interface EvolveState {
+  on: boolean;
+  setOn(on: boolean): void;
+}
+
+export const useEvolve = create<EvolveState>()((set) => ({
+  on: readEvolve(),
+  setOn: (on) => {
+    try {
+      globalThis.localStorage?.setItem(EVOLVE_KEY, on ? "on" : "off");
+    } catch {
+      /* private mode: just switch */
+    }
+    set({ on });
+  },
+}));
+
 // ---------------------------------------------------------------- panels
 
 /** Which Lab panels are open, by id. Missing ids use the panel's own default. */

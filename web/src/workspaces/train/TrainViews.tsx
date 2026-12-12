@@ -61,7 +61,7 @@ export function BrainActivityPanel({ id = "train.brain" }: { id?: string }) {
   );
 }
 
-/** A robot without a brain: standing at rest, and one big Train. (A body search starts from the top bar.) */
+/** A robot without a brain: standing at rest, and one big Train (with Body search on, the search makes the brain). */
 export function NoBrainCard({ robot, onTrain, canStart }: { robot: RobotSpec; onTrain(): void; canStart: boolean }) {
   const off = canStart ? undefined : "Training needs the Tobor server";
   return (

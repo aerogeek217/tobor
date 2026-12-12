@@ -195,7 +195,8 @@ export function connectSearchSync(store: SearchStore, t: SyncTransport, getBacke
     const d = get().detail;
     // A finished comparison (new scores, new bodies) or a status change: fetch the detail again.
     if (!d || !prev || prev.round !== info.round || prev.bodies !== info.bodies || prev.status !== info.status || d.info.round !== info.round) scheduleReload(info.id);
-    else set({ detail: { ...d, info } });
+    // Body search switched on or off: the summary says it too, without a fetch.
+    else set({ detail: { ...d, info, summary: d.summary.evolving === info.evolving ? d.summary : { ...d.summary, evolving: info.evolving } } });
   };
 
   const loadDefaults = async () => {
@@ -282,6 +283,8 @@ export function connectSearchSync(store: SearchStore, t: SyncTransport, getBacke
     pause: (id: string) => send({ type: "search_pause", search_id: id }),
     unpause: (id: string) => send({ type: "search_unpause", search_id: id }),
     stop: (id: string) => send({ type: "search_stop", search_id: id }),
+    /** Body search on or off for one search: off, its rounds keep the bodies as they are. In every state. */
+    evolve: (id: string, on: boolean) => send({ type: "search_evolve", search_id: id, on }),
     resume: (id: string, rounds: number | null) => send({ type: "search_resume", search_id: id, rounds }),
     async deleteSearch(id: string): Promise<string | null> {
       const b = getBackend();

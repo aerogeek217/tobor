@@ -1,9 +1,10 @@
 // The settings dialog over the screen for the current robot, in two kinds:
 // "train" (the brain's settings: how it learns, what it practises on, the
-// advanced settings) for a robot without a brain, and "search" for a robot
-// without a body search: for a robot with a brain only the search's own
-// settings (SearchForm.tsx), since the search starts from that brain with its
-// settings; for one without, the brain's settings first, then the search's.
+// advanced settings) for a robot without a brain while Body search is off,
+// and "search" for a robot without a body search while it is on: for a robot
+// with a brain only the search's own settings (SearchForm.tsx), since the
+// search starts from that brain with its settings; for one without (titled
+// "Train" all the same), the brain's settings first, then the search's.
 // Labels and controls only; explanations are tooltips.
 import { useEffect, useMemo, useState } from "react";
 import type { ReinforcementConfig, RunSummary, TerrainFeature, TrainConfig } from "../../api/types";
@@ -51,10 +52,13 @@ const WORDS = learnerWords("reinforcement");
 export const SEARCH_TIP =
   "A body search keeps a few bodies alive, each with its own brain, the robot itself among them as the starting design. Every round each body trains a little, all are compared on the same test, the worst are retired and changed copies of the better ones take their places: a new bone, a part removed or split, a copied limb, a sensor added or removed, a part resized. To change only its proportions, choose “Proportions only” under what may change. The starting design is never changed or retired, so it can always be compared against; its brain is the robot's brain, and while the search lasts it trains only as part of it.";
 
+/** Training a robot without a brain while Body search is on: the first line of "The bodies". */
+export const NO_BRAIN_SEARCH_LINE = "Body search is on: changed bodies are tried alongside. The switch in the top bar turns it off.";
+
 /** What the training settings are, for the training dialog's title. */
 export const TRAIN_TIP = "The settings are kept with the brain: training more goes on with them. To train with other settings, reset the brain.";
 
-export function SettingsDialog({ sync, robotId, mode, brain = null }: { sync: TrainSync; robotId: string; mode: "train" | "search"; brain?: RunSummary | null }) {
+export function SettingsDialog({ sync, robotId, mode, brain = null, onCancel }: { sync: TrainSync; robotId: string; mode: "train" | "search"; brain?: RunSummary | null; onCancel?: () => void }) {
   const searching = mode === "search";
   // A search on a robot with a brain starts from it, with its settings: only the search's own are asked.
   const fromBrain = searching && brain !== null;
@@ -93,7 +97,11 @@ export function SettingsDialog({ sync, robotId, mode, brain = null }: { sync: Tr
   const [rlDefaults, setRlDefaults] = useState<ReinforcementConfig | null>(null);
   const [rlTouched, setRlTouched] = useState(false);
 
-  const close = () => trainStore.getState().set({ panel: "run", startError: null });
+  // Closed without starting (Cancel, ×, Escape, a click beside it); a start closes it through the sync instead.
+  const close = () => {
+    trainStore.getState().set({ panel: "run", startError: null });
+    onCancel?.();
+  };
   // Defaults: the server's run settings, with the step-by-step settings from
   // their own route (the run defaults may say evolution, which a new brain never uses).
   const resetForm = (): ConfigForm => {
@@ -208,8 +216,11 @@ export function SettingsDialog({ sync, robotId, mode, brain = null }: { sync: Tr
     if (err) setStopError(err);
     // On success the new brain's RunUpdate (or the new search's SearchUpdate) closes the dialog and selects it.
   };
-  const title = searching ? "Body search for" : "Train";
-  const blocker = otherSearch ? `${otherSearch.robot_name}'s body search is ${otherSearch.status === "paused" ? "paused" : "running"}` : other ? `${other.robot_name}'s brain is ${other.status === "paused" ? "paused" : "training"}` : null;
+  // A robot without a brain is trained, whichever the mode: the search makes the brain.
+  const title = fromBrain ? "Body search for" : "Train";
+  // This robot's own brain, training: the search starts from it, so it is not "another one" to stop.
+  const own = fromBrain && !otherSearch && other !== undefined && other.id === brain?.id;
+  const blocker = own ? null : otherSearch ? `${otherSearch.robot_name}'s body search is ${otherSearch.status === "paused" ? "paused" : "running"}` : other ? `${other.robot_name}'s brain is ${other.status === "paused" ? "paused" : "training"}` : null;
 
   return (
     <div className="modal-backdrop" onClick={() => !busy && close()}>
@@ -229,7 +240,7 @@ export function SettingsDialog({ sync, robotId, mode, brain = null }: { sync: Tr
           {fromBrain && brain && (
             <Tip text="The starting design carries on from the brain's newest saved state, with the settings it was trained with; the first changed bodies are bred from it and inherit it. To train with other settings, reset the brain first.">
               <p className="note" tabIndex={0} style={{ margin: 0 }}>
-                {startsFromText(brain)}
+                {own ? "Starts from its brain: training stops where it is, and the search carries on from there" : startsFromText(brain)}
               </p>
             </Tip>
           )}
@@ -355,6 +366,11 @@ export function SettingsDialog({ sync, robotId, mode, brain = null }: { sync: Tr
           )}
 
           {searching && robot && <h3 className="modal-sub">The bodies</h3>}
+          {searching && robot && !fromBrain && (
+            <p className="note" style={{ margin: "0 0 6px" }}>
+              {NO_BRAIN_SEARCH_LINE}
+            </p>
+          )}
           {searching && robot && (
             <SearchSettings
               robot={robot}
@@ -460,7 +476,7 @@ export function SettingsDialog({ sync, robotId, mode, brain = null }: { sync: Tr
           </button>
           <button className="btn primary" disabled={!canStart} onClick={() => void start()}>
             {Icon.play}{" "}
-            {busy ? (blocker ? "Stopping the other one…" : "Starting…") : pending || searchPending ? "Starting…" : blocker ? "Stop it and start this one" : searching ? "Start the search" : "Start training"}
+            {busy ? (blocker ? "Stopping the other one…" : "Starting…") : pending || searchPending ? "Starting…" : blocker ? "Stop it and start this one" : fromBrain ? "Start the search" : "Start training"}
           </button>
         </div>
       </div>

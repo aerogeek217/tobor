@@ -253,6 +253,7 @@ impl Session {
             | ClientMsg::SearchPause { .. }
             | ClientMsg::SearchUnpause { .. }
             | ClientMsg::SearchStop { .. }
+            | ClientMsg::SearchEvolve { .. }
             | ClientMsg::ReplayRequest { .. }) => training::handle(self, msg).await,
         }
     }

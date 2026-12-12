@@ -96,6 +96,9 @@ pub async fn handle(session: &mut Session, msg: ClientMsg) {
         ClientMsg::SearchPause { search_id } => reply(&out, state.searches.set_paused(&search_id, true), None),
         ClientMsg::SearchUnpause { search_id } => reply(&out, state.searches.set_paused(&search_id, false), None),
         ClientMsg::SearchStop { search_id } => reply(&out, state.searches.stop(&search_id).await, None),
+        ClientMsg::SearchEvolve { search_id, on } => {
+            reply(&out, state.searches.set_evolving(&search_id, on).await, None)
+        }
         ClientMsg::ReplayRequest {
             request_id,
             run_id,

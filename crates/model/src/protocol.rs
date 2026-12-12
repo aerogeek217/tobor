@@ -338,6 +338,14 @@ pub enum ClientMsg {
     /// Stop the search. The exact state is kept, mid-round included, so a
     /// resumed search carries on as if it had never stopped.
     SearchStop { search_id: String },
+    /// Say whether a search goes on changing its bodies
+    /// (`BodySearchSummary::evolving`; a new search starts with it true).
+    /// Allowed in every state: for a stopped search it is recorded at once,
+    /// for a running or paused one it applies from the end of the round in
+    /// progress. Answered by a [`ServerMsg::SearchUpdate`] carrying the new
+    /// value, also when nothing changed; an unknown search by
+    /// [`ServerMsg::Error`].
+    SearchEvolve { search_id: String, on: bool },
 
     /// Ask for a replay. Answered by [`ServerMsg::Replay`] plus one binary
     /// message, or by [`ServerMsg::Error`] carrying the same `request_id`.

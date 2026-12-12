@@ -1,5 +1,5 @@
 // A place in the top bar that the screen below fills: the Train workspace
-// draws its robot picker and "Body search" there, so the bar and the
+// draws its robot picker and the Body search switch there, so the bar and the
 // screen's own controls share one row instead of two.
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";

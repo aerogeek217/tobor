@@ -128,6 +128,46 @@ body {
   width: 16px;
   height: 16px;
 }
+/* A pill that is a switch ("Body search" in the top bar): its name, then a
+   small track with a knob, to the right and lit with the accent when on. So
+   it reads as a state to flip, not as a button that starts something. */
+.pill.evolve-toggle {
+  gap: 10px;
+  padding-right: 14px;
+  color: var(--text-2);
+}
+.pill.evolve-toggle.on {
+  color: var(--text);
+}
+.switch-knob {
+  flex: none;
+  position: relative;
+  width: 30px;
+  height: 18px;
+  border-radius: 9px;
+  background: var(--outline);
+  transition: background 0.12s;
+}
+.switch-knob::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--text-2);
+  transition:
+    transform 0.12s,
+    background 0.12s;
+}
+.evolve-toggle.on .switch-knob {
+  background: var(--accent);
+}
+.evolve-toggle.on .switch-knob::after {
+  transform: translateX(12px);
+  background: var(--accent-ink);
+}
 .big-btn {
   flex: none;
   height: 56px;
@@ -225,7 +265,7 @@ body {
   flex: 1;
   min-height: 0;
 }
-/* The place in the top bar the Train workspace fills: the robot, its pencil, "Body search". */
+/* The place in the top bar the Train workspace fills: the robot, its pencil, the Body search switch. */
 .topbar-slot {
   display: flex;
   align-items: center;

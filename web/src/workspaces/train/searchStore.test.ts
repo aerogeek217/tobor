@@ -42,6 +42,7 @@ const info = (p: Partial<SearchInfo> = {}): SearchInfo => ({
   courses: 32,
   robot_current: true,
   stop_at_round: null,
+  evolving: true,
   ...p,
 });
 const detail = (i: SearchInfo, n = 32): SearchDetail => ({
@@ -53,6 +54,7 @@ const detail = (i: SearchInfo, n = 32): SearchDetail => ({
     round: i.round,
     best: i.best ?? 0,
     start_generation: 0,
+    evolving: true,
     variants: [0, 1].map((id) => ({
       id,
       parent: id === 0 ? null : 0,
@@ -216,6 +218,23 @@ describe("search sync", () => {
     t.refuseWith("Stop the body search before reverting it to a body.");
     expect(await t.sync.revert("s1", 1)).toMatch(/Stop the body search/);
     expect(t.store.getState().detail?.summary.variants[1].restored).toBe(2);
+  });
+
+  it("switches Body search on or off for a search, and shows the change without fetching again", async () => {
+    const t = setup([info()]);
+    t.details.set("s1", detail(info()));
+    await t.sync.refresh();
+    t.sync.select("s1");
+    await flush();
+    expect(t.sync.evolve("s1", false)).toBe(true);
+    expect(t.sock.sent.at(-1)).toEqual({ type: "search_evolve", search_id: "s1", on: false });
+    const before = t.fetches;
+    t.sock.push({ type: "search_update", search: info({ evolving: false }) });
+    expect(t.store.getState().searches[0].evolving).toBe(false);
+    expect(t.store.getState().detail?.info.evolving).toBe(false);
+    expect(t.store.getState().detail?.summary.evolving).toBe(false);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(t.fetches).toBe(before);
   });
 
   it("reports a refused start", () => {

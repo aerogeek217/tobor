@@ -32,6 +32,7 @@ import {
   revertQuestion,
   revertTip,
   revertedText,
+  KEEP_BODIES_STEP,
 } from "./searchModel";
 import { defaultBrain, robotTraining, sessionsFor } from "./robotStatus";
 import { brainOf } from "./oneBrain";
@@ -76,6 +77,7 @@ const info = (p: Partial<SearchInfo>): SearchInfo => ({
   courses: 32,
   robot_current: true,
   stop_at_round: null,
+  evolving: true,
   ...p,
 });
 
@@ -143,6 +145,7 @@ describe("rounds and the bodies", () => {
     round: 2,
     best: 2,
     start_generation: 0,
+    evolving: true,
     variants: [
       variant({ id: 0, scores: [score(1, 0.5, 2), score(2, 0.55, 2)] }),
       variant({ id: 1, parent: 0, born: 0, changes: [{ type: "remove", part: 6 }], retired: 2, scores: [score(1, 0.3, 3), score(2, 0.25, 3)] }),
@@ -355,6 +358,7 @@ describe("a search reverted to a body", () => {
     round: 3,
     best: 2,
     start_generation: 0,
+    evolving: true,
     variants: [
       variant({ id: 0, scores: [score(1, 0.5, 2), score(2, 0.5, 3), score(3, 0.5, 3)] }),
       variant({ id: 1, parent: 0, retired: 2, scores: [score(1, 0.3, 3), score(2, 0.2, 4)] }),
@@ -407,6 +411,16 @@ describe("a search reverted to a body", () => {
     expect(revertedText(summary.variants[2])).toBe("The search was reverted to it after round 3.");
     expect(revertedText({ restored: 0 })).toBe("The search was reverted to it before the first round was done.");
     expect(revertedText(summary.variants[5])).toBeNull();
+  });
+
+  it("while Body search is off for the search, says no new bodies are made and announces none", () => {
+    expect(nextParents({ ...summary, evolving: false })).toEqual([]);
+    expect(nextParentsText({ ...summary, evolving: false })).toBeNull();
+    const q = revertQuestion(summary.variants[1], summary.variants, false);
+    expect(q.lines!.at(-1)).toBe("No new bodies are made while Body search is off. This cannot be undone.");
+    expect(revertQuestion(summary.variants[1], summary.variants).lines!.at(-1)).toBe("The next new bodies are made from it. This cannot be undone.");
+    for (const t of [KEEP_BODIES_STEP.short, KEEP_BODIES_STEP.tip, ...q.lines!]) expect(t).not.toMatch(/[\u2013\u2014]| - /);
+    expect(KEEP_BODIES_STEP.short).toBe("off: bodies stay as they are");
   });
 
   it("does not count removed bodies when announcing the first replacements", () => {

@@ -819,11 +819,29 @@ fn search_messages_are_tagged_and_old_messages_still_read() {
         courses: 32,
         stop_at_round: Some(10),
         robot_current: true,
+        evolving: false,
     };
     let msg = ServerMsg::SearchUpdate { search: info.clone() };
     let json = serde_json::to_value(&msg).unwrap();
     assert_eq!(json["type"], "search_update");
-    assert_eq!(serde_json::from_value::<ServerMsg>(json).unwrap(), msg);
+    assert_eq!(json["search"]["evolving"], false);
+    assert_eq!(serde_json::from_value::<ServerMsg>(json.clone()).unwrap(), msg);
+    // A search listed before `evolving` existed changes its bodies.
+    let mut old = json;
+    old["search"].as_object_mut().unwrap().remove("evolving");
+    let ServerMsg::SearchUpdate { search: read } = serde_json::from_value::<ServerMsg>(old).unwrap() else {
+        panic!("not a search update");
+    };
+    assert!(read.evolving);
+
+    let evolve: ClientMsg = serde_json::from_str(r#"{"type":"search_evolve","search_id":"s1","on":false}"#).unwrap();
+    assert_eq!(
+        evolve,
+        ClientMsg::SearchEvolve {
+            search_id: "s1".into(),
+            on: false
+        }
+    );
 
     // A Hello and a run summary written before searches existed still read.
     let hello: ServerMsg = serde_json::from_str(r#"{"type":"hello","protocol_version":2,"threads":8,"active_run":null}"#).unwrap();

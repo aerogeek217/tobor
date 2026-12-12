@@ -2101,3 +2101,87 @@ Read as the picker's row. The Body search panel keeps its own header
 (Train more, Pause, Stop, Discard): those act on the search and sit with
 its status.
 
+
+### Body search is a toggle (December 2026)
+
+The owner: "I reset a brain and told it to train. it started training, but
+the body search feature was disabled. shouldn't this just be a global
+toggle, whether or not to continue evolving bodies, on by default?"
+
+Yes. "Body search" was a button that began a separate thing, and it was
+off while the brain trained, so training a new brain never tried a body
+unless the user stopped it and asked. Now it is one switch for the whole
+app, on by default, and it can be changed at any time:
+
+- **On**: training tries changed bodies. "Train" on a robot without a
+  brain starts a body search that makes the brain. "Train more" on a brain
+  without a search starts a search from that brain (the search's settings
+  are asked once, as before). A search goes on retiring and making bodies.
+- **Off**: training changes no body. A robot without a search trains its
+  one brain as before. A search goes on with the bodies it has: every
+  round still trains and compares them, and none is retired or made.
+  Nothing is deleted by turning it off; "Discard" stays the way to drop
+  the changed bodies, and "Revert" the way to go back to one.
+- **Changed while something trains**: a running search takes the new value
+  from the end of the round in progress. Turned on while the robot on
+  screen trains a brain without a search, the search's settings are asked
+  and the search starts from that brain (training is stopped at its
+  current generation first); cancelling puts the switch back.
+
+Read as: one switch, not one per robot, and off keeps what has been made.
+Both are the plain reading of "global" and "whether or not to continue".
+If off should instead train the robot's own body only, that is "Discard"
+today.
+
+The pieces:
+
+1. Contract (mine, done first): `BodySearchSummary::evolving` and
+   `SearchInfo::evolving` (true unless said otherwise, also for a search
+   saved before), `ClientMsg::SearchEvolve`, and "Keeping the bodies as
+   they are" in the module documentation of `tobor_model::search`.
+2. Engine and server (one agent): a round with `evolving` false stops
+   after the comparison; the server records the value for a stopped search
+   and hands it to a running one for the end of its round.
+3. Web and mock (one agent): the switch in the top bar in place of the
+   "Body search" button, remembered, on by default; Train and Train more
+   follow it; step 3 above the family tree says when bodies are kept; the
+   mock server does the same.
+4. Mine: review, the test suites, a browser check on a real server, the
+   README.
+
+Not planned: a switch per robot; changing a search's other settings after
+it has started; the changed copy owed to a body reverted to while the
+switch is off (it is not made later).
+
+**Built.** The switch is a pill in the top bar with a small knob, beside
+the robot and its pencil, remembered in the browser (`tobor.bodySearch`),
+on unless turned off. A click tells the search of the robot on screen and
+the one training anywhere. "Train" and "Train more" follow it everywhere
+through one function (`trainMoreStep` in `oneBrain.ts`); a brain that
+tunes its body trains alone whatever the switch says, because no search
+can start from it. Step 3 above the family tree reads "off: bodies stay
+as they are" while a search is held. In the engine a held round stops
+after the comparison; the server keeps the value in the search's record,
+hands it to a running search before its round is finished, and writes it
+for a stopped one at once.
+
+Checked: the Rust suite (519 passed, 1 ignored) and the web suite (443
+passed); the mock in the browser; a release server on a copy of real data
+in the browser: searches saved before this open as changing their bodies;
+a 99-round search held for three rounds (four bodies trained and compared
+each round, none retired or made), then switched on in the middle of a
+round, which ended with one body retired and one made; "Reset brain" then
+"Train" on a robot starts with six bodies; the switch turned on while a
+brain trained alone stopped it at its generation and started the search
+from there, and cancelling the settings put the switch back; the value of
+each search was the same after the server restarted. Of three full runs
+of the Rust suite, two each lost one or two timing tests that have
+nothing to do with searches (a 5-second wait and a 60 Hz frame count)
+while the machine was busy; both pass alone and in the third run.
+
+Not checked or not done: the switch and the dialog have no component
+tests; the mock's held rounds were not run to their end (its rounds are
+slow), only its switch; on the server, turning it on while running and a
+paused search are covered by the browser check and the shared code path,
+not by tests of their own; the switch is kept per browser, so a second
+browser starts with it on and applies that at its next Train more.

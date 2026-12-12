@@ -27,4 +27,10 @@ best: number,
  * it started from one. Round `r` ends at
  * `start_generation + r × config.stage_generations`.
  */
-start_generation: number, };
+start_generation: number, 
+/**
+ * False while the search keeps its bodies as they are: rounds train
+ * and compare the living bodies, and none is retired or made (see the
+ * module docs). True for a new search and for one saved before this.
+ */
+evolving: boolean, };

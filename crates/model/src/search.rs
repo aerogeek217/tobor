@@ -73,6 +73,20 @@
 //!
 //! The round count, the other bodies and their brains are untouched.
 //!
+//! # Keeping the bodies as they are
+//!
+//! A search can go on without changing its bodies:
+//! [`BodySearchSummary::evolving`] is then false (set with
+//! `ClientMsg::SearchEvolve`). A round is then steps 1 and 2 only. Every
+//! living body trains and all are compared, with scores, ranks and `best`
+//! recorded as always, but no body is retired and none is made, a changed
+//! copy owed to a body reverted to included. Comparisons made meanwhile
+//! count toward `grace` like any others. The value that holds when a
+//! round's comparison is done decides that round's retire and breed steps,
+//! so a change made while a round is in progress applies to that round.
+//! Nothing else differs: the design stays the control, a round is as long,
+//! and the search saves and resumes exactly.
+//!
 //! Rules that keep the comparison honest:
 //!
 //! - **Terrain is pinned to the design.** Obstacle sizes, time limits and
@@ -310,6 +324,15 @@ pub struct BodySearchSummary {
     /// `start_generation + r × config.stage_generations`.
     #[serde(default)]
     pub start_generation: u32,
+    /// False while the search keeps its bodies as they are: rounds train
+    /// and compare the living bodies, and none is retired or made (see the
+    /// module docs). True for a new search and for one saved before this.
+    #[serde(default = "yes")]
+    pub evolving: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// A body with the robot it is, for tools that list a search's bodies.
@@ -405,6 +428,11 @@ pub struct SearchInfo {
     /// `RunSummary::robot_current`). Computed each time it is reported.
     #[serde(default)]
     pub robot_current: bool,
+    /// [`BodySearchSummary::evolving`]: false while the search keeps its
+    /// bodies as they are. For a running or paused search this is the value
+    /// the round in progress will end with.
+    #[serde(default = "yes")]
+    pub evolving: bool,
 }
 
 /// One body of a search with its run and its robot.

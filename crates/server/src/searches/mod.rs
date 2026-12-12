@@ -19,6 +19,12 @@
 //! found through the search's record ([`SearchMeta::run_of`]), never derived
 //! from the search's id.
 //!
+//! Whether a search changes its bodies (`BodySearchSummary::evolving`,
+//! [`SearchManager::set_evolving`]) is held in the record's
+//! `SearchInfo::evolving`: that is the value a resume hands the search, and
+//! `state.json` follows it. A running search reads it from its shared info
+//! right before each round is finished.
+//!
 //! Start-up repairs delete trained data only on positive evidence:
 //!
 //! - Discard ([`SearchManager::delete`]) keeps body 0's run as an ordinary
@@ -124,6 +130,9 @@ enum Cmd {
     Unpause,
     Stop(oneshot::Sender<()>),
     Library(Vec<CourseSpec>),
+    /// `SearchShared::info.evolving` changed: hand it to the search and
+    /// write the record.
+    Evolve,
 }
 
 struct ActiveSearch {
@@ -137,6 +146,11 @@ pub struct SearchManager {
     library: Arc<Library>,
     broadcast: broadcast::Sender<Broadcast>,
     active: Mutex<Option<ActiveSearch>>,
+    /// Held while `SearchEvolve` decides whether a search is active and
+    /// hands it the value, and while a search's thread writes its last
+    /// value and leaves: a value is either handed to a thread that will
+    /// still write it, or written as for a stopped search.
+    evolve: Mutex<()>,
 }
 
 /// A body's run: its folder, `run.json`, an evaluation and a checkpoint at
@@ -241,6 +255,7 @@ impl SearchManager {
             library,
             broadcast,
             active: Mutex::new(None),
+            evolve: Mutex::new(()),
         })
     }
 
@@ -332,11 +347,16 @@ impl SearchManager {
                 })
             })
             .collect();
+        // The record holds the value the search goes on with (for a running
+        // one, the one the round in progress ends with); `state.json` may
+        // still hold the one before.
+        let mut summary = state.summary().clone();
+        summary.evolving = info.evolving;
         Ok(Some(SearchDetail {
             info: self.report(info, &meta.design),
             config: meta.config,
             design: meta.design,
-            summary: state.summary().clone(),
+            summary,
             bodies,
         }))
     }
@@ -500,6 +520,7 @@ impl SearchManager {
                     courses: tobor_train::VALIDATION_COURSES,
                     stop_at_round: rounds,
                     robot_current: true,
+                    evolving: s.evolving(),
                 };
                 fill_info(&mut info, s.summary());
                 let meta = SearchMeta {
@@ -583,7 +604,9 @@ impl SearchManager {
         let (s, dir, meta) = blocking(move || {
             let mut meta = dir.read_meta()?;
             let state = dir.read_state()?;
-            let s = Search::restore(state, library, DEFAULT_MUTATE).map_err(train_error)?;
+            let mut s = Search::restore(state, library, DEFAULT_MUTATE).map_err(train_error)?;
+            // The record's value wins: it may be newer than the state's.
+            s.set_evolving(meta.info.evolving);
             meta.stop_at_round = rounds.map(|n| s.summary().round + n);
             meta.info.stop_at_round = meta.stop_at_round;
             meta.info.status = RunStatus::Running;
@@ -633,6 +656,7 @@ impl SearchManager {
             };
             let courses = library.courses.list().map_err(|e| refused(e.into()))?;
             let mut s = Search::restore(state, courses, DEFAULT_MUTATE).map_err(|e| refused(train_error(e)))?;
+            s.set_evolving(meta.info.evolving);
             // A retired body's saved brain: the checkpoint its run has at
             // the generation it was retired at.
             let revived = if v.retired.is_some() && !v.removed {
@@ -670,6 +694,56 @@ impl SearchManager {
         })
         .await
         .unwrap_or_else(|e| Err(RevertError::Refused(OpError::new(format!("Internal error: {e}")))))
+    }
+
+    /// `ClientMsg::SearchEvolve`: says whether search `id` goes on retiring
+    /// and making bodies (`BodySearchSummary::evolving`). A running or
+    /// paused search gets it through its thread, which applies it before
+    /// the round in progress is finished and writes the record; a stopped
+    /// one has it written at once, the record first (the record's value is
+    /// the one a resume uses), then `state.json`. Either way `SearchUpdate`
+    /// goes out with the new value, also when it did not change.
+    pub async fn set_evolving(self: &Arc<Self>, id: &str, on: bool) -> Result<(), OpError> {
+        let _l = self.runs.lifecycle().await;
+        let handed = {
+            let _g = lock(&self.evolve);
+            match lock(&self.active).as_ref().filter(|a| a.shared.id == id) {
+                Some(a) => {
+                    let info = {
+                        let mut i = lock(&a.shared.info);
+                        i.evolving = on;
+                        i.clone()
+                    };
+                    let _ = a.cmd.send(Cmd::Evolve);
+                    Some(info)
+                }
+                None => None,
+            }
+        };
+        let me = self.clone();
+        if let Some(info) = handed {
+            let id = id.to_string();
+            let info = blocking(move || {
+                let design = me.dir(&id).read_meta()?.design;
+                Ok(me.report(info, &design))
+            })
+            .await?;
+            self.send(info);
+            return Ok(());
+        }
+        let d = self.known_dir(id)?;
+        if d.is_discarding() {
+            return Err(OpError::new(format!(
+                "Body search {id} was being discarded when that stopped with an error. Discard it again."
+            )));
+        }
+        let info = blocking(move || {
+            let meta = record_evolving(&d, on)?;
+            Ok(me.report(meta.info, &meta.design))
+        })
+        .await?;
+        self.send(info);
+        Ok(())
     }
 
     /// Pauses (`pause = true`) or unpauses the active search.
@@ -962,6 +1036,23 @@ impl SearchManager {
         .await?;
         Ok(AdoptResponse { robot, run })
     }
+}
+
+/// Writes `evolving` for a search no thread runs: the record first (its
+/// value is the one a resume uses), then `state.json`; each only if it
+/// differs. Returns the record (blocking).
+pub(crate) fn record_evolving(d: &SearchDir, on: bool) -> io::Result<SearchMeta> {
+    let mut meta = d.read_meta()?;
+    if meta.info.evolving != on {
+        meta.info.evolving = on;
+        d.write_meta(&meta)?;
+    }
+    let mut state = d.read_state()?;
+    if state.summary().evolving != on {
+        state.set_evolving(on);
+        d.write_state(&state)?;
+    }
+    Ok(meta)
 }
 
 /// Why [`SearchManager::revert`] refused.

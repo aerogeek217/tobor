@@ -1,5 +1,6 @@
-// The one screen: in the top bar the robot and its pencil ("Body search" for a
-// robot without one), then the robot in one of two views (TrainViews.tsx):
+// The one screen: in the top bar the robot, its pencil and the app-wide Body
+// search switch (on: training also tries changed bodies; off: it changes no
+// body), then the robot in one of two views (TrainViews.tsx):
 // Play, to watch its own brain and decide what next, or Lab, with every panel.
 // A robot has one training (oneBrain.ts): its brain, and its body search when
 // it has one, whose starting design is the robot and whose body 0's run is
@@ -13,12 +14,12 @@
 // and the playback clock), all over the shared `ws`; courseChoice.ts keeps the
 // arena on the chosen course. The robot and the course are remembered in
 // state/selections.ts.
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { selectServerReady, useApp } from "../../state/appStore";
 import { resolveRobotId, setRobot, useSelections } from "../../state/selections";
-import { useView } from "../../state/view";
+import { useEvolve, useView } from "../../state/view";
 import { editRobot, newBlankRobot } from "../../state/editor";
-import { EditButton, PlusGlyph } from "../../components/Picker";
+import { EditButton } from "../../components/Picker";
 import { Tip } from "../../components/Tip";
 import { RobotPicker } from "../pickers/RobotPicker";
 import { Icon } from "../../components/icons";
@@ -29,7 +30,7 @@ import { searchStore, useSearch } from "./searchStore";
 import { nearestCheckpoint } from "./runModel";
 import { clock, pickGeneration, replayClient, trainArena, useArena } from "./arenaStore";
 import { SettingsDialog } from "./NewRunForm";
-import { brainOf, searchOf } from "./oneBrain";
+import { brainOf, evolveTargets, evolveTip, searchOf, switchOpensSettings, trainMode } from "./oneBrain";
 import { NoBrainCard, SearchLab, TrainLab, TrainPlay } from "./TrainViews";
 import { cancelBatch, openRunInArena, useTryAll } from "./courseChoice";
 import { InTopBar } from "../../components/TopBarSlot";
@@ -78,6 +79,7 @@ export function TrainWorkspace() {
   const searchError = useSearch((s) => s.detailError);
   const searchInfo = useSearch((s) => s.searches.find((x) => x.id === s.selected) ?? null);
   const searchLive = useSearch((s) => s.live);
+  const evolve = useEvolve((s) => s.on);
 
   // The robot's one brain (body 0's run when it has a search) and its one
   // search. Lab shows the search when there is one; Play the robot's brain.
@@ -85,7 +87,6 @@ export function TrainWorkspace() {
   const search = robotId ? searchOf(robotId, searches) : null;
   const wantSearch = view === "lab" && search ? search.id : null;
   const brainId = brain?.id ?? null;
-  const brainBusy = brain !== null && brain.status !== "stopped";
   // A body of the search on screen: Live is the search's, not the body's own.
   const inSearch = selectedSearch !== null;
 
@@ -155,6 +156,24 @@ export function TrainWorkspace() {
     if ((panel === "train" && brain) || (panel === "search" && search)) trainStore.getState().set({ panel: "run" });
   }, [panel, brain, search]);
 
+  // The Body search switch. A click saves it and tells the robot's search
+  // (in any state) and the one training anywhere. Turned on while the robot's
+  // brain without a search trains, the search's settings are asked at once;
+  // cancelling them puts the switch back to off.
+  const [askedBySwitch, setAskedBySwitch] = useState(false);
+  useEffect(() => {
+    if (panel !== "search") setAskedBySwitch(false);
+  }, [panel]);
+  const switchEvolve = (on: boolean) => {
+    useEvolve.getState().setOn(on);
+    const all = searchStore.getState().searches;
+    for (const id of evolveTargets(robotId ? searchOf(robotId, all) : null, all)) getSearchSync().evolve(id, on);
+    if (robot && switchOpensSettings(on, { brain, search })) {
+      openSettings("search");
+      setAskedBySwitch(true);
+    }
+  };
+
   const onPick = (g: number) => {
     if (!run) return;
     const c = nearestCheckpoint(run.checkpoints, g);
@@ -196,7 +215,7 @@ export function TrainWorkspace() {
         <StageMessage title="Loading the body search…" />
       );
   } else if (!brain) {
-    stage = <NoBrainCard robot={robot} canStart={ready} onTrain={() => openSettings("train")} />;
+    stage = <NoBrainCard robot={robot} canStart={ready} onTrain={() => openSettings(trainMode(evolve))} />;
   } else if (runError && !run) {
     stage = (
       <StageMessage title="Could not load this brain.">
@@ -214,26 +233,17 @@ export function TrainWorkspace() {
 
   return (
     <div className="tab-screen">
-      {/* The robot, its pencil and "Body search" sit in the top bar, beside the name. */}
+      {/* The robot, its pencil and the Body search switch sit in the top bar, beside the name. */}
       <InTopBar>
         <span className="pick-group">
           <RobotPicker robot={robot} onPick={(id) => setRobot(id)} />
           {robot && <EditButton name={robot.name} onClick={() => void editRobot(robot.id)} />}
         </span>
-        {robot && !search && (
-          <Tip
-            text={
-              !ready
-                ? "Training needs the Tobor server"
-                : brainBusy
-                  ? `Stop training first: a body search starts from ${robot.name}'s brain once it is stopped`
-                  : brain
-                    ? "Search for a better body: changed bodies tried alongside, starting from this robot's brain"
-                    : "Search for a better body: changed bodies side by side, each with its own brain"
-            }
-          >
-            <button type="button" className="pill" disabled={!ready || brainBusy} onClick={() => openSettings("search")}>
-              <PlusGlyph /> Body search
+        {robot && (
+          <Tip text={ready ? evolveTip(evolve) : "Training needs the Tobor server"}>
+            <button type="button" className={`pill evolve-toggle${evolve ? " on" : ""}`} aria-pressed={evolve} disabled={!ready} onClick={() => switchEvolve(!evolve)}>
+              Body search
+              <span className="switch-knob" aria-hidden="true" />
             </button>
           </Tip>
         )}
@@ -245,7 +255,7 @@ export function TrainWorkspace() {
       )}
       <div className={`train-body view-${view}`}>{stage}</div>
       {panel === "train" && robot && !brain && <SettingsDialog sync={sync} robotId={robot.id} mode="train" />}
-      {panel === "search" && robot && !search && <SettingsDialog sync={sync} robotId={robot.id} mode="search" brain={brain} />}
+      {panel === "search" && robot && !search && <SettingsDialog sync={sync} robotId={robot.id} mode="search" brain={brain} onCancel={askedBySwitch ? () => useEvolve.getState().setOn(false) : undefined} />}
     </div>
   );
 }

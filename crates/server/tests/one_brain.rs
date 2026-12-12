@@ -428,6 +428,7 @@ fn write_search(data: &Path, id: &str, design: &RobotSpec, round: u32, created_a
             courses: 1,
             stop_at_round: None,
             robot_current: false,
+            evolving: true,
         },
         config: tiny(),
         design: design.clone(),

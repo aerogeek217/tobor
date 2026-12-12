@@ -64,6 +64,18 @@
 //! from a brain keeps the brain's run as it was (unpinned, its scale is the
 //! design's own).
 //!
+//! # Keeping the bodies ([`Search::set_evolving`])
+//!
+//! With [`BodySearchSummary::evolving`] false, [`Search::finish_round`]
+//! stops after step 2: generations recorded, every living body scored and
+//! ranked, `best` set and the round counted, but nobody retired and nobody
+//! made, the place of its own owed to a body reverted to included (it is
+//! not made later: the next round is no longer the first after the revert).
+//! The value read is the one the summary holds when `finish_round` runs, so
+//! a caller that changes it mid-round changes that round. It is part of the
+//! summary, so it is saved and restored with the search. With it true a
+//! round is exactly as described above.
+//!
 //! # Reverting to a body ([`Search::revert`])
 //!
 //! The contract's rules, with these details: the bodies made from X are
@@ -159,6 +171,12 @@ impl SearchCheckpoint {
     /// Every body ever made, retired ones included.
     pub fn robots(&self) -> &[BodyVariantRobot] {
         &self.robots
+    }
+
+    /// Records whether the saved search retires and makes bodies (see
+    /// [`Search::set_evolving`]), without restoring it.
+    pub fn set_evolving(&mut self, on: bool) {
+        self.summary.evolving = on;
     }
 
     /// The saved trainer of living body `id`.
@@ -302,6 +320,7 @@ impl Search {
                 variants: vec![variant_of(0, None, 0, &design, start)],
                 best: 0,
                 start_generation: start,
+                evolving: true,
             },
             robots: BTreeMap::from([(0, design.clone())]),
             trainers: BTreeMap::from([(0, body0)]),
@@ -334,6 +353,18 @@ impl Search {
     /// The trainer of living body `id`.
     pub fn trainer(&self, id: u32) -> Option<&Trainer> {
         self.trainers.get(&id)
+    }
+
+    /// True while rounds retire and make bodies (see the module docs).
+    pub fn evolving(&self) -> bool {
+        self.summary.evolving
+    }
+
+    /// Says whether rounds retire and make bodies. It takes effect at the
+    /// next [`Search::finish_round`], so set mid-round it decides the round
+    /// in progress.
+    pub fn set_evolving(&mut self, on: bool) {
+        self.summary.evolving = on;
     }
 
     /// Living bodies' ids, ascending.
@@ -432,6 +463,16 @@ impl Search {
             ranked.push((*id, vs));
         }
         self.summary.best = ranked.first().map_or(0, |r| r.0);
+        if !self.summary.evolving {
+            // Keeping the bodies: no retire step, no breed step.
+            self.summary.round = round;
+            return RoundReport {
+                round,
+                ranked,
+                retired: Vec::new(),
+                born: Vec::new(),
+            };
+        }
         // 3. Retire: every body ranked below the best ceil(variants / 2)
         // that is not protected. A body reverted to counts only its
         // comparisons since, and gets through the first of them whatever

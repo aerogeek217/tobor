@@ -9,12 +9,13 @@ import { InfoTip, Tip } from "../../components/Tip";
 import { useApp, selectServerReady } from "../../state/appStore";
 import { editRobotCopy } from "../../state/editor";
 import { formatDuration, formatFactor, formatRate, latestGen, realTimeFactor } from "./runModel";
-import { activeRun, useTrain, type TrainSync } from "./trainStore";
+import { activeRun, trainStore, useTrain, type TrainSync } from "./trainStore";
+import { useEvolve } from "../../state/view";
 import { learnerTag, learnerWords } from "./learnerWords";
 import { useSearch } from "./searchStore";
 import { getSearchSync, getTrainSync, refreshTraining } from "./sync";
 import { ask } from "../../state/ask";
-import { brainOf, resetOffered, resetQuestion, searchOf, trainingOf } from "./oneBrain";
+import { brainOf, resetOffered, resetQuestion, searchOf, trainingOf, trainMoreStep } from "./oneBrain";
 import { BENCHMARK_COURSES } from "./robotStatus";
 
 /** Training state of a brain, in the words used everywhere. */
@@ -66,22 +67,34 @@ function useLiveElapsed(run: RunDetail): number {
  * body search when the robot has one (its brain trains only as part of it),
  * else its brain. State, train more (for a search: resume, until stopped
  * unless `rounds` is given), pause, unpause and stop. One thing trains at a
- * time: "train more" stops another brain or search first, and says so.
+ * time: "train more" stops another brain or search first, and says so. It
+ * follows the Body search switch (`trainMoreStep`): on, a brain without a
+ * search asks the search's settings instead; a search is told the switch
+ * before it resumes.
  */
 export function useTrainingControls(robotId: string) {
   const ready = useApp(selectServerReady);
   const runs = useTrain((x) => x.runs);
   const searches = useSearch((x) => x.searches);
   const t = trainingOf(robotId, runs, searches, activeRun(runs));
+  const evolve = useEvolve((x) => x.on);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const { brain, search, otherRun, otherSearch, blocker } = t;
+  const step = trainMoreStep(t, evolve);
   const trainMore = async (rounds: number | null = null) => {
+    // Body search on, a brain without a search: its settings are asked first (the dialog stops what trains and starts it).
+    if (step === "settings") {
+      trainStore.getState().set({ panel: "search", startError: null });
+      return;
+    }
     setBusy(true);
     setErr(null);
     let e = otherSearch ? await getSearchSync().stopAndWait(otherSearch.id) : null;
     if (!e && search) {
       if (otherRun) e = await getTrainSync().stopAndWait(otherRun.id);
+      // The search follows the switch from here on.
+      if (!e && step === "evolve-and-resume" && !getSearchSync().evolve(search.id, evolve)) e = "Not connected to the server.";
       if (!e && !getSearchSync().resume(search.id, rounds)) e = "Not connected to the server.";
     } else if (!e && brain) {
       e = await getTrainSync().resumeReplacing(otherRun?.id ?? null, brain.id);
@@ -96,8 +109,15 @@ export function useTrainingControls(robotId: string) {
     err,
     trainMore,
     canTrainMore: ready && !busy && t.resumable,
-    trainMoreLabel: busy ? "Stopping…" : blocker ? "Stop it and train more" : "Train more",
-    trainMoreTip: blocker ? `Only one thing trains at a time: this stops ${blocker} first` : search ? "Carry on with the body search exactly where it stopped" : "Continue training this brain from where it stopped",
+    trainMoreLabel: busy ? "Stopping…" : blocker && step !== "settings" ? "Stop it and train more" : "Train more",
+    trainMoreTip:
+      step === "settings"
+        ? `Body search is on: asks the body search's settings, then it starts from this brain${blocker ? `, stopping ${blocker} first` : ""}`
+        : blocker
+          ? `Only one thing trains at a time: this stops ${blocker} first`
+          : search
+            ? `Carry on with the body search exactly where it stopped${search.evolving !== evolve ? (evolve ? ", trying changed bodies again" : ", keeping the bodies as they are") : ""}`
+            : "Continue training this brain from where it stopped",
     pauseTip: search ? "Pause the body search; Resume carries on exactly where it was" : "Pause training; Resume continues where it left off",
     stopTip: search ? "Stop the body search. Everything is kept, the middle of a round included, and it can be trained more later." : "Stop training. The brain is kept and can be trained more later.",
     pause: () => (search ? getSearchSync().pause(search.id) : brain ? getTrainSync().pause(brain.id) : false),

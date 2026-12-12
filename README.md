@@ -54,14 +54,21 @@ starts: every extra brain or search gets a robot of its own, named like
    play and can be trained more, by evolution as before.
    Each test course is tried several times (5 by default, set in the form),
    and the score is the share of tries that reach the goal.
-   "Body search" tries changed copies of the robot alongside it, each with its
-   own brain, and compares them round by round. Its starting design is the
-   robot itself and the starting design's brain is the robot's brain: on a
-   robot with a brain the search starts from that brain (only the search's own
-   settings are asked), and the first changed bodies inherit it; on a robot
-   without one it makes the brain. While the search lasts the brain trains only
-   as part of it: "Train more", Pause and Stop act on the search. "Proportions
-   only" limits the search to resizing parts. "Save as" on a changed body makes
+   "Body search", the switch in the top bar, says whether training also
+   tries changed bodies. It is on unless you turn it off, it is one switch
+   for every robot, and it can be changed at any time. On, training tries
+   changed copies of the robot alongside it, each with its own brain, and
+   compares them round by round, retiring the weaker and making changed
+   copies of the better. The starting design is the robot itself and its
+   brain is the robot's brain: "Train" on a robot without a brain starts
+   the search with the brain, and "Train more" on a brain without a search
+   starts one from that brain (only the search's own settings are asked),
+   so the first changed bodies inherit it. Off, training changes no body: a
+   robot without a search trains its one brain, and a search goes on
+   training and comparing the bodies it has without retiring or making any.
+   Turning it off deletes nothing. While a robot has a search its brain
+   trains only as part of it: "Train more", Pause and Stop act on the
+   search. "Proportions only" limits the search to resizing parts. "Save as" on a changed body makes
    it a new robot that arrives with its brain. "Revert to this body", on a
    body of a stopped search, takes the search back to it: every body made
    from it is deleted, a retired body lives again with the brain it had, and

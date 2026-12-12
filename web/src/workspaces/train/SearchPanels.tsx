@@ -39,6 +39,7 @@ import {
   coursesText,
   familyTree,
   firstReplacementRound,
+  KEEP_BODIES_STEP,
   inCourses,
   inSearch,
   latestScore,
@@ -228,8 +229,10 @@ function RoundSteps({ detail, s, all }: { detail: SearchDetail; s: SearchInfo; a
   const living = kept.filter((v) => v.retired === null).map((v) => v.id);
   const n = searchSetSize(summary);
   const first = firstReplacementRound(summary);
+  // Body search off for this search (the live value): its rounds keep the bodies as they are.
+  const keeping = !s.evolving;
   // Just reverted to a body: the next new bodies are made from it, said here once.
-  const next = nextParentsText(summary);
+  const next = nextParentsText({ ...summary, evolving: s.evolving });
   const protect = `A new body cannot be retired in its first ${grace === 1 ? "comparison" : `${grace} comparisons`}, and the starting design never is.`;
   const replaceTip = next ? `${next.tip} ${protect}` : `The weaker half is retired, and changed copies of the better bodies take their places: one change each (two when a mirror pair changes together), starting with the parent's brain. ${protect} Then the next round begins.`;
   const at = roundStep(s, training);
@@ -255,10 +258,10 @@ function RoundSteps({ detail, s, all }: { detail: SearchDetail; s: SearchInfo; a
       <span className="round-arrow" aria-hidden>
         ›
       </span>
-      <Tip text={replaceTip}>
+      <Tip text={keeping ? KEEP_BODIES_STEP.tip : replaceTip}>
         <span className="round-step" tabIndex={0}>
           <b>3 Replace</b>
-          {next ? next.short : first !== null ? `first after round ${first}` : "weaker out, changed copies in"}
+          {keeping ? KEEP_BODIES_STEP.short : next ? next.short : first !== null ? `first after round ${first}` : "weaker out, changed copies in"}
         </span>
       </Tip>
       <span className="round-count mono">
@@ -807,7 +810,7 @@ function RevertBody({ detail, v }: { detail: SearchDetail; v: BodyVariant }) {
   const offer = revertOffer(v, variants, live.status);
   if (!offer.shown) return null;
   const revert = async () => {
-    if ((await ask(revertQuestion(v, variants))) !== "revert") return;
+    if ((await ask(revertQuestion(v, variants, live.evolving))) !== "revert") return;
     setBusy(true);
     const e = await getSearchSync().revert(detail.info.id, v.id);
     setBusy(false);

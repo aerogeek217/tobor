@@ -987,3 +987,132 @@ fn every_body_reverted_to_before_a_round_gets_a_child_of_its_own() {
     assert_eq!(a.summary(), b.summary());
     assert_eq!(brains(&a), brains(&b));
 }
+
+// ---------------------------------------------------------------------------
+// Keeping the bodies as they are
+// ---------------------------------------------------------------------------
+
+/// Bodies ever made, with their parents.
+fn family(s: &Search) -> Vec<(u32, Option<u32>)> {
+    s.summary().variants.iter().map(|v| (v.id, v.parent)).collect()
+}
+
+#[test]
+fn a_held_search_trains_and_compares_but_retires_and_makes_no_body() {
+    let (mut s, _) = run_search(1, 4, Learner::Evolution);
+    assert!(s.evolving());
+    s.set_evolving(false);
+    let living = s.living();
+    let all = family(&s);
+    let c = AtomicBool::new(false);
+    for r in 2..=4 {
+        let target = s.round_target();
+        let rep = s.round(&c, &mut |_, _, _| {}).unwrap();
+        assert_eq!(rep.round, r);
+        assert!(rep.retired.is_empty() && rep.born.is_empty());
+        assert_eq!(s.living(), living);
+        assert_eq!(family(&s), all);
+        assert_eq!(s.summary().round, r);
+        assert_eq!(s.summary().best, rep.ranked[0].0);
+        assert_eq!(rep.ranked.len(), living.len());
+        for id in &living {
+            let v = &s.summary().variants[*id as usize];
+            let last = v.scores.last().unwrap();
+            assert_eq!((last.round, last.generations), (r, target));
+            assert_eq!(v.generations, target);
+            assert_eq!(s.trainer(*id).unwrap().generation(), target);
+        }
+    }
+    assert!(!s.summary().evolving);
+}
+
+#[test]
+fn a_search_released_after_held_rounds_retires_and_breeds_by_the_usual_rules() {
+    let mut cfg = search_config();
+    cfg.grace = 2;
+    let mut s = Search::new("h", robot("rover"), config(Learner::Evolution), cfg.clone(), vec![], test_mutate).unwrap();
+    s.set_evolving(false);
+    let c = AtomicBool::new(false);
+    for _ in 0..3 {
+        s.round(&c, &mut |_, _, _| {}).unwrap();
+    }
+    assert_eq!(s.living().len(), cfg.variants as usize);
+    s.set_evolving(true);
+    // Three comparisons made while held count toward a grace of 2: the
+    // bodies ranked below the line are retired at once.
+    let before = s.living();
+    let rep = s.round(&c, &mut |_, _, _| {}).unwrap();
+    let keep = cfg.variants.div_ceil(2) as usize;
+    let expect: Vec<u32> = rep.ranked[keep..].iter().map(|r| r.0).filter(|id| *id != 0).collect();
+    let mut retired = rep.retired.clone();
+    retired.sort();
+    let mut expect = expect;
+    expect.sort();
+    assert_eq!(retired, expect);
+    assert!(!retired.is_empty());
+    assert_eq!(rep.born.len(), retired.len());
+    for id in &rep.born {
+        let p = s.summary().variants[*id as usize].parent.unwrap();
+        assert!(before.contains(&p) && !rep.retired.contains(&p));
+    }
+}
+
+#[test]
+fn held_rounds_save_and_resume_exactly_mid_round_too() {
+    let c = AtomicBool::new(false);
+    let held = |s: &mut Search| {
+        s.set_evolving(false);
+    };
+    // Uninterrupted: one ordinary round, then two held ones.
+    let (mut whole, _) = run_search(1, 4, reinforcement());
+    held(&mut whole);
+    for _ in 0..2 {
+        whole.round(&c, &mut |_, _, _| {}).unwrap();
+    }
+    // The same, saved after the first held round and in the middle of the
+    // second, both times through JSON.
+    let (mut s, _) = run_search(1, 4, reinforcement());
+    held(&mut s);
+    s.round(&c, &mut |_, _, _| {}).unwrap();
+    let mut s = Search::restore(serde_json::from_str(&serde_json::to_string(&s.checkpoint()).unwrap()).unwrap(), vec![], test_mutate).unwrap();
+    assert!(!s.evolving());
+    let (id, _) = s.next_training().unwrap();
+    s.trainer_mut(id).unwrap().step(&c).unwrap();
+    let json = serde_json::to_string(&s.checkpoint()).unwrap();
+    drop(s);
+    let mut r = Search::restore(serde_json::from_str(&json).unwrap(), vec![], test_mutate).unwrap();
+    assert!(!r.evolving());
+    r.round(&c, &mut |_, _, _| {}).unwrap();
+    assert_eq!(r.summary(), whole.summary());
+    assert_eq!(brains(&r), brains(&whole));
+}
+
+#[test]
+fn a_search_saved_before_evolving_existed_restores_evolving() {
+    let (s, _) = run_search(1, 4, Learner::Evolution);
+    let mut v = serde_json::to_value(s.checkpoint()).unwrap();
+    v["summary"].as_object_mut().unwrap().remove("evolving");
+    let r = Search::restore(serde_json::from_value(v).unwrap(), vec![], test_mutate).unwrap();
+    assert!(r.evolving());
+    assert_eq!(r.summary(), s.summary());
+}
+
+#[test]
+fn a_held_round_makes_no_child_for_a_body_reverted_to_and_does_not_owe_it_later() {
+    let (s, saved) = run_saving(3);
+    let x = a_retired_body(&s);
+    let mut a = copy_of(&s);
+    a.revert(x, Some(saved[&x].clone())).unwrap();
+    a.set_evolving(false);
+    let c = AtomicBool::new(false);
+    let living = a.living();
+    let rep = a.round(&c, &mut |_, _, _| {}).unwrap();
+    assert!(rep.born.is_empty() && rep.retired.is_empty());
+    assert_eq!(a.living(), living);
+    // Released: an ordinary step, which fills only free places.
+    a.set_evolving(true);
+    let before = a.living().len();
+    let rep = a.round(&c, &mut |_, _, _| {}).unwrap();
+    let variants = search_config().variants as usize;
+    assert_eq!(rep.born.len(), variants.saturating_sub(before - rep.retired.len()));
+}

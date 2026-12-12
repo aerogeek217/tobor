@@ -44,6 +44,31 @@ describe("the Play | Lab switch", () => {
   });
 });
 
+describe("the Body search switch", () => {
+  it("starts on", async () => {
+    const { useEvolve } = await import("./view");
+    expect(useEvolve.getState().on).toBe(true);
+  });
+
+  it("is remembered between visits", async () => {
+    const a = await import("./view");
+    a.useEvolve.getState().setOn(false);
+    expect(a.useEvolve.getState().on).toBe(false);
+    expect(localStorage.getItem(a.EVOLVE_KEY)).toBe("off");
+    vi.resetModules();
+    const b = await import("./view");
+    expect(b.useEvolve.getState().on).toBe(false);
+    b.useEvolve.getState().setOn(true);
+    vi.resetModules();
+    expect((await import("./view")).useEvolve.getState().on).toBe(true);
+  });
+
+  it("reads anything but off as on", async () => {
+    localStorage.setItem("tobor.bodySearch", "garbage");
+    expect((await import("./view")).readEvolve()).toBe(true);
+  });
+});
+
 describe("open Lab panels", () => {
   it("are remembered by id; others use their default", async () => {
     const a = await import("./view");

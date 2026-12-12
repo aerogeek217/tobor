@@ -80,7 +80,21 @@ pub(super) fn run(ctx: Ctx) {
             None
         }
     };
-    manager.clear_active(&id);
+    {
+        // The last value of `evolving` set while this thread ran is
+        // written before the search stops being active (see
+        // `SearchManager::set_evolving`).
+        // `w.meta` is the record as this thread last wrote it, so files are
+        // touched only for a value set after that.
+        let _g = lock(&manager.evolve);
+        let on = lock(&shared.info).evolving;
+        if on != w.meta.info.evolving
+            && let Err(e) = super::record_evolving(&w.dir, on)
+        {
+            eprintln!("tobor-server: body search {id}: cannot write whether it changes its bodies: {e}");
+        }
+        manager.clear_active(&id);
+    }
     runs.set_search(None);
     if let Some(r) = reply {
         let _ = r.send(());
@@ -108,7 +122,14 @@ impl Worker {
         self.update();
     }
 
-    fn save_state(&self) {
+    /// Hands the search the value of `evolving` the server holds for it.
+    fn sync_evolving(&mut self) {
+        let on = lock(&self.shared.info).evolving;
+        self.search.set_evolving(on);
+    }
+
+    fn save_state(&mut self) {
+        self.sync_evolving();
         let r = self.dir.write_state(&self.search.checkpoint());
         self.log_err("write state.json", r);
     }
@@ -163,7 +184,13 @@ impl Worker {
         }
         match self.dir.read_meta() {
             Ok(meta) => {
-                *lock(&self.shared.info) = meta.info.clone();
+                {
+                    // A value set since the record was written is kept.
+                    let mut i = lock(&self.shared.info);
+                    let on = i.evolving;
+                    *i = meta.info.clone();
+                    i.evolving = on;
+                }
                 for b in &meta.bodies {
                     if let Ok(m) = RunDir::new(&self.runs.runs_dir, &b.run_id).read_meta() {
                         self.runs.announce(&m);
@@ -263,6 +290,10 @@ impl Worker {
                     }
                     Cmd::Pause | Cmd::Unpause => {}
                     Cmd::Library(courses) => self.search.set_library(courses),
+                    Cmd::Evolve => {
+                        self.sync_evolving();
+                        self.update();
+                    }
                     Cmd::Stop(reply) => return self.finish(Some(reply)),
                 }
             }
@@ -326,6 +357,9 @@ impl Worker {
                     }
                 }
                 None => {
+                    // The value that holds now decides this round's retire
+                    // and breed steps.
+                    self.sync_evolving();
                     let report = self.search.finish_round();
                     for v in &report.born {
                         let robot = self.search.robot(*v).expect("a new body has a robot").clone();

@@ -100,7 +100,7 @@ export function App() {
             <div className="wordmark" aria-label="Tobor">
               tobor
             </div>
-            {/* The Train workspace's robot picker and "Body search". */}
+            {/* The Train workspace's robot picker and the Body search switch. */}
             <TopBarSlot />
             <div className="spacer" />
             <TrainingIndicator />

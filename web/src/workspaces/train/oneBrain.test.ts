@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RobotSpec, RunSummary, SearchInfo } from "../../api/types";
-import { brainFacts, brainOf, changedBodyQuestion, deleteQuestion, discardQuestion, resetOffered, resetQuestion, searchOf, startsFromText, trainingOf, whatItHas } from "./oneBrain";
+import { brainFacts, brainOf, changedBodyQuestion, deleteQuestion, discardQuestion, evolveTargets, evolveTip, resetOffered, resetQuestion, searchCanStartFrom, searchOf, startsFromText, switchOpensSettings, trainingOf, trainMode, trainMoreStep, whatItHas } from "./oneBrain";
 import { sameBody, uniqueName } from "../../model/robot";
 
 const run = (p: Partial<RunSummary>): RunSummary => ({
@@ -41,6 +41,7 @@ const info = (p: Partial<SearchInfo>): SearchInfo => ({
   courses: 32,
   robot_current: true,
   stop_at_round: null,
+  evolving: true,
   ...p,
 });
 
@@ -217,5 +218,58 @@ describe("the questions before something goes", () => {
       expect(s).not.toMatch(/[–—]| - /);
       expect(s).not.toMatch(/adopt|your /i);
     }
+  });
+});
+
+describe("the Body search switch", () => {
+  const brain = run({ id: "b" });
+
+  it("makes Train start a body search while on, and train the brain while off", () => {
+    expect(trainMode(true)).toBe("search");
+    expect(trainMode(false)).toBe("train");
+  });
+
+  it("makes Train more ask the search's settings for a brain without a search while on, else resume it", () => {
+    expect(trainMoreStep({ brain, search: null }, true)).toBe("settings");
+    expect(trainMoreStep({ brain, search: null }, false)).toBe("resume");
+    // A brain that tunes its body cannot start a search: it resumes whatever the switch says.
+    const tuning = run({ id: "t", tunes_body: true });
+    expect(searchCanStartFrom(tuning)).toBe(false);
+    expect(searchCanStartFrom(brain)).toBe(true);
+    expect(trainMoreStep({ brain: tuning, search: null }, true)).toBe("resume");
+  });
+
+  it("makes Train more tell a search the switch first when it differs", () => {
+    expect(trainMoreStep({ brain, search: info({ evolving: true }) }, true)).toBe("resume");
+    expect(trainMoreStep({ brain, search: info({ evolving: true }) }, false)).toBe("evolve-and-resume");
+    expect(trainMoreStep({ brain, search: info({ evolving: false }) }, true)).toBe("evolve-and-resume");
+    expect(trainMoreStep({ brain, search: info({ evolving: false }) }, false)).toBe("resume");
+  });
+
+  it("is told to the robot's search in any state, and to the one training elsewhere", () => {
+    const own = info({ id: "own" });
+    const other = info({ id: "other", robot_id: "dog", status: "paused" });
+    expect(evolveTargets(own, [own, other])).toEqual(["own", "other"]);
+    expect(evolveTargets(null, [own, other])).toEqual(["other"]);
+    expect(evolveTargets(own, [own, info({ id: "idle", robot_id: "dog" })])).toEqual(["own"]);
+    const running = info({ id: "own", status: "running" });
+    expect(evolveTargets(running, [running])).toEqual(["own"]);
+    expect(evolveTargets(null, [])).toEqual([]);
+  });
+
+  it("asks the search's settings at once only when turned on while the robot's brain without a search trains", () => {
+    expect(switchOpensSettings(true, { brain: run({ status: "running" }), search: null })).toBe(true);
+    expect(switchOpensSettings(true, { brain: run({ status: "paused" }), search: null })).toBe(true);
+    expect(switchOpensSettings(true, { brain, search: null })).toBe(false);
+    expect(switchOpensSettings(false, { brain: run({ status: "running" }), search: null })).toBe(false);
+    expect(switchOpensSettings(true, { brain: run({ status: "running" }), search: info({}) })).toBe(false);
+    expect(switchOpensSettings(true, { brain: null, search: null })).toBe(false);
+    expect(switchOpensSettings(true, { brain: run({ status: "running", tunes_body: true }), search: null })).toBe(false);
+  });
+
+  it("says its state and what a click does, without dashes", () => {
+    expect(evolveTip(true)).toBe("Body search is on: training also tries changed bodies, each with its own brain, and keeps the better ones. Click to keep the bodies as they are.");
+    expect(evolveTip(false)).toBe("Body search is off: training changes no body. Click to try changed bodies as well.");
+    for (const on of [true, false]) expect(evolveTip(on)).not.toMatch(/[–—]| - /);
   });
 });

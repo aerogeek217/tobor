@@ -40,8 +40,8 @@ removed: boolean,
 /**
  * The number of rounds completed when the search was last reverted to
  * this body; `None` for a body never reverted to. Only its comparisons
- * of later rounds count toward `grace`, and the breed step of the next
- * round completed breeds from it.
+ * of later rounds count toward `grace` (which counts as at least 1 for
+ * it), and the breed step of the next round completed breeds from it.
  */
 restored: number | null, 
 /**

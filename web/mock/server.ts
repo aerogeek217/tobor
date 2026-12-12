@@ -498,6 +498,8 @@ if (!START_EMPTY) {
 // a search on a robot with a brain continues that run (same id), one on a
 // robot without a brain makes it. A stopped search can be reverted to a body
 // (`revertSearch`): the bodies made from it are removed with their runs.
+// With Body search off (`search_evolve`, `summary.evolving` false) a round
+// trains and compares the living bodies, and none is retired or made.
 
 const SEARCH_DEFAULTS: BodySearchConfig = {
   variants: 6,
@@ -685,7 +687,8 @@ function compare(s: Search) {
     x.v.generations = x.g;
     // A body reverted to is protected as a new one: only its comparisons since then count.
     const counted = x.v.scores.filter((c) => c.round > (x.v.restored ?? 0)).length;
-    if (i >= keep && x.v.id !== 0 && counted > (x.v.restored !== null ? Math.max(cfg.grace, 1) : cfg.grace)) x.v.retired = round;
+    // Body search off: no body is retired (the comparison still counts toward protection).
+    if (s.summary.evolving && i >= keep && x.v.id !== 0 && counted > (x.v.restored !== null ? Math.max(cfg.grace, 1) : cfg.grace)) x.v.retired = round;
   });
   s.summary.round = round;
   s.summary.best = scored[0].v.id;
@@ -693,7 +696,8 @@ function compare(s: Search) {
   s.info = { ...s.info, best_completion: scored[0].score.completion, design_completion: design ? design.score.completion : null };
   // The first breed step after a revert makes its new bodies from the bodies reverted to only.
   const reverted = scored.map((x) => x.v).filter((v) => v.retired === null && v.restored !== null && v.restored === round - 1);
-  breed(s, scored.map((x) => x.v), reverted);
+  // Body search off: none is made either, the copy owed to a body reverted to included (it is not made later).
+  if (s.summary.evolving) breed(s, scored.map((x) => x.v), reverted);
   refreshInfo(s);
   s.queue = [];
   // The round limit (`stop_at_round`): stop by itself once that round is compared.
@@ -819,10 +823,11 @@ function newSearch(robot: RobotSpec, config: TrainConfig, cfg: BodySearchConfig,
       courses: 32,
       robot_current: true,
       stop_at_round: rounds,
+      evolving: true,
     },
     config: { ...config, body: null },
     design: JSON.parse(JSON.stringify(robot)) as RobotSpec,
-    summary: { config: cfg, round: 0, variants: [], best: 0, start_generation: 0 },
+    summary: { config: cfg, round: 0, variants: [], best: 0, start_generation: 0, evolving: true },
     bodies: new Map(),
     rnd: rng(hash(id)),
     queue: [],
@@ -1110,6 +1115,14 @@ function onMessage(sock: MockSocket, text: string) {
       // The exact state is kept (queue and generations trained this round), so resume carries on.
       if (s.info.training !== null) setBodyStatus(s, s.info.training, "stopped");
       s.info = { ...s.info, status: "stopped", training: null };
+      return broadcastSearch(s);
+    }
+    case "search_evolve": {
+      // Body search on or off for one search, in every state; a running one takes it at the end of its round.
+      const s = searches.get(m.search_id);
+      if (!s) return error(`No body search "${m.search_id}".`);
+      s.summary.evolving = m.on;
+      s.info = { ...s.info, evolving: m.on };
       return broadcastSearch(s);
     }
     case "search_resume": {

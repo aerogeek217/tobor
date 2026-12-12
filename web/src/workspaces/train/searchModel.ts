@@ -390,9 +390,10 @@ function andList(words: string[]): string {
 /**
  * The question before reverting to a body: which bodies are deleted (named
  * when they are few), that a retired body lives again with its brain, that
- * the next new bodies are made from it, and that it cannot be undone.
+ * the next new bodies are made from it (or, while Body search is off for the
+ * search, that no new bodies are made), and that it cannot be undone.
  */
-export function revertQuestion(v: Pick<BodyVariant, "id" | "retired">, variants: ReadonlyArray<Pick<BodyVariant, "id" | "parent" | "removed">>): Question {
+export function revertQuestion(v: Pick<BodyVariant, "id" | "retired">, variants: ReadonlyArray<Pick<BodyVariant, "id" | "parent" | "removed">>, evolving = true): Question {
   const gone = madeFrom(variants, v.id);
   const n = gone.length;
   const lines: string[] = [];
@@ -400,7 +401,7 @@ export function revertQuestion(v: Pick<BodyVariant, "id" | "retired">, variants:
   else if (n > 1 && n <= NAMED_AT_MOST) lines.push(`The ${n} bodies made from it are deleted with their brains: ${andList(gone.map(bodyName))}.`);
   else if (n > NAMED_AT_MOST) lines.push(`The ${n} bodies made from it are deleted with their brains.`);
   if (v.retired !== null) lines.push(`${bodyName(v.id)} lives again with the brain it had when it was retired in round ${v.retired}.`);
-  lines.push("The next new bodies are made from it. This cannot be undone.");
+  lines.push(`${evolving ? "The next new bodies are made from it." : "No new bodies are made while Body search is off."} This cannot be undone.`);
   return {
     title: `Revert to ${v.id === 0 ? "the starting design" : bodyName(v.id)}?`,
     lines,
@@ -411,16 +412,18 @@ export function revertQuestion(v: Pick<BodyVariant, "id" | "retired">, variants:
 /**
  * The living bodies the search was reverted to since the last round it
  * completed: the next breed step makes its new bodies from these only.
- * Empty in every other case.
+ * Empty in every other case, and while the search keeps its bodies as they
+ * are (`evolving` false: no body is made).
  */
-export function nextParents(summary: Pick<BodySearchSummary, "round" | "variants">): number[] {
+export function nextParents(summary: Pick<BodySearchSummary, "round" | "variants"> & { evolving?: boolean }): number[] {
+  if (summary.evolving === false) return [];
   return inSearch(summary.variants)
     .filter((v) => v.retired === null && v.restored !== null && v.restored === summary.round)
     .map((v) => v.id);
 }
 
 /** Step 3 of the round after a revert: "next from body 6", with the rest for its tooltip; null when nothing was reverted to. */
-export function nextParentsText(summary: Pick<BodySearchSummary, "round" | "variants">): { short: string; tip: string } | null {
+export function nextParentsText(summary: Pick<BodySearchSummary, "round" | "variants"> & { evolving?: boolean }): { short: string; tip: string } | null {
   const ids = nextParents(summary);
   if (!ids.length) return null;
   const names = andList(ids.map(bodyNameLower));
@@ -430,6 +433,12 @@ export function nextParentsText(summary: Pick<BodySearchSummary, "round" | "vari
     tip: `The search was reverted to ${names}: the next round makes at least one changed copy of ${it}, and no new body from any other. After that, round by round, the weaker half is retired and changed copies of the better bodies take their places, as usual.`,
   };
 }
+
+/** Step 3 of the round while Body search is off for the search: its words and its tooltip. */
+export const KEEP_BODIES_STEP = {
+  short: "off: bodies stay as they are",
+  tip: "Body search is off: no body is retired or made. Rounds still train and compare the bodies there are. The Body search switch in the top bar turns it back on.",
+};
 
 /** A body's own line after the search was reverted to it: "The search was reverted to it after round 6."; null if it never was. */
 export function revertedText(v: Pick<BodyVariant, "restored">): string | null {
