@@ -1634,3 +1634,112 @@ as the direction above says, the evolution strategy leaves the interface.
 - **Not changed.** The contract, the server and the command line, where
   `--learner` still chooses and evolution stays the default, as the
   baseline for comparisons.
+
+## One robot, one brain
+
+Seen in use, the list of brains and the list of body searches under each
+robot read as separately saved sessions that had to be managed: "No brains
+yet" over a robot whose searches held brains, a drop-down to say which
+session was on screen. The owner's model is simpler and is adopted here
+(December 2026): **a robot is a body with at most one brain. Training
+continues that brain; saving stores it with the body.**
+
+- **The brain.** A robot has no brain or one. "Train" makes it, with the
+  settings chosen then; training more continues it. "Reset brain" deletes
+  it, after a confirmation that names its generations, so the robot can be
+  trained from nothing, with other settings if wanted. There is no list of
+  brains and no "New brain".
+- **The body search.** A robot has no search or one. A search is a
+  workspace: its bodies and their brains are kept, so it can be stopped,
+  resumed and survive a restart, until it is discarded. "Save as" on a body
+  makes a new robot with that body and its brain. "Save this brain" on the
+  starting design makes that brain the robot's own, replacing the brain it
+  had after a confirmation that shows both. "Discard" deletes the search
+  and every body not saved, after a confirmation. A new search can start
+  only when the robot has none.
+- **Editing a robot that has a brain or a search.** The brain belongs to
+  the body it was trained on. Saving a change to the body (anything but the
+  name) asks: "Save as a new robot", which leaves the robot, its brain and
+  its search as they were, or "Save and reset", which deletes the brain and
+  the search. A change of name alone saves as before. So a brain is never
+  shown for a body it was not trained on, and the "earlier body" and
+  "design edited since" states are gone.
+- **Deleting a robot** deletes its brain and its search with it, after a
+  confirmation that says so.
+
+### The screen
+
+- **Pick bar**: the robot picker and its pencil. When the robot has a
+  search, a two-way switch beside it: "Brain" and "Body search". The brain
+  picker, its lists ("all robots" included) and "New brain" are gone. On
+  the right, "Body search" opens the search settings when the robot has no
+  search.
+- **The course picker moves into the Arena panel's header** (Lab, for a
+  brain and for a search) and onto the arena card (Play): it chooses what
+  the arena plays, not what is trained, and beside the robot it read as a
+  training setting.
+- **No brain yet**: the card with "Train", which opens the training
+  settings. With a brain: Lab's Run panel and Play's buttons carry "Train
+  more" / Pause / Stop as before, and "Reset brain".
+- **The search view** is as built (the Body search panel, the arena, the
+  family tree), plus "Discard" among its controls when it is stopped.
+- The top-bar status still shows what is training when it is not on
+  screen; clicking it opens that robot on its brain or its search.
+- The robot picker's tiles keep the brain's score and mark a robot that
+  has a search.
+
+### Contract and server
+
+A brain is still stored as a run and a search as a search; the server keeps
+the two rules. No file format changes.
+
+- `TrainStart` is refused for a robot that has a brain; `SearchStart` for a
+  robot that has a search. Reset is `DELETE /runs/{id}`; Discard is
+  `DELETE /searches/{id}`.
+- `AdoptRequest::replace`: adopting body 0 when the robot has a brain is
+  refused without it; with it, the robot's brain is replaced. Body 0 is
+  refused when the library robot is no longer the search's design.
+- `PUT /robots/{id}`: a change to the body of a robot that has a brain or a
+  search is refused (409) unless `?reset=true`, which deletes both first. A
+  robot that is training, or whose search is running, is stopped first by
+  the client; the server refuses while either is active.
+- `DELETE /robots/{id}` deletes the robot's brain and search too, and is
+  refused while either is active.
+- `RunSummary::robot_current` and `SearchInfo::robot_current` stay in the
+  contract and are true for everything the rules above allow.
+
+### What happens to what is already saved
+
+At start-up, before it serves anything, the server brings saved data under
+the two rules. Nothing trained is deleted; it only moves.
+
+- A robot with several brains keeps the one with the best standard-test
+  score (unmeasured brains rank below measured ones; ties and the
+  unmeasured go by most generations, then newest). Each other brain
+  becomes the brain of a new robot with the body that brain was trained
+  on, named after the robot: "Rover (brain 2)", "Rover (brain 3)".
+- A brain whose robot was edited since, or deleted, is treated the same
+  way: it gets a robot of its own with the body it was trained on.
+- A robot with several searches keeps the one with the most rounds done
+  (ties: newest). Each other search moves to a new robot with that
+  search's starting design: "Rover (search 2)".
+- A search whose design was edited since moves likewise to a robot with
+  its own design.
+- It is safe to interrupt and to run again: it does nothing once every
+  robot has at most one brain and one search, both for its current body.
+  What it moved is written to the server's log and to
+  `data/one-brain-migration.json`.
+
+### Not built
+
+- Continuing a brain with changed training settings (other practice
+  courses, other terrain): the settings are fixed when training starts, as
+  before. To change them: reset the brain.
+- Starting a search from the robot's trained brain: every body of a search
+  starts untrained, as before, so the starting design's brain in a search
+  is not the robot's brain trained further.
+- Keeping a brain through a small edit of the body. A brain whose inputs
+  and outputs still fit could carry on; for now any change to the body is
+  "Save as a new robot" or "Save and reset".
+- Two brains for one body side by side. Duplicate the robot instead; the
+  copy starts without a brain.
