@@ -1,10 +1,67 @@
-# Tobor
+<p align="center">
+  <img src="docs/banner.svg" alt="Tobor: small robots that learn to move" width="100%">
+</p>
 
-A 2D side-view robot sandbox. Build a robot from bones, joints and motors,
-draw terrain with a start and a goal, and let reinforcement learning train a
-neural-network brain to cross it — and courses it has never seen.
+**Tobor** is a robot sandbox that runs on your own machine. Build a 2D robot
+from bones, hinges, motors and sensors, draw a course with a start and a
+goal, and watch a small neural network learn to drive the robot across it,
+and then across courses it has never seen. While the brain learns, Tobor can
+also try changed versions of the body and keep the ones that do better.
 
-The design and the reasoning behind it are in [PLAN.md](PLAN.md).
+There is no account and no cloud: one local server and a browser tab. Rust
+does the physics and the learning; the interface is React and Canvas.
+
+<p align="center">
+  <img src="docs/play.png" alt="Play: a trained robot crossing a course, with its score on new courses beside it" width="100%">
+</p>
+
+## What it does
+
+- **Robots you design.** A body is bones and wheels joined by motorised
+  hinges, with sensors. The editor lets you test drive it by hand.
+- **Courses you draw.** Terrain with a start and a goal, and moving parts:
+  bars, balls and boxes that slide, turn, swing or lie loose. Or let Tobor
+  generate terrain: slopes, rough ground, steps, stairs, gaps, hurdles,
+  moving platforms and seesaws.
+- **A brain that learns.** Sensors in, motors out. It trains in the
+  background on terrain that gets harder as it improves, and is tested on
+  courses it never practised on.
+- **Bodies that evolve.** With "Body search" on, training keeps several
+  bodies alive, each with its own brain, compares them on the same test,
+  retires the weakest and tries changed copies of the best: a bone grown or
+  split, a limb copied, a wheel or a sensor added, a part resized.
+- **Everything can be watched.** Any saved brain of any body on any course,
+  while training carries on.
+- **Nothing is locked in.** Settings can be changed while it trains, a
+  search can be taken back to an earlier body, and a changed body can be
+  saved as a robot of its own.
+
+<p align="center">
+  <img src="docs/lab.png" alt="Lab: a robot's evolution, the family tree of its bodies, above the arena, with charts and the chosen body beside them" width="100%">
+</p>
+
+## How it learns
+
+<p align="center">
+  <img src="docs/how-it-learns.svg" alt="A body holds a brain of its own. One round of evolution: train every body's brain, compare all bodies on the same test, replace the weakest with changed copies of the best." width="100%">
+</p>
+
+A **brain** is a small neural network. It improves in generations: in each
+one it makes a set of attempts with small random nudges to its motor
+commands, then learns from every moment of them (proximal policy
+optimisation). "Brain 150" is the brain after 150 generations.
+
+A brain belongs to one **body**. Together they go through **evolution**,
+in rounds: every living body's brain trains for a while, all bodies run the
+same test, and, with **Body search** on, the weakest retire and changed
+copies of better bodies take their places, each inheriting its parent's
+brain. The robot you designed is always one of the bodies and is never
+retired, so you can read off at every round whether a changed body really
+beats it. With Body search off, evolution is the brain's training alone.
+
+Every brain is scored on the **standard test**: 32 courses with fixed seeds,
+sized to the robot, five tries each. It is the same for every robot, so it
+is the one number to compare any two brains by.
 
 ## Run
 
@@ -23,102 +80,119 @@ cargo run --release -p tobor-server
 ```
 
 Then open <http://127.0.0.1:7717>. The server listens on this machine only.
-Your robots, courses and trained brains are stored in `./data`; the
-starter robots and courses come from `./presets`. A new library starts with
-all of them. A starter robot or course your library does not have (one added
-in a later version, or one you deleted) can be added from the "New robot"
-menu in the robot picker or from the course picker.
-
-## Use
-
-There is one screen. The robot picker, in the top bar beside the name,
-chooses what is on it; the robot and the course are remembered between
-visits. A robot has one training: its one
-brain, and at most one body search, which is part of that brain's training.
-(Data from before this rule is moved under it the first time the server
-starts: every extra brain or search gets a robot of its own, named like
-"Rover (brain 2)" or "Rover (search)". Nothing trained is deleted.)
-
-1. **Train** — pick a robot and press "Train". You choose what it
-   practises on: generated terrain (fresh every generation, so it learns to
-   cope with terrain in general), any of your saved courses, or both. Saved
-   courses you leave unticked are never practised on and are used to test it.
-   The brain is saved as it trains; "Train more" carries on where it stopped.
-   One thing trains at a time. To start again from nothing, with other
-   settings if you like, use "Reset brain" (it asks first: a reset brain is gone).
-   Generated terrain can include moving platforms, seesaws and loose
-   things; these kinds are off unless you tick them.
-   A new brain learns step by step: every generation it makes a set of
-   attempts with small random nudges and learns from every moment of them.
-   Brains trained earlier by evolution carry an "evolution" tag; they still
-   play and can be trained more, by evolution as before.
-   Each test course is tried several times (5 by default, set in the form),
-   and the score is the share of tries that reach the goal.
-   "Body search", the switch in the top bar, says whether training also
-   tries changed bodies. It is on unless you turn it off, it is one switch
-   for every robot, and it can be changed at any time. On, training tries
-   changed copies of the robot alongside it, each with its own brain, and
-   compares them round by round, retiring the weaker and making changed
-   copies of the better. The starting design is the robot itself and its
-   brain is the robot's brain: "Train" on a robot without a brain starts
-   the search with the brain, and "Train more" on a brain without a search
-   starts one from that brain (only the search's own settings are asked),
-   so the first changed bodies inherit it. Off, training changes no body: a
-   robot without a search trains its one brain, and a search goes on
-   training and comparing the bodies it has without retiring or making any.
-   Turning it off deletes nothing. While a robot has a search its brain
-   trains only as part of it: "Train more", Pause and Stop act on the
-   search. "Proportions only" limits the search to resizing parts. "Save as" on a changed body makes
-   it a new robot that arrives with its brain. "Revert to this body", on a
-   body of a stopped search, takes the search back to it: every body made
-   from it is deleted, a retired body lives again with the brain it had, and
-   the next round makes at least one changed copy of it and no new body from
-   any other. "Discard" ends a stopped search:
-   the changed bodies go, the robot keeps its brain as the search trained it,
-   and robots saved from it stay. "Reset brain" deletes the brain and the
-   search with it.
-2. **Watch** — the arena always shows the robot's brain on the chosen course:
-   a saved course from the tiles in the course picker, on the arena in Play
-   and in the arena's header in Lab, or random terrain. It plays as soon as
-   you change a choice. While a brain trains, the arena
-   follows its newest generation; pick any saved generation (the generation
-   chip in Play, the timeline in Lab) to hold and watch that one while
-   training carries on, and "Newest" to follow again. "Try them all" in the
-   course picker runs the brain on every saved course and writes each result
-   onto its tile. In Lab a body search shows the bodies it is testing as a
-   family tree above the arena: the starting design on the left, every body
-   beside the one it was made from. The body in training is marked, the one
-   on screen is outlined, and every panel shows that body. Above the tree are
-   the three steps of a round (train, compare, replace), the one it is at lit.
-   The tree draws the lines that still live; "retired" draws every body the
-   search has made. Drag the tree to move it and scroll to zoom ("Reset view"
-   puts it back); drag the bar between the tree and the arena to give either
-   more room. While the search runs, the arena follows the body in training
-   from one to the next. Click a body to hold on it, and switch Live on to
-   follow again. An attempt plays to its end before a newer brain is shown;
-   the skip button beside play shows the newest one at once.
-
-The Play | Lab switch in the top bar chooses the view. Play is for
-watching and deciding what to do next: a large arena, how many new courses
-the brain finishes every time, sometimes or never, and the next step. Lab
-shows every number: the full playback controls, the latest evaluation as a
-table, the charts, the brain's activity and its body, in panels you can fold
-away; for a robot with a body search, the search on top. Play always shows
-the robot's own brain.
-
-Robots and courses are made and changed in their editors, opened from the
-pickers: the pencil edits one, "New robot" or "New course" starts one (blank
-or a starter). The robot editor designs a body and test drives it; the course
-editor draws terrain with a start, a goal and moving parts (a bar, ball or box
-that slides, turns, swings on a pivot or lies loose). Save, and the screen
-uses the new version. A brain belongs to the body it was trained on: saving a
-changed body of a robot that has a brain or a body search asks whether to save
-it as a new robot or to save and reset them; deleting a robot deletes them too. Training runs in the background (the top bar shows it);
-what moves in the arena is always a recorded attempt by a saved brain. "?" in
-the top bar gives the overview.
+Your robots, courses and trained brains are stored in `./data`; the starter
+robots and courses come from `./presets`, and a new library starts with all
+of them. A starter your library does not have (one added in a later version,
+or one you deleted) can be added from the "New robot" menu in the robot
+picker or from the course picker.
 
 Server options: `--port N`, `--data-dir DIR`, `--presets-dir DIR`,
 `--web-dir DIR`.
+
+## Use
+
+There is one screen. The top bar holds the robot and its training: the
+robot picker, **Train** / **Train more**, and while it trains its state
+with Pause and Stop. The **Play | Lab** switch chooses the view.
+
+- **Play** only plays: the arena at full size, and the choice of what to
+  watch. "Details" opens the numbers for new courses when you want them.
+- **Lab** shows every number: full playback controls, the latest
+  evaluation, the charts, the brain's activity and its body, in panels you
+  can fold away, and for a robot with several bodies its evolution, with
+  their family tree, on top. Settings and Reset brain are here.
+
+"?" in the top bar gives the overview.
+
+A robot has one **evolution**: its brain's training and, unless you turn it
+off, a body search. One robot evolves at a time.
+
+### Train
+
+Pick a robot and press **Train**. You choose what it practises on: generated
+terrain (fresh every generation, so it learns to cope with terrain in
+general), any of your saved courses, or both. Saved courses you leave
+unticked are never practised on and are used to test it.
+
+- The brain is saved as it trains. **Train more** carries on where it
+  stopped. One thing trains at a time, in the background; the top bar shows
+  it.
+- Each test course is tried several times (five by default), and the score
+  is the share of tries that reach the goal.
+- **Reset brain** starts again from nothing. It asks first: a reset brain is
+  gone.
+
+### Body search
+
+**Body search**, the switch in the top bar, says whether training also tries
+changed bodies. It is on unless you turn it off, it is one switch for every
+robot, and it can be flipped at any time.
+
+- **On**: "Train" on a robot without a brain starts a search that makes the
+  brain; "Train more" on a brain without a search starts one from that
+  brain, so the first changed bodies inherit it.
+- **Off**: a robot without a search trains its one brain. A search goes on
+  training and comparing the bodies it has, and retires and makes none.
+  Turning it off deletes nothing.
+- "Train more", Pause and Stop act on the whole evolution: the brains'
+  training and the body search together.
+- **Save as** on a changed body makes it a new robot that arrives with its
+  brain.
+- **Revert to this body**, on a body of a stopped search, takes the search
+  back to it: every body made from it is deleted, a retired body lives
+  again with the brain it had, and the next round makes a changed copy of
+  it.
+- **Discard** ends a stopped search: the changed bodies go, the robot keeps
+  its brain as the search trained it, and robots saved from it stay.
+
+In Lab the bodies are a family tree above the arena: the starting design on
+the left, every body beside the one it was made from, the three steps of a
+round (train, compare, replace) above it. Drag to move it, scroll to zoom,
+and drag the bar under it to give the tree or the arena more room.
+
+### Watch
+
+The arena always plays a recorded attempt by a saved brain. Three choices
+say which, in this order: the **body** (for a robot with a search), its
+**brain**, and the **course**.
+
+- **Body.** In Play, the body picker lists the living bodies by rank; in
+  Lab, click a body in the tree. Play and Lab share the choice. While a
+  search runs the arena follows the body in training; pick one to hold on
+  it, and "Follow training" (Play) or Live (Lab) to follow again.
+- **Brain.** While a brain trains, the arena follows its newest. Pick any
+  saved brain (the brain chip in Play, the timeline in Lab) to hold and
+  watch that one while training carries on.
+- **Course.** A saved course from the tiles in the course picker, or random
+  terrain. "Try them all" runs the brain on every saved course and writes
+  each result onto its tile.
+
+An attempt plays to its end before a newer brain is shown; the skip button
+beside play shows the newest at once.
+
+### Settings
+
+**Settings**, in Lab, reopens the form the training was started with, at
+any time, also while it trains. Nothing trained is lost.
+
+- Everything can change except what the brain is: its layers and clock, its
+  seed, the way it learns and the two values that learning adjusts by
+  itself. Those are shown locked, with the reason.
+- A brain without a search takes new settings from its next generation.
+- A robot with several bodies takes them when the round in progress ends,
+  for all its bodies together, so the comparison between bodies stays
+  fair. The form says which round that is.
+- If the terrain or the time limits change, later scores are on other
+  courses than earlier ones. The charts mark where settings changed.
+
+### Editors
+
+Robots and courses are made and changed in their editors, opened from the
+pickers: the pencil edits one, "New robot" or "New course" starts one, blank
+or from a starter. A brain belongs to the body it was trained on, so saving
+a changed body of a robot that has a brain asks whether to save it as a new
+robot or to save and reset; deleting a robot deletes its brain and search
+too.
 
 ## Develop
 
@@ -138,13 +212,29 @@ cargo test -p tobor-model
 Copy-Item target/ts-export/*.ts web/src/protocol/
 ```
 
-## Test
+The design and the reasoning behind it are in [PLAN.md](PLAN.md).
+
+### Test
 
 ```powershell
 cargo test --workspace
 cargo test -p tobor-sim --features backend-rapier   # reference physics engine
 npm --prefix web test
 ```
+
+### Layout
+
+| Path | What |
+|---|---|
+| `crates/model` | Shared types, validation, wire protocol |
+| `crates/physics` | Purpose-built physics engine (default) |
+| `crates/sim` | Episodes: motors, sensors, termination; also runs on Rapier2D |
+| `crates/terrain` | Procedural course generator |
+| `crates/brain` | Neural network and optimisers |
+| `crates/train` | Trainer, curriculum, evaluation, body search, replays, CLI |
+| `crates/server` | HTTP and WebSocket server |
+| `web` | Browser front end (React, Canvas) |
+| `presets` | Starter robots and courses |
 
 ## Train without the browser
 
@@ -154,6 +244,9 @@ cargo run --release -p tobor-train -- --robot presets/robots/biped.json --course
 
 It prints one line per generation and an `EVAL` line every ten, and writes
 the run to `target/train-runs/<run-id>`. `--help` lists the options.
+
+<details>
+<summary>More commands: chosen courses, gaits, scoring, body search, body tuning</summary>
 
 To practise only on chosen saved courses, with no generated terrain:
 
@@ -171,8 +264,9 @@ Add `--detail` to list every new-terrain test course with its obstacles and
 the one where a failed attempt ended.
 
 To train step by step (reinforcement: one brain makes attempts with small
-random nudges and learns from feedback at every moment) instead of by
-evolution, add `--learner reinforcement`; change its settings with
+random nudges and learns from feedback at every moment) instead of with a
+population of variations (the command line's default learner, which it
+names `evolution`), add `--learner reinforcement`; change its settings with
 `--set learner.settings.FIELD=...`:
 
 ```powershell
@@ -200,25 +294,23 @@ into it:
 cargo run --release -p tobor-train -- score --checkpoint target/train-runs/walker-s1 --tries 9
 ```
 
-`--every` scores every saved generation instead of the newest brain.
+`--every` scores every saved brain instead of the newest.
 
 Every evaluation also reports the standard test: 32 courses with fixed
 seeds and the standard terrain settings, sized to the robot, 5 tries each,
-the same for every run of every robot, so it is the one score to compare
-any two brains by. A new run's test courses are those same fixed courses
-(`fixed_test_courses`), so with the default settings the standard test is
-its validation set and the `EVAL` line shows it only when the two differ
-(`| standard test 20.6/32 = 64.4% always 17 ever 23 ...`). `score` prints it
-as a `STANDARD` line for any saved run, including runs from before it
-existed.
+the same for every run of every robot. A new run's test courses are those
+same fixed courses (`fixed_test_courses`), so with the default settings the
+standard test is its validation set and the `EVAL` line shows it only when
+the two differ (`| standard test 20.6/32 = 64.4% always 17 ever 23 ...`).
+`score` prints it as a `STANDARD` line for any saved run, including runs
+from before it existed.
 
-To search over body structures (evolving bodies, stage 2): a few bodies
-live at once, each with its own brain; every round each trains some
-generations, all are compared on the new-terrain courses with several tries
-each, the worst are retired and changed copies of the better ones take
-their places (a new bone on a motor, a part removed or split, a copied limb,
-a sensor added or removed, a part resized). The design itself is body 0 and
-stays as the control:
+To search over body structures: a few bodies live at once, each with its
+own brain; every round each trains some generations, all are compared on
+the new-terrain courses with several tries each, the worst are retired and
+changed copies of the better ones take their places (a new bone on a motor,
+a part removed or split, a copied limb, a sensor added or removed, a part
+resized). The design itself is body 0 and stays as the control:
 
 ```powershell
 cargo run --release -p tobor-train -- search --robot presets/robots/walker.json --courses-dir presets/courses --learner reinforcement --rounds 10 --out target/train-runs/walker-search
@@ -233,9 +325,9 @@ and its scores), `summary.json`, and one ordinary run folder per body under
 `--search-set KEY=JSON` (or `--variants`, `--stage-generations`, `--grace`,
 `--tries`), run settings with `--set` as for a run.
 
-To let the run tune the body's proportions as well as the brain, add
-`--tune-body` (the default tuning; this needs evolution, the command line's
-default learner); change its settings with `--set body.FIELD=...`:
+To let a run tune the body's proportions as well as the brain, add
+`--tune-body` (the default tuning; this needs the command line's default
+learner, `evolution`); change its settings with `--set body.FIELD=...`:
 
 ```powershell
 cargo run --release -p tobor-train -- --robot presets/robots/walker.json --courses-dir presets/courses --tune-body --set body.range=0.5 --set body.locked_parts=[1] --generations 120
@@ -251,16 +343,8 @@ design's ids and a `-gen<N>` suffix on its own id):
 cargo run --release -p tobor-train -- body --checkpoint target/train-runs/walker-s1 --out walker-tuned.json
 ```
 
-## Layout
+</details>
 
-| Path | What |
-|---|---|
-| `crates/model` | Shared types, validation, wire protocol |
-| `crates/physics` | Purpose-built physics engine (default) |
-| `crates/sim` | Episodes: motors, sensors, termination; also runs on Rapier2D |
-| `crates/terrain` | Procedural course generator |
-| `crates/brain` | Neural network and optimisers |
-| `crates/train` | Trainer, curriculum, evaluation, replays, CLI |
-| `crates/server` | HTTP and WebSocket server |
-| `web` | Browser front end (React, Canvas) |
-| `presets` | Starter robots and courses |
+## Licence
+
+MIT. See [LICENSE](LICENSE).
