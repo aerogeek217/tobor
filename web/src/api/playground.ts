@@ -3,11 +3,13 @@
 // Framework-free so it can be unit-tested with a fake socket.
 import type { ClientMsg, CourseSpec, IoLayout, Issue, RobotSpec, ServerMsg } from "./types";
 import type { Trajectory } from "./trajectory";
+import type { WsStatus } from "./wsClient";
 
 export interface PlaygroundTransport {
   send(msg: ClientMsg): boolean;
   on<T extends ServerMsg["type"]>(type: T, fn: (m: Extract<ServerMsg, { type: T }>) => void): () => void;
   onBinary(fn: (t: Trajectory) => void): () => void;
+  onStatus(fn: (s: WsStatus) => void): () => void;
 }
 
 export type PlaygroundState = "idle" | "starting" | "running" | "stopped" | "error";
@@ -76,6 +78,15 @@ export class PlaygroundSession {
         this.frameCount++;
         for (const fn of this.frameListeners) fn();
       }),
+      // The server's playground belongs to the connection and ends with it:
+      // no more frames will come, and a new connection has none running.
+      transport.onStatus((status) => {
+        if (status === "open" || (this.state !== "starting" && this.state !== "running")) return;
+        this.state = "error";
+        this.error = "The connection to the server was lost. Start again when it is back.";
+        this.issues = [];
+        this.emit();
+      }),
     );
   }
 
@@ -136,8 +147,10 @@ export class PlaygroundSession {
     if (this.state !== "running") return false;
     const json = JSON.stringify(this.actions);
     if (json === this.sentActions) return false;
+    // Only what was sent counts as sent: a failed send is tried again.
+    if (!this.t.send({ type: "playground_input", actions: this.actions.slice() })) return false;
     this.sentActions = json;
-    return this.t.send({ type: "playground_input", actions: this.actions.slice() });
+    return true;
   }
 
   /**
