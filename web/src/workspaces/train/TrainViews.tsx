@@ -11,6 +11,8 @@ import { Panel } from "../../components/Panel";
 import { RobotIcon } from "../../components/thumbs";
 import { Picker } from "../../components/Picker";
 import { Tip } from "../../components/Tip";
+import { SplitHandle } from "../../components/SplitHandle";
+import { panelOpen, usePanels, useSizes } from "../../state/view";
 import { useArenaHandle, clock, trainArena, useArena } from "./arenaStore";
 import { ArenaCanvas, GenTimeline, PlaybackBar, SimplePlaybackBar } from "./Arena";
 import { TrainCharts } from "./Charts";
@@ -23,9 +25,10 @@ import { CoursePicker, RandomTerrainControls } from "../pickers/CoursePicker";
 import { useTrain, type TrainSync } from "./trainStore";
 import type { RunData } from "./runModel";
 import { Icon } from "../../components/icons";
-import { FamilyTreePanel, SearchArenaPanel, SearchBodySection, SearchChartPanel, SearchPanel } from "./SearchPanels";
+import { SearchArenaPanel, SearchBodySection, SearchChartPanel, SearchPanel, treeAreaHeight } from "./SearchPanels";
 import { useSearch } from "./searchStore";
 import { bodyName, roundText } from "./searchModel";
+import { treeHeightRange } from "./treeView";
 
 // ---------------------------------------------------------------- shared
 
@@ -303,12 +306,21 @@ export function TrainLab({ run, version, sync, onPick, banner }: { run: RunDetai
   );
 }
 
+/** Remembered height of the family tree's place (the divider between it and the arena). */
+const TREE_SIZE = "search.tree";
+/** What a window holds besides the tree and the arena in the search view, px (views.css uses the same number). */
+const ARENA_CHROME = 326;
+/** The least the arena is drawn at, px (views.css), and what it keeps before the tree's usual height gives way. */
+const ARENA_MIN = 224;
+const ARENA_ROOM = 260;
+
 /**
  * Lab for a robot with a body search, one view: the Body search panel (its
- * state, round, controls and the strip of living bodies), the arena and the
- * family tree; then every brain panel, showing the body chosen in the strip
- * (its run is the one the train store holds), and beside them the chosen
- * body with "Save as" and "Best body vs start".
+ * state, round, controls, the steps of a round and the bodies as a family
+ * tree), then the arena; then every brain panel, showing the body chosen in
+ * the tree (its run is the one the train store holds), and beside them the
+ * chosen body with "Save as" and "Best body vs start". The bar between the
+ * Body search panel and the arena is dragged to give either more room.
  */
 export function SearchLab({ detail, sync, onPick }: { detail: SearchDetail; sync: TrainSync; onPick(g: number): void }) {
   const runData = useTrain((s) => s.run);
@@ -320,12 +332,32 @@ export function SearchLab({ detail, sync, onPick }: { detail: SearchDetail; sync
   const shown = isBody(runData) ? runData : isBody(last.current) ? last.current : null;
   const run = shown?.detail ?? null;
   const body = run ? (detail.bodies.find((b) => b.run_id === run.summary.id)?.variant ?? 0) : null;
+  // The height of the tree's place: what the user dragged the divider to, never more than
+  // leaves the arena its least; else the usual one, less on a low window so the arena keeps room.
+  const col = useRef<HTMLDivElement>(null);
+  const setH = useSizes((z) => z.sizes[TREE_SIZE]);
+  const searchOpen = usePanels((p) => panelOpen(p.open, "search.view", true));
+  const usualH = treeAreaHeight(detail.summary.config.variants);
+  const treeH =
+    setH !== undefined
+      ? `min(${setH}px, max(96px, calc(100vh - ${ARENA_CHROME + ARENA_MIN}px)))`
+      : `clamp(160px, calc(100vh - ${ARENA_CHROME + ARENA_ROOM}px), ${usualH}px)`;
   return (
     <div className="lab-body">
-      <div className="lab-col main">
+      {/* The arena takes what the tree leaves of the window (views.css). */}
+      <div className="lab-col main" ref={col} style={{ ["--tree-h" as string]: treeH }}>
         <SearchPanel detail={detail} />
+        {searchOpen && (
+          <SplitHandle
+            label="Divider between the family tree and the arena"
+            tip="Drag to give the family tree or the arena more room. Double-click for the usual size."
+            measure={() => col.current?.querySelector<HTMLElement>(".tree-view")?.offsetHeight ?? usualH}
+            range={(now) => treeHeightRange(window.innerHeight, ARENA_CHROME, ARENA_MIN, now)}
+            onDrag={(px) => col.current?.style.setProperty("--tree-h", `${px}px`)}
+            onCommit={(px) => useSizes.getState().setSize(TREE_SIZE, px)}
+          />
+        )}
         <SearchArenaPanel detail={detail} />
-        <FamilyTreePanel detail={detail} />
         {run && <BrainMain run={run} sync={sync} body={body} />}
       </div>
       <div className="lab-col side">

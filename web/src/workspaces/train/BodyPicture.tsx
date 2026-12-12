@@ -42,6 +42,8 @@ export function BodyPicture({
   highlight,
   onPick,
   height = 150,
+  pad = 14,
+  sharp = 1,
   label,
   rays = false,
   look = "precise",
@@ -57,6 +59,10 @@ export function BodyPicture({
   /** Click on a part, joint or rangefinder of `robot`: its key ("part:3"). */
   onPick?(key: string): void;
   height?: number;
+  /** Margin around the robot, px (less for a small picture). */
+  pad?: number;
+  /** Drawn this many times finer than shown, for a picture that is shown enlarged (the family tree zooms). */
+  sharp?: number;
   label?: string;
   /** Draw rangefinder rays at full range. */
   rays?: boolean;
@@ -68,13 +74,13 @@ export function BodyPicture({
 
   useEffect(() => {
     const el = wrap.current!;
+    // The size it is laid out at: a picture inside a zoomed view (the family tree) keeps it.
     const ro = new ResizeObserver(() => {
-      const r = el.getBoundingClientRect();
-      setSize({ w: Math.max(1, Math.round(r.width)), h: Math.max(1, Math.round(r.height)), dpr: window.devicePixelRatio || 1 });
+      setSize({ w: Math.max(1, el.clientWidth), h: Math.max(1, el.clientHeight), dpr: (window.devicePixelRatio || 1) * sharp });
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [sharp]);
 
   const off = standOffset(robot);
   const offUnder = under ? standOffset(under) : null;
@@ -90,7 +96,7 @@ export function BodyPicture({
         box.maxY = Math.max(box.maxY, u.maxY + offUnder.y);
       }
     }
-    return fitBox(makeViewport({ width: size.w, height: size.h, dpr: size.dpr }), box, 14);
+    return fitBox(makeViewport({ width: size.w, height: size.h, dpr: size.dpr }), box, pad);
   })();
 
   useEffect(() => {

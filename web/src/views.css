@@ -610,17 +610,16 @@
   margin-top: 0;
 }
 
-/* A body search in Lab: the strip of bodies and the family tree run edge to edge in their panels. */
-.search-panel .panel-body,
-.tree-panel .panel-body {
+/* A body search in Lab: the steps of a round and the family tree run edge to edge in the panel. */
+.search-panel .panel-body {
   padding: 0;
 }
-/* The arena takes what the bodies above it and the family tree below it leave of the window. */
+/* The arena takes what the Body search panel above it leaves of the window. */
 .search-arena .arena {
-  height: clamp(260px, calc(100vh - 674px), 560px);
+  height: clamp(224px, calc(100vh - 326px - var(--tree-h, 252px)), 560px);
 }
-.lab-col:has(.tree-panel:not(.open)) .search-arena .arena {
-  height: clamp(260px, calc(100vh - 516px), 560px);
+.lab-col:has(.search-panel:not(.open)) .search-arena .arena {
+  height: clamp(224px, calc(100vh - 288px), 560px);
 }
 
 /* ---------- narrower windows ---------- */

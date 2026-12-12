@@ -1,14 +1,15 @@
 // The body search's own panels: one "Body search" panel (its state, its
-// controls and the living bodies as cards in one row: which one is training,
-// which one is on screen, the scores), the chosen body's attempts in the
-// usual arena, the family tree (who came from whom, the starting design on
-// the left), "best body against the starting design" round by round, and the
-// chosen body's details with "Save as" for a changed body. The starting
+// controls, the steps of a round, and the bodies as a family tree: who came
+// from whom, which one is training, which one is on screen, the scores; the
+// tree is moved by dragging and zoomed with the wheel), the
+// chosen body's attempts in the usual arena, "best body against the starting
+// design" round by round, and the chosen body's details with "Save as" for a
+// changed body. The starting
 // design is the robot itself and its brain the robot's brain. A body is an
 // ordinary run, so the panels of any brain show it too (TrainViews.tsx).
 // "Discard" ends a stopped search: the changed bodies go, the robot keeps its
 // brain.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { BodyVariant, SearchDetail, SearchInfo } from "../../api/types";
 import { Panel } from "../../components/Panel";
 import { Icon } from "../../components/icons";
@@ -44,10 +45,12 @@ import {
   protectedFor,
   roundProgress,
   roundSeries,
+  roundStep,
   roundText,
   stopAtText,
   searchSetSize,
 } from "./searchModel";
+import { holdTreeView, usualTreeView, zoomTreeAt, type Rect, type TreeView } from "./treeView";
 
 
 /**
@@ -89,16 +92,14 @@ function useLiveInfo(detail: SearchDetail): SearchInfo {
   return useSearch((x) => x.searches.find((s) => s.id === detail.info.id)) ?? detail.info;
 }
 
-/** The one status of a search: a chip, then the round. */
+/** The one status of a search: a chip, then the round. (Which step of the round it is at, the steps say.) */
 function SearchStatus({ detail, s }: { detail: SearchDetail; s: SearchInfo }) {
-  const training = useSteadyTraining(s);
   const stopAt = stopAtText(s);
-  const comparing = s.status === "running" && training === null;
   return (
     <span className="search-status">
       <span className={`status-chip ${s.status}`}>
         <i />
-        {comparing ? "Comparing" : SEARCH_STATUS[s.status]}
+        {SEARCH_STATUS[s.status]}
       </span>
       <Tip text={`Rounds done: ${s.round}${stopAt ? `; it ${stopAt}` : "; it runs until you stop it"}. In a round every living body trains ${detail.summary.config.stage_generations} generations, one body at a time, then all are compared on the same test.`}>
         <span tabIndex={0}>
@@ -178,24 +179,84 @@ function SearchControls({ s, c, onError }: { s: SearchInfo; c: TrainingControls;
   );
 }
 
-/** The search in one panel: its state, its controls, and every body in a row. */
+/** The search in one panel: its state, its controls, the steps of a round, and the bodies as a family tree. */
 export function SearchPanel({ detail }: { detail: SearchDetail }) {
   const s = useLiveInfo(detail);
   const c = useTrainingControls(s.robot_id);
+  const all = usePanels((p) => panelOpen(p.open, TREE_ALL, false));
   const [err, setErr] = useState<string | null>(null);
   const shownErr = err ?? c.err;
   return (
     <Panel
       id="search.view"
       title="Body search"
-      tip="Several bodies, each with its own brain. Every round each living body trains in turn, then all are compared on the same test; weaker bodies are retired and changed copies of better ones take their places, starting with the parent's brain. The starting design is the robot itself, its brain the robot's brain, and it is never retired. Click a body to watch it: every panel shows that body."
+      tip="Several bodies, each with its own brain, drawn as a family tree: the starting design on the left, every body beside the one it was made from. Every round each living body trains in turn, then all are compared on the same test; weaker bodies are retired and changed copies of better ones take their places, starting with the parent's brain. The starting design is the robot itself, its brain the robot's brain, and it is never retired. Click a body to watch it: every panel shows that body. Drag the tree to move it and scroll to zoom; drag the bar under it to give the tree or the arena more room."
       meta={<SearchStatus detail={detail} s={s} />}
       right={<SearchControls s={s} c={c} onError={setErr} />}
       className="search-panel"
     >
       {shownErr && <p className="note search-err">{shownErr}</p>}
-      <BodiesStrip detail={detail} s={s} />
+      <RoundSteps detail={detail} s={s} all={all} />
+      <FamilyTree detail={detail} s={s} all={all} />
     </Panel>
+  );
+}
+
+// ---------------------------------------------------------------- the steps of a round
+
+/**
+ * What a round does, as three steps in a row, the one it is at lit: every
+ * body trains in turn, all are compared, the weaker are replaced. On the
+ * right, how many bodies live and were made, and the switch that draws the
+ * retired ones.
+ */
+function RoundSteps({ detail, s, all }: { detail: SearchDetail; s: SearchInfo; all: boolean }) {
+  const training = useSteadyTraining(s);
+  const summary = detail.summary;
+  const { stage_generations: stage, tries, grace } = summary.config;
+  const living = summary.variants.filter((v) => v.retired === null).map((v) => v.id);
+  const n = searchSetSize(summary);
+  const first = firstReplacementRound(summary);
+  const at = roundStep(s, training);
+  const place = training !== null ? living.indexOf(training) + 1 : 0;
+  const cls = (step: "train" | "compare") => (at === step ? ` now ${s.status}` : "");
+  return (
+    <div className="round-steps">
+      <Tip text={`Every living body trains in turn, ${stage} generations each, from where its brain stood. The body in training is marked in the tree.`}>
+        <span className={`round-step${cls("train")}`} tabIndex={0}>
+          <b>1 Train</b>
+          {at === "train" && place > 0 ? `body ${place} of ${living.length}` : `each body, ${stage} generations`}
+        </span>
+      </Tip>
+      <span className="round-arrow" aria-hidden>
+        ›
+      </span>
+      <Tip text={`Then every body is scored on the same standard test${n !== null ? `, ${n} courses` : ""}, ${tries} ${tries === 1 ? "try" : "tries"} per course. The number on a body is its latest score.`}>
+        <span className={`round-step${cls("compare")}`} tabIndex={0}>
+          <b>2 Compare</b>
+          {n !== null ? `one test, scores of ${n}` : "one test for all"}
+        </span>
+      </Tip>
+      <span className="round-arrow" aria-hidden>
+        ›
+      </span>
+      <Tip text={`The weaker half is retired, and changed copies of the better bodies take their places: one change each (two when a mirror pair changes together), starting with the parent's brain. A new body cannot be retired in its first ${grace === 1 ? "comparison" : `${grace} comparisons`}, and the starting design never is. Then the next round begins.`}>
+        <span className="round-step" tabIndex={0}>
+          <b>3 Replace</b>
+          {first !== null ? `first after round ${first}` : "weaker out, changed copies in"}
+        </span>
+      </Tip>
+      <span className="round-count mono">
+        {detail.info.living} living · {summary.variants.length} made
+      </span>
+      {summary.variants.some((v) => v.retired !== null) && (
+        <Tip text={'Draw every body the search has made, the retired ones too. Off: only the lines that still live; "+3" on a body counts retired bodies made from it that are not drawn.'}>
+          <button className={`chip-toggle${all ? " on" : ""}`} aria-pressed={all} onClick={() => usePanels.getState().setOpen(TREE_ALL, !all)}>
+            retired
+          </button>
+        </Tip>
+      )}
+    </div>
   );
 }
 
@@ -208,171 +269,195 @@ function bodyTip(v: BodyVariant, n: number | null): string {
   return `${bodyName(v.id)}: ${changesSentence(v.changes)}${made} ${score && n !== null ? `Latest score ${coursesText(inCourses(score.score.completion, n))} of ${n}, ${ordinal(score.rank)} in round ${score.round}.` : "Not compared yet."} ${lifeText(v)}.`;
 }
 
+// ---------------------------------------------------------------- family tree
+
+/** Remembered with the panels' open states: draw the retired lines too. */
+const TREE_ALL = "search.tree.retired";
+const TREE_ROW = 46;
+const NODE_H = 40;
+const NODE_W = 214;
+const TREE_GAP = 28;
+const TREE_PAD = 11;
+/** Rows the tree's place is as tall as, at most: the lines of a search of `variants` bodies (the starting design sits beside them). */
+const TREE_MAX_ROWS = 5;
+/** A pointer moves this far before a press on the tree is a drag, not a click, px. */
+const DRAG_START = 4;
+
+/** The usual height of the tree's place in the panel, px (the divider under the panel changes it). */
+export function treeAreaHeight(variants: number): number {
+  return Math.max(2, Math.min(TREE_MAX_ROWS, variants - 1)) * TREE_ROW + 2 * TREE_PAD;
+}
+
 /**
- * The bodies being tested now as cards in one row: the starting design, then
- * the other living bodies (a retired body on screen is added at the end). The
- * card outlined is the body on screen; the one with the green line is the
- * body in training, with its generation. The line along the bottom of a card
- * is how far that body is through the round.
+ * The bodies as a family tree: the starting design on the left, every body
+ * beside the one it was made from, joined by a line. Only the lines that
+ * still live are drawn (a body counts the retired ones made from it, "+3");
+ * "retired" draws them all. A body is a small card: its picture, its name,
+ * what changed (or that it is training, with its generation), its latest
+ * score, and along the bottom how far it is through the round. The card
+ * outlined is the body on screen, with its line of parents.
+ *
+ * The tree's place has a set height, however large the tree grows: the tree
+ * is a canvas inside it. Usually the whole tree is shown, shrunk to fit as
+ * long as it can still be read, and past that the body on screen is kept in
+ * view. Dragging moves the tree and the wheel zooms (as in the arena); from
+ * then on it stays where the user put it until "Reset view".
  */
-export function BodiesStrip({ detail, s }: { detail: SearchDetail; s: SearchInfo }) {
+function FamilyTree({ detail, s, all }: { detail: SearchDetail; s: SearchInfo; all: boolean }) {
   const chosen = useSearch((x) => x.body);
   const training = useSteadyTraining(s);
   const runs = useTrain((x) => x.runs);
-  const variants = detail.summary.variants;
+  const summary = detail.summary;
+  const variants = summary.variants;
+  const layout = useMemo(() => familyTree(variants, { all, keep: chosen }), [variants, all, chosen]);
+  const byId = useMemo(() => new Map(variants.map((v) => [v.id, v])), [variants]);
   const bodies = useMemo(() => new Map(detail.bodies.map((b) => [b.variant, b])), [detail.bodies]);
-  const n = searchSetSize(detail.summary);
-  const best = detail.summary.round > 0 ? detail.summary.best : null;
-  const stage = detail.summary.config.stage_generations;
-  const start = detail.summary.start_generation ?? 0;
-  // The retired bodies are in the family tree; one that is on screen is shown here too, after the living.
-  const shown = [...variants.filter((v) => v.retired === null), ...variants.filter((v) => v.retired !== null && v.id === chosen)];
+  const at = useMemo(() => new Map(layout.nodes.map((t) => [t.id, t])), [layout]);
+  const ancestors = useMemo(() => new Set(chosen !== null ? lineage(variants, chosen) : []), [variants, chosen]);
+  const n = searchSetSize(summary);
+  const best = summary.round > 0 ? summary.best : null;
+  const stage = summary.config.stage_generations;
+  const start = summary.start_generation ?? 0;
   const generation = (id: number): number | null => {
     const runId = bodies.get(id)?.run_id;
     return runId ? (runs.find((r) => r.id === runId)?.generation ?? null) : null;
   };
 
-  // The body on screen stays in view: Live moves it from card to card.
-  const scroller = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const el = scroller.current;
-    const card = el?.querySelector<HTMLElement>(".body-card.on");
-    if (!el || !card) return;
-    const left = card.offsetLeft;
-    const right = left + card.offsetWidth;
-    if (left < el.scrollLeft) el.scrollLeft = Math.max(0, left - 14);
-    else if (right > el.scrollLeft + el.clientWidth) el.scrollLeft = right - el.clientWidth + 14;
-  }, [chosen, shown.length]);
-
-  return (
-    <div className="bodies-strip" ref={scroller}>
-      {shown.map((v) => {
-        const robot = bodies.get(v.id)?.robot;
-        const score = latestScore(v);
-        const on = chosen === v.id;
-        const now = training === v.id && s.status !== "stopped";
-        const gen = generation(v.id);
-        const progress = v.retired === null ? roundProgress(gen, s.round, stage, start) : null;
-        return (
-          <Tip key={v.id} text={bodyTip(v, n)}>
-            <button className={`body-card${on ? " on" : ""}${now ? " training" : ""}${v.retired !== null ? " retired" : ""}`} aria-current={on} onClick={() => getSearchSync().showBody(v.id)}>
-              {robot ? <BodyPicture robot={robot} height={44} look="friendly" /> : <span className="body-pic" style={{ height: 44 }} />}
-              <span className="bc-name">
-                {bodyName(v.id)}
-                {best === v.id && <span className="bc-badge">best</span>}
-              </span>
-              {now ? (
-                <span className={`bc-line now${s.status === "paused" ? " paused" : ""}`}>
-                  <i className={`run-led ${s.status}`} />
-                  {s.status === "paused" ? "paused" : "training"}
-                  {gen !== null ? ` · gen ${gen}` : ""}
-                </span>
-              ) : (
-                <span className="bc-line">{v.retired !== null ? `retired, round ${v.retired}` : changesShort(v.changes)}</span>
-              )}
-              <span className="bc-score mono">{score && n !== null ? `${coursesText(inCourses(score.score.completion, n))} of ${n}` : "not compared yet"}</span>
-              {progress !== null && (
-                <span className="bc-progress">
-                  <i style={{ width: `${Math.round(progress * 100)}%` }} />
-                </span>
-              )}
-            </button>
-          </Tip>
-        );
-      })}
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------- family tree
-
-/** Remembered with the panels' open states: draw the retired lines too. */
-const TREE_ALL = "search.tree.retired";
-const TREE_ROW = 30;
-const NODE_H = 24;
-const NODE_W = 228;
-const ROOT_W = 176;
-const TREE_GAP = 30;
-
-/**
- * Who came from whom: the starting design on the left, every body beside
- * the one it was made from. Only the lines that still live are drawn (a
- * body counts the retired ones made from it, "+3"); "retired" draws them
- * all. The body on screen is outlined, with its line of parents.
- */
-export function FamilyTreePanel({ detail }: { detail: SearchDetail }) {
-  const all = usePanels((p) => panelOpen(p.open, TREE_ALL, false));
-  const summary = detail.summary;
-  const grace = summary.config.grace;
-  const first = firstReplacementRound(summary);
-  const retired = summary.variants.some((v) => v.retired !== null);
-  return (
-    <Panel
-      id="search.tree"
-      title="Family tree"
-      tip={`Who came from whom: the starting design on the left, every body beside the one it was made from. After each round the bodies are compared; the weaker half is retired and changed copies of the better ones take their places. A new body is a copy of its parent with one change (two when a mirror pair changes together) and starts with its parent's brain. It cannot be retired in its first ${grace === 1 ? "comparison" : `${grace} comparisons`}, and the starting design never is. "+3" on a body counts retired bodies made from it that are not drawn. Click a body to see it and watch it.`}
-      meta={`${detail.info.living} living · ${summary.variants.length} made${first !== null ? ` · new bodies after round ${first}` : ""}`}
-      right={
-        retired ? (
-          <Tip text="Draw every body the search has made, the retired ones too. Off: only the lines that still live.">
-            <button className={`chip-toggle${all ? " on" : ""}`} aria-pressed={all} onClick={() => usePanels.getState().setOpen(TREE_ALL, !all)}>
-              retired
-            </button>
-          </Tip>
-        ) : undefined
-      }
-      className="tree-panel"
-    >
-      <FamilyTree detail={detail} all={all} />
-    </Panel>
-  );
-}
-
-function FamilyTree({ detail, all }: { detail: SearchDetail; all: boolean }) {
-  const s = useLiveInfo(detail);
-  const chosen = useSearch((x) => x.body);
-  const training = useSteadyTraining(s);
-  const variants = detail.summary.variants;
-  const layout = useMemo(() => familyTree(variants, { all, keep: chosen }), [variants, all, chosen]);
-  const byId = useMemo(() => new Map(variants.map((v) => [v.id, v])), [variants]);
-  const ancestors = useMemo(() => new Set(chosen !== null ? lineage(variants, chosen) : []), [variants, chosen]);
-  const n = searchSetSize(detail.summary);
-  const best = detail.summary.round > 0 ? detail.summary.best : null;
-
-  const rootW = layout.nodes.every((t) => t.depth > 0 || t.id === 0) ? ROOT_W : NODE_W;
-  const left = (depth: number) => (depth === 0 ? 0 : rootW + TREE_GAP + (depth - 1) * (NODE_W + TREE_GAP));
-  const width = (t: { id: number; depth: number }) => (t.depth === 0 && t.id === 0 ? ROOT_W : NODE_W);
+  const left = (depth: number) => depth * (NODE_W + TREE_GAP);
   const top = (row: number) => row * TREE_ROW + (TREE_ROW - NODE_H) / 2;
-  const at = useMemo(() => new Map(layout.nodes.map((t) => [t.id, t])), [layout]);
-  const w = left(layout.columns - 1) + (layout.columns > 1 ? NODE_W : rootW);
+  const w = Math.max(1, layout.columns) * (NODE_W + TREE_GAP) - TREE_GAP;
   const h = layout.rows * TREE_ROW;
 
-  // The body on screen stays in view: Live moves it from body to body, and the tree grows.
-  const scroller = useRef<HTMLDivElement>(null);
+  // ---- the view: where the tree sits in its place, and at what size
+  const place = useRef<HTMLDivElement>(null);
+  const tree = useRef<HTMLDivElement>(null);
+  const view = useRef<TreeView>({ x: 0, y: 0, k: 1 });
+  /** The usual view last shown: the next one moves no further from it than it must. */
+  const usual = useRef<TreeView | null>(null);
+  /** The user moved or zoomed the tree: it stays there until "Reset view". */
+  const [moved, setMoved] = useState(false);
+  const movedNow = useRef(false);
+  const chosenAt = chosen !== null ? at.get(chosen) : undefined;
+  const now = useRef({ w, h, keep: null as Rect | null });
+  now.current = { w, h, keep: chosenAt ? { x: left(chosenAt.depth), y: top(chosenAt.row), w: NODE_W, h: NODE_H } : null };
+
+  const room = () => ({ w: place.current?.clientWidth ?? 1, h: place.current?.clientHeight ?? 1 });
+  const show = (t: TreeView, glide: boolean) => {
+    view.current = t;
+    const el = tree.current;
+    if (!el) return;
+    el.style.transition = glide ? "transform 180ms ease-out" : "none";
+    el.style.transform = `translate(${t.x}px, ${t.y}px) scale(${t.k})`;
+  };
+  const showUsual = (glide: boolean) => {
+    const t = usualTreeView(room(), now.current, now.current.keep, TREE_PAD, usual.current);
+    show(t, glide && usual.current !== null);
+    usual.current = t;
+  };
+  /** Put the tree where the user moves it (some of it always stays in its place). */
+  const move = (t: TreeView) => {
+    show(holdTreeView(t, room(), now.current), false);
+    if (!movedNow.current) {
+      movedNow.current = true;
+      setMoved(true);
+    }
+  };
+  const reset = () => {
+    movedNow.current = false;
+    setMoved(false);
+    showUsual(true);
+  };
+
+  // The tree grew, another body is on screen, or the retired ones were drawn: the usual view follows.
+  useLayoutEffect(() => {
+    if (movedNow.current) show(holdTreeView(view.current, room(), now.current), false);
+    else showUsual(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layout, chosen]);
+
+  // The place changed size (the divider under the panel, the window): the same, at once.
   useEffect(() => {
-    const el = scroller.current;
-    const node = el?.querySelector<HTMLElement>(".tnode.on");
-    if (!el || !node) return;
-    const pad = 14;
-    const x1 = node.offsetLeft;
-    const x2 = x1 + node.offsetWidth;
-    if (x1 < el.scrollLeft + pad) el.scrollLeft = Math.max(0, x1 - pad);
-    else if (x2 > el.scrollLeft + el.clientWidth - pad) el.scrollLeft = x2 - el.clientWidth + pad;
-    const y1 = node.offsetTop;
-    const y2 = y1 + node.offsetHeight;
-    if (y1 < el.scrollTop + pad) el.scrollTop = Math.max(0, y1 - pad);
-    else if (y2 > el.scrollTop + el.clientHeight - pad) el.scrollTop = y2 - el.clientHeight + pad;
-  }, [chosen, layout]);
+    const el = place.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => {
+      if (movedNow.current) show(holdTreeView(view.current, room(), now.current), false);
+      else showUsual(false);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // The wheel, as in the arena: a mouse wheel, a pinch or ctrl zooms about the pointer; a two-finger scroll moves.
+  useEffect(() => {
+    const el = place.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const r = el.getBoundingClientRect();
+      const lineMode = e.deltaMode === 1;
+      const mouseLike = lineMode || (e.deltaX === 0 && Math.abs(e.deltaY) >= 50 && Number.isInteger(e.deltaY));
+      const t = view.current;
+      if (e.ctrlKey || mouseLike) {
+        const dy = lineMode ? e.deltaY * 33 : e.deltaY;
+        move(zoomTreeAt(t, { x: e.clientX - r.left, y: e.clientY - r.top }, Math.exp(-dy * (e.ctrlKey && !mouseLike ? 0.01 : 0.0015))));
+      } else move({ k: t.k, x: t.x - e.deltaX, y: t.y - e.deltaY });
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // A press that moves is a drag (anywhere, on a body too); one that does not is a click on a body.
+  const drag = useRef<{ id: number; x: number; y: number; from: TreeView; on: boolean } | null>(null);
+  const dragged = useRef(false);
+  const endDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = drag.current;
+    drag.current = null;
+    e.currentTarget.classList.remove("panning");
+    if (!d?.on) return;
+    // The click that ends a drag is not a click on the body under it.
+    dragged.current = true;
+    setTimeout(() => (dragged.current = false), 0);
+  };
 
   return (
-    <div className="tree-scroll" ref={scroller}>
-      <div className="tree" style={{ width: w, height: h }}>
+    <div
+      className="tree-view"
+      ref={place}
+      onPointerDown={(e) => {
+        if (e.button !== 0 || (e.target as HTMLElement).closest(".recenter")) return;
+        drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY, from: view.current, on: false };
+      }}
+      onPointerMove={(e) => {
+        const d = drag.current;
+        if (!d || d.id !== e.pointerId) return;
+        const dx = e.clientX - d.x;
+        const dy = e.clientY - d.y;
+        if (!d.on) {
+          if (Math.hypot(dx, dy) < DRAG_START) return;
+          d.on = true;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          e.currentTarget.classList.add("panning");
+        }
+        move({ k: d.from.k, x: d.from.x + dx, y: d.from.y + dy });
+      }}
+      onPointerUp={endDrag}
+      onPointerCancel={endDrag}
+      onClickCapture={(e) => {
+        if (!dragged.current) return;
+        dragged.current = false;
+        e.stopPropagation();
+        e.preventDefault();
+      }}
+    >
+      <div className="tree" ref={tree} style={{ width: w, height: h }}>
         <svg width={w} height={h} className="tree-lines">
           {layout.nodes.map((t) => {
             const p = t.parent !== null ? at.get(t.parent) : undefined;
             if (!p) return null;
             // From the right of the parent to the left of the child, bending midway.
-            const x1 = left(p.depth) + width(p);
+            const x1 = left(p.depth) + NODE_W;
             const y1 = top(p.row) + NODE_H / 2;
             const x2 = left(t.depth);
             const y2 = top(t.row) + NODE_H / 2;
@@ -383,29 +468,66 @@ function FamilyTree({ detail, all }: { detail: SearchDetail; all: boolean }) {
         </svg>
         {layout.nodes.map((t) => {
           const v = byId.get(t.id)!;
+          const robot = bodies.get(t.id)?.robot;
           const score = latestScore(v);
-          const now = training === t.id && s.status !== "stopped";
           const on = chosen === t.id;
+          const training_ = training === t.id && s.status !== "stopped";
+          const gen = generation(t.id);
+          const progress = v.retired === null ? roundProgress(gen, s.round, stage, start) : null;
           const more = t.hidden > 0 ? ` ${t.hidden === 1 ? "1 retired body" : `${t.hidden} retired bodies`} made from it ${t.hidden === 1 ? "is" : "are"} not drawn.` : "";
           return (
             <Tip key={t.id} text={bodyTip(v, n) + more}>
               <button
-                className={`tnode${on ? " on" : ""}${v.retired !== null ? " retired" : ""}${now ? " training" : ""}`}
-                style={{ left: left(t.depth), top: top(t.row), width: width(t), height: NODE_H }}
+                className={`tnode${on ? " on" : ""}${training_ ? " training" : ""}${v.retired !== null ? " retired" : ""}`}
+                style={{ left: left(t.depth), top: top(t.row), width: NODE_W, height: NODE_H }}
                 aria-current={on}
                 onClick={() => getSearchSync().showBody(t.id)}
+                onFocus={(e) => {
+                  // Reached with the keyboard while out of view: bring it in.
+                  if (!e.currentTarget.matches(":focus-visible")) return;
+                  const k = view.current.k;
+                  const a = { x: left(t.depth) * k + view.current.x, y: top(t.row) * k + view.current.y };
+                  const r = room();
+                  const dx = a.x < TREE_PAD ? TREE_PAD - a.x : a.x + NODE_W * k > r.w - TREE_PAD ? r.w - TREE_PAD - (a.x + NODE_W * k) : 0;
+                  const dy = a.y < TREE_PAD ? TREE_PAD - a.y : a.y + NODE_H * k > r.h - TREE_PAD ? r.h - TREE_PAD - (a.y + NODE_H * k) : 0;
+                  if (dx !== 0 || dy !== 0) move({ k, x: view.current.x + dx, y: view.current.y + dy });
+                }}
               >
-                {now && <i className={`run-led ${s.status}`} />}
-                <span className="tn-name">{bodyName(t.id)}</span>
-                {best === t.id && <span className="bc-badge">best</span>}
-                {v.parent !== null && <span className="tn-change">{changesShort(v.changes)}</span>}
-                <span className="tn-score mono">{score && n !== null ? coursesText(inCourses(score.score.completion, n)) : v.retired === null && v.parent !== null ? "new" : ""}</span>
-                {t.hidden > 0 && <span className="tn-more mono">+{t.hidden}</span>}
+                {robot ? <BodyPicture robot={robot} height={NODE_H - 10} pad={4} sharp={1.5} look="friendly" /> : <span className="body-pic" />}
+                <span className="tn-text">
+                  <span className="tn-top">
+                    <span className="tn-name">{bodyName(t.id)}</span>
+                    {best === t.id && <span className="bc-badge">best</span>}
+                    {t.hidden > 0 && <span className="tn-more mono">+{t.hidden}</span>}
+                  </span>
+                  <span className="tn-bottom">
+                    {training_ ? (
+                      <span className={`tn-line now${s.status === "paused" ? " paused" : ""}`}>
+                        <i className={`run-led ${s.status}`} />
+                        {s.status === "paused" ? "paused" : "training"}
+                        {gen !== null ? ` · gen ${gen}` : ""}
+                      </span>
+                    ) : (
+                      <span className="tn-line">{v.retired !== null ? `retired, round ${v.retired}` : v.parent === null ? "the robot itself" : changesShort(v.changes)}</span>
+                    )}
+                    <span className="tn-score mono">{score && n !== null ? coursesText(inCourses(score.score.completion, n)) : v.retired === null && v.parent !== null ? "new" : ""}</span>
+                  </span>
+                </span>
+                {progress !== null && (
+                  <span className="bc-progress">
+                    <i style={{ width: `${Math.round(progress * 100)}%` }} />
+                  </span>
+                )}
               </button>
             </Tip>
           );
         })}
       </div>
+      {moved && (
+        <button className="btn small recenter" onClick={reset}>
+          Reset view
+        </button>
+      )}
     </div>
   );
 }

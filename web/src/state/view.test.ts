@@ -65,3 +65,25 @@ describe("open Lab panels", () => {
     expect((await import("./view")).usePanels.getState().open).toEqual({ a: true });
   });
 });
+
+describe("heights set by dragging a divider", () => {
+  it("are remembered by id, and forgotten on request", async () => {
+    const a = await import("./view");
+    expect(a.useSizes.getState().sizes["search.tree"]).toBeUndefined();
+    a.useSizes.getState().setSize("search.tree", 180.4);
+    vi.resetModules();
+    const b = await import("./view");
+    expect(b.useSizes.getState().sizes).toEqual({ "search.tree": 180 });
+    b.useSizes.getState().setSize("search.tree", null);
+    vi.resetModules();
+    expect((await import("./view")).useSizes.getState().sizes).toEqual({});
+  });
+
+  it("ignore a broken stored value", async () => {
+    localStorage.setItem("tobor.sizes", "[1, 2]");
+    expect((await import("./view")).useSizes.getState().sizes).toEqual({});
+    vi.resetModules();
+    localStorage.setItem("tobor.sizes", JSON.stringify({ a: 200, b: "tall", c: -4 }));
+    expect((await import("./view")).useSizes.getState().sizes).toEqual({ a: 200 });
+  });
+});

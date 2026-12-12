@@ -75,3 +75,44 @@ export const usePanels = create<PanelsState>()((set, get) => ({
 export function panelOpen(open: Record<string, boolean>, id: string | undefined, fallback: boolean): boolean {
   return id !== undefined && typeof open[id] === "boolean" ? open[id] : fallback;
 }
+
+// ---------------------------------------------------------------- sizes
+
+/** Heights the user set by dragging a divider, px, by id. Missing ids use the usual height. */
+export const SIZES_KEY = "tobor.sizes";
+
+function readSizes(): Record<string, number> {
+  try {
+    const raw = globalThis.localStorage?.getItem(SIZES_KEY);
+    const v: unknown = raw ? JSON.parse(raw) : {};
+    if (!v || typeof v !== "object" || Array.isArray(v)) return {};
+    const out: Record<string, number> = {};
+    for (const [k, n] of Object.entries(v as Record<string, unknown>)) if (typeof n === "number" && Number.isFinite(n) && n > 0) out[k] = n;
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+interface SizesState {
+  sizes: Record<string, number>;
+  /** Keep a height; null forgets it (the usual height again). */
+  setSize(id: string, px: number | null): void;
+  reload(): void;
+}
+
+export const useSizes = create<SizesState>()((set, get) => ({
+  sizes: readSizes(),
+  setSize: (id, px) => {
+    const next = { ...get().sizes };
+    if (px === null) delete next[id];
+    else next[id] = Math.round(px);
+    try {
+      globalThis.localStorage?.setItem(SIZES_KEY, JSON.stringify(next));
+    } catch {
+      /* not remembered */
+    }
+    set({ sizes: next });
+  },
+  reload: () => set({ sizes: readSizes() }),
+}));

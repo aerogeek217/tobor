@@ -2887,7 +2887,7 @@ input[type="range"] {
   width: 46px;
   padding: 2px 5px;
 }
-/* ---------- body search: one status, the bodies in a row ---------- */
+/* ---------- body search: one status, the steps of a round, the bodies as a family tree ---------- */
 .search-status {
   display: inline-flex;
   align-items: center;
@@ -2898,72 +2898,216 @@ input[type="range"] {
   padding: 8px 14px 0;
   color: var(--danger);
 }
-.bodies-strip {
-  position: relative;
+/* What a round does, the step it is at lit. */
+.round-steps {
   display: flex;
-  align-items: stretch;
+  align-items: center;
   gap: 8px;
-  padding: 10px 14px 12px;
-  overflow-x: auto;
+  min-height: 34px;
+  padding: 6px 14px 0;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
 }
-.body-card {
-  position: relative;
+.round-step {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 3px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.round-step b {
+  color: var(--text-2);
+  font-weight: 600;
+}
+.round-step.now {
+  border-color: rgba(107, 212, 154, 0.45);
+  color: var(--text-2);
+}
+.round-step.now b {
+  color: var(--ok);
+}
+.round-step.now.paused {
+  border-color: rgba(242, 193, 78, 0.45);
+}
+.round-step.now.paused b {
+  color: var(--warn);
+}
+.round-arrow {
   flex: none;
-  width: 126px;
+  color: var(--line-2);
+  font-size: 14px;
+}
+.round-count {
+  flex: none;
+  margin-left: auto;
+  font-size: 10.5px;
+}
+.round-steps .chip-toggle {
+  flex: none;
+}
+/* The family tree: every body beside the one it was made from. Its place has a set height (the bar under the panel
+   changes it); the tree is a canvas inside it, moved by dragging and zoomed with the wheel. */
+.tree-view {
+  position: relative;
+  height: var(--tree-h, 252px);
+  overflow: hidden;
+  overflow: clip;
+  border-radius: 0 0 14px 14px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.tree-view.panning,
+.tree-view.panning .tnode {
+  cursor: grabbing;
+}
+.tree {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+}
+/* The bar between two panels, one above the other: drag it to give either more room. It sits in the gap between them. */
+.split-handle {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  height: 14px;
+  margin: -14px 0;
   display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 1px;
-  padding: 5px 7px 9px;
+  align-items: center;
+  justify-content: center;
+  cursor: row-resize;
+  touch-action: none;
+  outline: none;
+}
+.split-handle i {
+  width: 44px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line-2);
+  transition:
+    background 0.12s,
+    width 0.12s;
+}
+.split-handle:hover i,
+.split-handle:focus-visible i,
+.split-handle.dragging i {
+  width: 72px;
+  background: var(--accent);
+}
+.tree-lines {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.tree-edge {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.5;
+}
+.tree-edge.retired {
+  stroke: var(--line-2);
+}
+.tree-edge.on {
+  stroke: var(--accent);
+}
+/* A body: its picture, its name, what changed or what it is doing, its score. */
+.tnode {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 0 9px 0 5px;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--panel-2);
   color: var(--text-2);
   font-size: 11px;
   text-align: left;
+  white-space: nowrap;
   cursor: pointer;
   overflow: hidden;
 }
-.body-card:hover {
+.tnode:hover {
   border-color: var(--muted);
 }
 /* The body on screen. */
-.body-card.on {
+.tnode.on {
   border-color: var(--accent);
   box-shadow: inset 0 0 0 1px var(--accent);
 }
-.body-card.retired {
-  opacity: 0.5;
+.tnode.retired {
+  background: var(--panel);
+  color: var(--muted);
 }
-.body-card .body-pic {
+.tnode .body-pic {
+  flex: none;
+  width: 46px;
+  height: 30px;
+  margin: 0;
+  border: 0;
+  background: transparent;
   pointer-events: none;
 }
-.bc-name {
+.tnode.retired .body-pic {
+  opacity: 0.45;
+}
+.tn-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.tn-top,
+.tn-bottom {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
+  min-width: 0;
+}
+.tn-name {
   color: var(--text);
   font-weight: 600;
-  white-space: nowrap;
 }
-.bc-line,
-.bc-score {
-  white-space: nowrap;
+.tnode.retired .tn-name {
+  color: var(--text-2);
+  font-weight: 500;
+}
+.tn-line {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 /* The body in training. */
-.bc-line.now {
+.tn-line.now {
   display: flex;
   align-items: center;
   gap: 5px;
   color: var(--ok);
 }
-.bc-line.now.paused {
+.tn-line.now.paused {
   color: var(--warn);
 }
-.bc-score {
+.tn-score {
+  flex: none;
+  margin-left: auto;
+  font-size: 10.5px;
+}
+/* Retired bodies made from this one that are not drawn. */
+.tn-more {
+  margin-left: auto;
   font-size: 10px;
+  color: var(--muted);
 }
 .bc-badge {
   font: 9px var(--mono);
@@ -2987,92 +3131,8 @@ input[type="range"] {
   height: 100%;
   background: var(--muted);
 }
-.body-card.training .bc-progress i {
+.tnode.training .bc-progress i {
   background: var(--ok);
-}
-/* ---------- body search: the family tree, every body beside the one it was made from ---------- */
-.tree-scroll {
-  overflow: auto;
-  /* Six rows, the bodies alive at once by default; more scroll. */
-  max-height: 204px;
-  padding: 11px 14px;
-}
-.tree {
-  position: relative;
-}
-.tree-lines {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-}
-.tree-edge {
-  fill: none;
-  stroke: var(--muted);
-  stroke-width: 1.5;
-}
-.tree-edge.retired {
-  stroke: var(--line-2);
-}
-.tree-edge.on {
-  stroke: var(--accent);
-}
-.tnode {
-  position: absolute;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-  padding: 0 10px;
-  border: 1px solid var(--line-2);
-  border-radius: 12px;
-  background: var(--panel-2);
-  color: var(--text);
-  font-size: 11.5px;
-  text-align: left;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.tnode:hover {
-  border-color: var(--muted);
-}
-.tnode.retired {
-  background: var(--panel);
-  border-color: var(--line);
-  color: var(--muted);
-}
-/* The body on screen. */
-.tnode.on {
-  border-color: var(--accent);
-  box-shadow: inset 0 0 0 1px var(--accent);
-}
-.tn-name {
-  flex: none;
-  font-weight: 600;
-}
-.tn-change {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--text-2);
-}
-.tn-score {
-  flex: none;
-  margin-left: auto;
-  font-size: 10.5px;
-  color: var(--text-2);
-}
-.tnode.retired .tn-change,
-.tnode.retired .tn-score {
-  color: var(--muted);
-}
-/* Retired bodies made from this one that are not drawn. */
-.tn-more {
-  flex: none;
-  padding-left: 7px;
-  border-left: 1px solid var(--line-2);
-  font-size: 10px;
-  color: var(--muted);
 }
 .search-chart {
   padding: 0;

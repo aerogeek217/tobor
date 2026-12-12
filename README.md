@@ -73,15 +73,18 @@ starts: every extra brain or search gets a robot of its own, named like
    chip in Play, the timeline in Lab) to hold and watch that one while
    training carries on, and "Newest" to follow again. "Try them all" in the
    course picker runs the brain on every saved course and writes each result
-   onto its tile. In Lab a body search shows the bodies it is testing as a row
-   of cards: the one in training is marked, the one on screen is outlined, and
-   every panel shows that body. While it runs, the arena follows the body in
-   training from one to the next. Click a card to hold on that body, and switch
-   Live on to follow again. The family tree under the arena shows who came
-   from whom: the starting design on the left, every body beside the one it
-   was made from. It draws the lines that still live; "retired" draws every
-   body the search has made. An attempt plays to its end before a newer brain
-   is shown; the skip button beside play shows the newest one at once.
+   onto its tile. In Lab a body search shows the bodies it is testing as a
+   family tree above the arena: the starting design on the left, every body
+   beside the one it was made from. The body in training is marked, the one
+   on screen is outlined, and every panel shows that body. Above the tree are
+   the three steps of a round (train, compare, replace), the one it is at lit.
+   The tree draws the lines that still live; "retired" draws every body the
+   search has made. Drag the tree to move it and scroll to zoom ("Reset view"
+   puts it back); drag the bar between the tree and the arena to give either
+   more room. While the search runs, the arena follows the body in training
+   from one to the next. Click a body to hold on it, and switch Live on to
+   follow again. An attempt plays to its end before a newer brain is shown;
+   the skip button beside play shows the newest one at once.
 
 The Play | Lab switch in the top bar chooses the view. Play is for
 watching and deciding what to do next: a large arena, how many new courses

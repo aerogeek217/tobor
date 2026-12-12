@@ -19,6 +19,7 @@ import {
   roundProgress,
   protectedFor,
   roundSeries,
+  roundStep,
   roundText,
   searchSetSize,
   stopAtText,
@@ -347,5 +348,19 @@ describe("Live in a search", () => {
     expect(bodyToFollow({ ...p, known: [0, 1] })).toBeNull();
     expect(bodyToFollow({ ...p, info: { status: "paused", training: 2 } })).toBe(2);
     expect(bodyToFollow({ ...p, info: null })).toBeNull();
+  });
+});
+
+describe("the step a round is at", () => {
+  it("is training while a body trains, comparing while the search runs and none does", () => {
+    expect(roundStep({ status: "running" }, 3)).toBe("train");
+    expect(roundStep({ status: "running" }, 0)).toBe("train");
+    expect(roundStep({ status: "running" }, null)).toBe("compare");
+  });
+
+  it("is where it was paused, and nowhere once stopped", () => {
+    expect(roundStep({ status: "paused" }, 2)).toBe("train");
+    expect(roundStep({ status: "stopped" }, 2)).toBeNull();
+    expect(roundStep({ status: "stopped" }, null)).toBeNull();
   });
 });

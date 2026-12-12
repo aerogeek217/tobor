@@ -117,6 +117,15 @@ export function roundText(s: Pick<SearchInfo, "status" | "round">): string {
   return `round ${s.round + 1}`;
 }
 
+/**
+ * Where a search is in its round: training its bodies in turn, or comparing
+ * them (it runs and no body is in training); null when it is stopped.
+ */
+export function roundStep(s: Pick<SearchInfo, "status">, training: number | null): "train" | "compare" | null {
+  if (s.status === "stopped") return null;
+  return training !== null ? "train" : "compare";
+}
+
 /** The round limit in words: "stops after round 10", "stopped by itself after round 10"; null without a limit. */
 export function stopAtText(s: Pick<SearchInfo, "status" | "round" | "stop_at_round">): string | null {
   if (s.stop_at_round === null || s.stop_at_round === undefined) return null;

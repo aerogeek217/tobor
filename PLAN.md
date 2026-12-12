@@ -1811,7 +1811,9 @@ the robot, and the starting design's brain is the robot's brain.**
   the panels every brain has (Run, the evaluations, the charts, brain
   activity) and the search's own (the body on screen with "Save as", "Best
   body vs start"). **The strip chooses the body; every panel shows that
-  body's training.** The starting design is the robot itself.
+  body's training.** The starting design is the robot itself. (The strip
+  and the family tree have since become one, above the arena; see "The
+  family tree and the newest brain" below.)
 - **The Run panel, with a search**: the figures of the body on screen. The
   state and Pause / Stop / Resume are said once, in the Body search panel.
   "Reset brain" is offered when the search is stopped and the starting
@@ -1949,5 +1951,34 @@ rounds, so for the first rounds it was six parallel bars.
   newest; in Play it also follows again. It is off while the newest brain
   is the one playing. The arena's "Newer: generation N · plays next" and
   "Show newest (N)" tags are gone: the button says it once.
-- Not done: the tree is still below the arena, so a window less than about
-  930 px tall has to be scrolled to see it.
+
+The owner, the same day: "I think my confusion was that bodies were shown
+at the top, and you're saying the family tree was at the bottom? seems like
+these should go together (top is fine if that fits better), and make the
+workflow more clear to the user." And, seeing it: "the tree could end up
+taking up the whole screen. I think it needs to be a canvas (zoom, pan,
+reset) with movable divider between it and the arena."
+
+- **The bodies are the tree.** The row of body cards and the Family tree
+  panel are one thing, in the Body search panel above the arena. A body in
+  the tree is the card: its picture, its name, what changed (or "training ·
+  gen N"), its latest score, and how far it is through the round.
+- **The steps of a round are written above the tree**: 1 Train, 2 Compare,
+  3 Replace, the one the search is at lit ("body 3 of 6" while it trains).
+  Each says in a few words what it does and in its tooltip the rest. The
+  third says "first after round 3" until a body has been replaced. The
+  status chip no longer says "Comparing"; the step does.
+- **The tree is a canvas in a place of a set height.** Usually the whole
+  tree is shown in the middle, shrunk to fit down to three quarters of its
+  size (smaller, the words cannot be read); past that it keeps the body on
+  screen in view, moving only as far as it must. Dragging moves it and the
+  wheel zooms, as in the arena (a mouse wheel or a pinch zooms about the
+  pointer, a two-finger scroll moves). From then on it stays where it was
+  put until "Reset view", which shows only then.
+- **A bar between the Body search panel and the arena** is dragged to give
+  the tree or the arena more room; the arena takes what the tree leaves of
+  the window and keeps at least 224 px. Arrow keys move it, a double click
+  returns the usual height, and the height is remembered. The usual height
+  is five rows, less on a low window so the arena keeps 260 px.
+- Not done: the tree has no zoom buttons (wheel or pinch only), and Play
+  still shows a search as the one robot, without the tree.
