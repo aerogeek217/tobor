@@ -1050,16 +1050,6 @@ input[type="range"] {
   min-height: 46px;
   flex-wrap: wrap;
 }
-.rh-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.rh-title b {
-  font-family: var(--display);
-  font-weight: 600;
-  font-size: 16px;
-}
 .rh-controls {
   display: flex;
   gap: 6px;
@@ -1080,19 +1070,6 @@ input[type="range"] {
   color: var(--text);
   white-space: nowrap;
 }
-.status-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font: 10px var(--mono);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  padding: 2px 8px;
-  border-radius: 10px;
-  border: 1px solid var(--line-2);
-  color: var(--text-2);
-}
-.status-chip i,
 .run-led {
   width: 7px;
   height: 7px;
@@ -1100,21 +1077,11 @@ input[type="range"] {
   background: var(--muted);
   flex: none;
 }
-.status-chip.running {
-  color: var(--ok);
-  border-color: rgba(107, 212, 154, 0.35);
-}
-.status-chip.running i,
 .run-led.running {
   background: var(--ok);
   box-shadow: 0 0 8px var(--ok);
   animation: pulse 1.4s infinite;
 }
-.status-chip.paused {
-  color: var(--warn);
-  border-color: rgba(242, 193, 78, 0.35);
-}
-.status-chip.paused i,
 .run-led.paused {
   background: var(--warn);
 }
@@ -1207,7 +1174,7 @@ input[type="range"] {
   position: absolute;
   left: 50%;
   top: 56px;
-  transform: translateX(-50%);
+  transform: translateX(var(--outcome-x, -50%));
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1218,8 +1185,15 @@ input[type="range"] {
   border: 1px solid var(--line-2);
   border-top: 2px solid var(--text-2);
   pointer-events: none;
-  animation: toast-in 0.2s ease-out;
+  animation: outcome-in 0.2s ease-out;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+}
+/* The end card fades in where it stands (it is centred by its transform). */
+@keyframes outcome-in {
+  from {
+    opacity: 0;
+    transform: translate(var(--outcome-x, -50%), 6px);
+  }
 }
 .outcome .big {
   font-family: var(--display);
@@ -2189,10 +2163,6 @@ input[type="range"] {
   max-width: 200px;
   font-weight: 600;
 }
-.status-chip.running i {
-  animation: pulse 1s infinite;
-}
-
 /* ---------- modal ---------- */
 .modal-backdrop {
   position: fixed;
@@ -2301,31 +2271,6 @@ input[type="range"] {
 }
 .adv-grid .adv-field + .adv-field {
   margin-top: 0;
-}
-.training-ind {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font: 11px var(--mono);
-  color: var(--ok);
-  padding: 4px 10px;
-  border: 1px solid rgba(107, 212, 154, 0.4);
-  border-radius: 20px;
-  background: rgba(107, 212, 154, 0.08);
-  cursor: pointer;
-  white-space: nowrap;
-}
-.training-ind:hover {
-  background: rgba(107, 212, 154, 0.16);
-}
-.training-ind .live-dot {
-  background: var(--ok);
-  box-shadow: 0 0 8px var(--ok);
-}
-.training-ind.paused {
-  color: var(--warn);
-  border-color: rgba(242, 193, 78, 0.4);
-  background: rgba(242, 193, 78, 0.08);
 }
 .unsaved-chip {
   color: var(--warn);

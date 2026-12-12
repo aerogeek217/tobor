@@ -1,7 +1,9 @@
-// The body search's own panels: one "Body search" panel (its state, its
-// controls, the steps of a round, and the bodies as a family tree: who came
-// from whom, which one is training, which one is on screen, the scores; the
-// tree is moved by dragging and zoomed with the wheel), the
+// The body search's own panels: one "Body search" panel (Settings, "stop
+// after N more rounds" and Discard, while the state and Train more, Pause
+// and Stop are the top row's; the steps of a round, and the bodies as a
+// family tree: who came from whom, which one is training, which one is on
+// screen, the scores; the tree is moved by dragging and zoomed with the
+// wheel), the
 // chosen body's attempts in the usual arena, "best body against the starting
 // design" round by round, and the chosen body's details with "Save as" for a
 // changed body and "Revert to this body" on a stopped search (the bodies
@@ -23,7 +25,8 @@ import { bodyStats } from "../../model/body";
 import { formatAmount, statLines } from "../../model/bodyCompare";
 import { BodyPicture } from "./BodyPicture";
 import { BudgetMeter, limitText } from "./BodySummary";
-import { LearnerTag, PauseGlyph, SettingsButton, useTrainingControls, type TrainingControls } from "./TrainPanels";
+import { LearnerTag, ResetBrainButton, SettingsButton } from "./TrainPanels";
+import { useRoundsFor, useRoundsLimit } from "./roundsLimit";
 import { trainStore, useTrain } from "./trainStore";
 import { upsertSummary } from "./runModel";
 import { useSearch } from "./searchStore";
@@ -95,41 +98,40 @@ export function ordinal(n: number): string {
 
 // ---------------------------------------------------------------- status and controls
 
-const SEARCH_STATUS: Record<SearchInfo["status"], string> = { running: "Searching", paused: "Paused", stopped: "Not searching" };
-
 /** A search's live entry in the list (the detail's own copy is as old as its last fetch). */
 function useLiveInfo(detail: SearchDetail): SearchInfo {
   return useSearch((x) => x.searches.find((s) => s.id === detail.info.id)) ?? detail.info;
 }
 
-/** The one status of a search: a chip, then the round. (Which step of the round it is at, the steps say.) */
+/**
+ * The panel's meta: the rounds done while it is stopped (while it trains the
+ * top row says the round, once; the steps say which step it is at), and how
+ * its brains learn.
+ */
 function SearchStatus({ detail, s }: { detail: SearchDetail; s: SearchInfo }) {
   const stopAt = stopAtText(s);
   return (
     <span className="search-status">
-      <span className={`status-chip ${s.status}`}>
-        <i />
-        {SEARCH_STATUS[s.status]}
-      </span>
-      <Tip text={`Rounds done: ${s.round}${stopAt ? `; it ${stopAt}` : "; it runs until you stop it"}. In a round every living body's brain trains ${roundEnd(detail.summary) - roundBegan(detail.summary)} generations, one body at a time, then all are compared on the same test.`}>
-        <span tabIndex={0}>
-          {roundText(s)}
-          {s.stop_at_round !== null && s.status !== "stopped" ? ` of ${s.stop_at_round}` : ""}
-        </span>
-      </Tip>
+      {s.status === "stopped" && (
+        <Tip text={`Rounds done: ${s.round}${stopAt ? `; it ${stopAt}` : ""}. In a round every living body's brain trains ${roundEnd(detail.summary) - roundBegan(detail.summary)} generations, one body at a time, then all are compared on the same test.`}>
+          <span tabIndex={0}>{roundText(s)}</span>
+        </Tip>
+      )}
       <LearnerTag kind={s.learner} />
     </span>
   );
 }
 
-/** The search's controls (the robot's training controls): pause, stop and train more; and Discard when it is stopped. */
-function SearchControls({ s, c, onError }: { s: SearchInfo; c: TrainingControls; onError(e: string | null): void }) {
+/**
+ * The search's own tools: "Settings" in every state; while it is stopped
+ * also "stop after N more rounds", which the top row's Train more uses
+ * (roundsLimit.ts), and Discard. Train more, Pause and Stop are the top row's.
+ */
+function SearchControls({ s, onError }: { s: SearchInfo; onError(e: string | null): void }) {
   const ready = useApp(selectServerReady);
   const runs = useTrain((x) => x.runs);
   const [discarding, setDiscarding] = useState(false);
-  const [rounds, setRounds] = useState("");
-  const roundsValue = rounds.trim() === "" ? null : Number(rounds);
-  const roundsBad = roundsValue !== null && !(Number.isInteger(roundsValue) && roundsValue >= 1);
+  const { text: rounds, limit } = useRoundsFor(s.id);
 
   const discard = async (d: SearchDetail) => {
     const brainGens = brainOf(s.robot_id, runs)?.generation ?? d.summary.variants.find((v) => v.id === 0)?.generations ?? 0;
@@ -146,70 +148,49 @@ function SearchControls({ s, c, onError }: { s: SearchInfo; c: TrainingControls;
   };
   const detail = useSearch((x) => (x.detail?.info.id === s.id ? x.detail : null));
 
-  if (c.status !== "stopped") {
-    return (
-      <>
-        {c.status === "running" ? (
-          <Tip text={c.pauseTip}>
-            <button className="btn small" disabled={!ready} onClick={c.pause}>
-              <PauseGlyph /> Pause
-            </button>
-          </Tip>
-        ) : (
-          <button className="btn small primary" disabled={!ready} onClick={c.unpause}>
-            {Icon.play} Resume
-          </button>
-        )}
-        <Tip text={c.stopTip}>
-          <button className="btn small ghost" disabled={!ready} onClick={c.stop}>
-            {Icon.stop} Stop
-          </button>
-        </Tip>
-        <SettingsButton />
-      </>
-    );
-  }
+  if (s.status !== "stopped") return <SettingsButton />;
   return (
     <>
-      <Tip text={c.trainMoreTip}>
-        <button className="btn small primary" disabled={!c.canTrainMore || discarding || roundsBad} onClick={() => void c.trainMore(roundsValue)}>
-          {Icon.play} {c.trainMoreLabel}
-        </button>
-      </Tip>
-      <Tip text="Stop by itself after this many more rounds. Leave it empty to keep going until you stop it.">
+      <Tip text="Train more stops by itself after this many more rounds. Empty: it goes on until stopped.">
         <label className="rh-rounds">
-          for
-          <input className={`text-input mono${roundsBad ? " invalid" : ""}`} value={rounds} onChange={(e) => setRounds(e.target.value)} placeholder="any" inputMode="numeric" aria-label="Rounds before it stops" />
+          stop after
+          <input
+            className={`text-input mono${limit.bad ? " invalid" : ""}`}
+            value={rounds}
+            onChange={(e) => useRoundsLimit.getState().set(s.id, e.target.value)}
+            placeholder="–"
+            inputMode="numeric"
+            aria-label="Rounds before it stops"
+          />
           more rounds
         </label>
       </Tip>
       <SettingsButton />
       <Tip text="End the body search: the changed bodies go with their brains, and the robot keeps its brain as the search trained it. Robots saved from it stay.">
-        <button className="btn small danger-btn" disabled={!ready || c.busy || discarding || !detail} onClick={() => detail && void discard(detail)}>
+        <button className="btn small danger-btn" disabled={!ready || discarding || !detail} onClick={() => detail && void discard(detail)}>
           {Icon.trash} Discard
         </button>
       </Tip>
+      <ResetBrainButton robotId={s.robot_id} />
     </>
   );
 }
 
-/** The search in one panel: its state, its controls, the steps of a round, and the bodies as a family tree. */
+/** The search in one panel: its own tools, the steps of a round, and the bodies as a family tree. */
 export function SearchPanel({ detail }: { detail: SearchDetail }) {
   const s = useLiveInfo(detail);
-  const c = useTrainingControls(s.robot_id);
   const all = usePanels((p) => panelOpen(p.open, TREE_ALL, false));
   const [err, setErr] = useState<string | null>(null);
-  const shownErr = err ?? c.err;
   return (
     <Panel
       id="search.view"
       title="Body search"
       tip="Several bodies, each with its own brain, drawn as a family tree: the starting design on the left, every body beside the one it was made from. Every round each living body trains in turn, then all are compared on the same test; weaker bodies are retired and changed copies of better ones take their places, starting with the parent's brain. The starting design is the robot itself, its brain the robot's brain, and it is never retired. Click a body to watch it: every panel shows that body. Drag the tree to move it and scroll to zoom; drag the bar under it to give the tree or the arena more room."
       meta={<SearchStatus detail={detail} s={s} />}
-      right={<SearchControls s={s} c={c} onError={setErr} />}
+      right={<SearchControls s={s} onError={setErr} />}
       className="search-panel"
     >
-      {shownErr && <p className="note search-err">{shownErr}</p>}
+      {err && <p className="note search-err">{err}</p>}
       <RoundSteps detail={detail} s={s} all={all} />
       <FamilyTree detail={detail} s={s} all={all} />
     </Panel>

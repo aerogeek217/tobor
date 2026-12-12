@@ -1,7 +1,7 @@
-// Train: the robot's training controls (one source for Lab and Play: its body
-// search when it has one, else its brain), "Reset brain", and the Run panel's
-// figures; results are in TrainResults.tsx; the training settings dialog in
-// NewRunForm.tsx.
+// Train: the robot's training controls (one source for the top row's training
+// group, TrainingGroup.tsx: its body search when it has one, else its brain),
+// "Settings", "Reset brain", and the Run panel's figures; results are in
+// TrainResults.tsx; the training settings dialog in NewRunForm.tsx.
 import { useEffect, useState } from "react";
 import type { RunDetail, RunSummary } from "../../api/types";
 import { Icon } from "../../components/icons";
@@ -15,7 +15,7 @@ import { learnerTag, learnerWords } from "./learnerWords";
 import { useSearch } from "./searchStore";
 import { getSearchSync, getTrainSync, refreshTraining } from "./sync";
 import { ask } from "../../state/ask";
-import { brainOf, resetOffered, resetQuestion, searchOf, trainingOf, trainMoreStep } from "./oneBrain";
+import { brainOf, resetOffered, resetQuestion, searchOf, trainingOf, trainMode, trainMoreStep } from "./oneBrain";
 import { BENCHMARK_COURSES } from "./robotStatus";
 
 /**
@@ -33,17 +33,6 @@ export function SettingsButton({ className = "btn small ghost" }: { className?: 
   );
 }
 
-/** Training state of a brain, in the words used everywhere. */
-export const STATUS_LABEL: Record<RunSummary["status"], string> = { running: "Training now", paused: "Paused", stopped: "Not training" };
-
-export function StatusChip({ status }: { status: RunSummary["status"] }) {
-  return (
-    <span className={`status-chip ${status}`}>
-      <i />
-      {STATUS_LABEL[status]}
-    </span>
-  );
-}
 /** How a brain learned, as a small tag: "evolution" for one trained the earlier way; nothing for step by step. */
 export function LearnerTag({ kind }: { kind: RunSummary["learner"] | undefined }) {
   const t = learnerTag(kind);
@@ -78,14 +67,15 @@ function useLiveElapsed(run: RunDetail): number {
 }
 
 /**
- * The robot's training and its controls, one source for Lab and Play: the
- * body search when the robot has one (its brain trains only as part of it),
- * else its brain. State, train more (for a search: resume, until stopped
- * unless `rounds` is given), pause, unpause and stop. One thing trains at a
- * time: "train more" stops another brain or search first, and says so. It
- * follows the Body search switch (`trainMoreStep`): on, a brain without a
- * search asks the search's settings instead; a search is told the switch
- * before it resumes.
+ * The robot's training and its controls, one source for the top row's
+ * training group: the body search when the robot has one (its brain trains
+ * only as part of it), else its brain. State, train more (for a search:
+ * resume, until stopped unless `rounds` is given; for a robot without a
+ * brain: "Train", which asks the settings), pause, unpause and stop. One
+ * thing trains at a time: "train more" stops another brain or search first,
+ * and says so. It follows the Body search switch (`trainMoreStep`): on, a
+ * brain without a search asks the search's settings instead; a search is
+ * told the switch before it resumes.
  */
 export function useTrainingControls(robotId: string) {
   const ready = useApp(selectServerReady);
@@ -97,7 +87,13 @@ export function useTrainingControls(robotId: string) {
   const [err, setErr] = useState<string | null>(null);
   const { brain, search, otherRun, otherSearch, blocker } = t;
   const step = trainMoreStep(t, evolve);
+  const fresh = !brain && !search;
   const trainMore = async (rounds: number | null = null) => {
+    // No brain yet: the settings are asked (with Body search on, the search's), and the dialog starts it.
+    if (fresh) {
+      trainStore.getState().set({ panel: trainMode(evolve), startError: null });
+      return;
+    }
     // Body search on, a brain without a search: its settings are asked first (the dialog stops what trains and starts it).
     if (step === "settings") {
       trainStore.getState().set({ panel: "search", startError: null });
@@ -117,16 +113,24 @@ export function useTrainingControls(robotId: string) {
     setBusy(false);
     if (e) setErr(e);
   };
+  /** A pause, resume or stop that could not be sent says so. */
+  const send = (ok: boolean) => {
+    setErr(ok ? null : "Not connected to the server.");
+    return ok;
+  };
   return {
     ...t,
     ready,
     busy,
     err,
+    clearErr: () => setErr(null),
     trainMore,
-    canTrainMore: ready && !busy && t.resumable,
-    trainMoreLabel: busy ? "Stopping…" : blocker && step !== "settings" ? "Stop it and train more" : "Train more",
-    trainMoreTip:
-      step === "settings"
+    canTrainMore: ready && !busy && (t.resumable || fresh),
+    /** Train more asks the body search's settings first, before anything trains. */
+    asksSettings: fresh || step === "settings",
+    trainMoreTip: fresh
+      ? `${evolve ? "Body search is on: choose the body search's settings, then it trains this body and changed copies of it, each with its own brain" : "Choose how it trains, then it trains a brain for this body from nothing"}${blocker ? `, stopping ${blocker} first` : ""}`
+      : step === "settings"
         ? `Body search is on: asks the body search's settings, then it starts from this brain${blocker ? `, stopping ${blocker} first` : ""}`
         : blocker
           ? `Only one thing trains at a time: this stops ${blocker} first`
@@ -135,21 +139,21 @@ export function useTrainingControls(robotId: string) {
             : "Continue training this brain from where it stopped",
     pauseTip: search ? "Pause the body search; Resume carries on exactly where it was" : "Pause training; Resume continues where it left off",
     stopTip: search ? "Stop the body search. Everything is kept, the middle of a round included, and it can be trained more later." : "Stop training. The brain is kept and can be trained more later.",
-    pause: () => (search ? getSearchSync().pause(search.id) : brain ? getTrainSync().pause(brain.id) : false),
-    unpause: () => (search ? getSearchSync().unpause(search.id) : brain ? getTrainSync().unpause(brain.id) : false),
-    stop: () => (search ? getSearchSync().stop(search.id) : brain ? getTrainSync().stop(brain.id) : false),
+    pause: () => send(search ? getSearchSync().pause(search.id) : brain ? getTrainSync().pause(brain.id) : false),
+    unpause: () => send(search ? getSearchSync().unpause(search.id) : brain ? getTrainSync().unpause(brain.id) : false),
+    stop: () => send(search ? getSearchSync().stop(search.id) : brain ? getTrainSync().stop(brain.id) : false),
   };
 }
 
 export type TrainingControls = ReturnType<typeof useTrainingControls>;
 
 /**
- * Reset brain: offered while nothing trains (with a body search: when it is
- * stopped and the starting design is on screen, `shownRunId`); asks first,
- * naming the robot, its generations and the search that goes with it, then
- * deletes the brain so the robot can be trained from nothing.
+ * Reset brain: offered while nothing trains (with a body search: while it is
+ * stopped); asks first, naming the robot, its generations and the search
+ * that goes with it, then deletes the brain so the robot can be trained from
+ * nothing.
  */
-export function useResetBrain(robotId: string, shownRunId: string | null) {
+export function useResetBrain(robotId: string) {
   const ready = useApp(selectServerReady);
   const toast = useApp((x) => x.toast);
   const runs = useTrain((x) => x.runs);
@@ -165,12 +169,12 @@ export function useResetBrain(robotId: string, shownRunId: string | null) {
     if (e) toast(e, "error");
     else void refreshTraining();
   };
-  return { offered: resetOffered({ brain, search }, shownRunId), withSearch: search !== null, canReset: ready && !busy, busy, reset };
+  return { offered: resetOffered({ brain, search }), withSearch: search !== null, canReset: ready && !busy, busy, reset };
 }
 
 /** "Reset brain" as a button, while it is offered. */
-export function ResetBrainButton({ robotId, shownRunId, className = "btn small danger-btn" }: { robotId: string; shownRunId: string | null; className?: string }) {
-  const r = useResetBrain(robotId, shownRunId);
+export function ResetBrainButton({ robotId, className = "btn small danger-btn" }: { robotId: string; className?: string }) {
+  const r = useResetBrain(robotId);
   if (!r.offered) return null;
   return (
     <Tip text={r.withSearch ? "Delete this brain and the body search built on it, so the robot can be trained from nothing, with other settings if wanted" : "Delete this brain, so the robot can be trained from nothing, with other settings if wanted"}>
@@ -222,15 +226,17 @@ function StandardTest({ run, sync, searching }: { run: RunDetail; sync: TrainSyn
 }
 
 /**
- * The Run panel's content: the figures of the brain on screen. For a robot
- * without a body search also its state and controls; with one, the Body
- * search panel says the state once and has the controls, and this offers
- * only "Reset brain" (see `resetOffered`).
+ * The Run panel's content: the figures of the brain on screen and, for a
+ * robot without a body search, "Settings" and "Reset brain" (with one, the
+ * Body search panel has both, beside Discard). The state and the buttons
+ * that start, pause and stop training are the top row's.
  */
 export function RunHeader({ run, sync }: { run: RunDetail; sync: TrainSync }) {
   const s = run.summary;
-  const c = useTrainingControls(s.robot_id);
-  const inSearch = c.search !== null;
+  const runs = useTrain((x) => x.runs);
+  const searches = useSearch((x) => x.searches);
+  const t = trainingOf(s.robot_id, runs, searches, activeRun(runs));
+  const inSearch = t.search !== null;
   const g = latestGen(run);
   const rt = realTimeFactor(run.gens);
   const elapsed = useLiveElapsed(run);
@@ -239,48 +245,16 @@ export function RunHeader({ run, sync }: { run: RunDetail; sync: TrainSync }) {
   const perGen = run.config.learner?.type === "reinforcement" ? `${run.config.learner.settings.attempts} attempts per generation.` : `${run.config.population} variations per generation.`;
   return (
     <div className="run-header">
-      {!inSearch && (
-        <div className="rh-title">
-          <StatusChip status={c.status} />
-          <LearnerTag kind={s.learner} />
-        </div>
-      )}
       <div className="rh-controls">
-        {!inSearch && c.status === "running" && (
-          <Tip text={c.pauseTip}>
-            <button className="btn small" disabled={!c.ready} onClick={c.pause}>
-              <PauseGlyph /> Pause
-            </button>
-          </Tip>
-        )}
-        {!inSearch && c.status === "paused" && (
-          <button className="btn small primary" disabled={!c.ready} onClick={c.unpause}>
-            {Icon.play} Resume
-          </button>
-        )}
-        {!inSearch && c.status !== "stopped" && (
-          <Tip text={c.stopTip}>
-            <button className="btn small ghost" disabled={!c.ready} onClick={c.stop}>
-              {Icon.stop} Stop training
-            </button>
-          </Tip>
-        )}
-        {!inSearch && c.status === "stopped" && (
-          <Tip text={c.trainMoreTip}>
-            <button className="btn small primary" disabled={!c.canTrainMore} onClick={() => void c.trainMore()}>
-              {Icon.play} {c.trainMoreLabel}
-            </button>
-          </Tip>
-        )}
+        {!inSearch && <LearnerTag kind={s.learner} />}
         {!inSearch && <SettingsButton />}
-        <ResetBrainButton robotId={s.robot_id} shownRunId={s.id} />
+        {!inSearch && <ResetBrainButton robotId={s.robot_id} />}
         <Tip text="Open the body this brain was trained on in the robot editor as a new, unsaved robot (the saved robot is not touched)">
           <button className="btn small ghost" onClick={() => editRobotCopy(run.robot, `${run.robot.name} (from training)`)}>
             Edit a copy of this body
           </button>
         </Tip>
       </div>
-      {!inSearch && c.err && <p className="note" style={{ color: "var(--danger)", margin: 0, width: "100%" }}>{c.err}</p>}
       <div className="rh-stats">
         <Stat label="brain" value={String(s.generation)} tip={`The brain after this many generations of training. ${words.generation}`} />
         <Stat label="training time" value={formatDuration(elapsed)} />
@@ -291,7 +265,7 @@ export function RunHeader({ run, sync }: { run: RunDetail; sync: TrainSync }) {
           <Stat label="physics steps / s" value={g ? formatRate(g.steps_per_sec) : "—"} />
         )}
         <Stat label="brain size" value={brain} tip={`Inputs → hidden layers → outputs. ${perGen}`} />
-        <StandardTest run={run} sync={sync} searching={inSearch && c.status !== "stopped"} />
+        <StandardTest run={run} sync={sync} searching={inSearch && t.status !== "stopped"} />
       </div>
     </div>
   );

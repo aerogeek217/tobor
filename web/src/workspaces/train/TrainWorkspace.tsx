@@ -1,7 +1,8 @@
-// The one screen: in the top bar the robot, its pencil and the app-wide Body
-// search switch (on: training also tries changed bodies; off: it changes no
-// body), then the robot in one of two views (TrainViews.tsx):
-// Play, to watch its own brain and decide what next, or Lab, with every panel.
+// The one screen: in the top bar the robot, its pencil, its training (the
+// training group: Train / Train more, or the state with Pause and Stop;
+// TrainingGroup.tsx) and the app-wide Body search switch (on: training also
+// tries changed bodies; off: it changes no body), then the robot in one of
+// two views (TrainViews.tsx): Play, to watch it, or Lab, with every panel.
 // A robot has one training (oneBrain.ts): its brain, and its body search when
 // it has one, whose starting design is the robot and whose body 0's run is
 // the robot's brain. So nothing is chosen but the robot and, for a robot with
@@ -32,7 +33,8 @@ import { searchStore, useSearch } from "./searchStore";
 import { nearestCheckpoint } from "./runModel";
 import { clock, pickGeneration, replayClient, trainArena, useArena } from "./arenaStore";
 import { SettingsDialog } from "./NewRunForm";
-import { brainOf, evolveTargets, evolveTip, searchOf, switchOpensSettings, trainMode } from "./oneBrain";
+import { brainOf, evolveTargets, evolveTip, searchOf, switchOpensSettings } from "./oneBrain";
+import { TrainingGroup } from "./TrainingGroup";
 import { NoBrainCard, SearchLab, SearchPlay, TrainLab, TrainPlay } from "./TrainViews";
 import { cancelBatch, openRunInArena, useTryAll } from "./courseChoice";
 import { InTopBar } from "../../components/TopBarSlot";
@@ -231,7 +233,7 @@ export function TrainWorkspace() {
         <StageMessage title="Loading the body search…" />
       );
   } else if (!brain) {
-    stage = <NoBrainCard robot={robot} canStart={ready} onTrain={() => openSettings(trainMode(evolve))} />;
+    stage = <NoBrainCard robot={robot} />;
   } else if (runError && !run) {
     stage = (
       <StageMessage title="Could not load this brain.">
@@ -249,12 +251,13 @@ export function TrainWorkspace() {
 
   return (
     <div className="tab-screen">
-      {/* The robot, its pencil and the Body search switch sit in the top bar, beside the name. */}
+      {/* The robot, its pencil, its training and the Body search switch sit in the top bar, beside the name. */}
       <InTopBar>
         <span className="pick-group">
           <RobotPicker robot={robot} onPick={(id) => setRobot(id)} />
           {robot && <EditButton name={robot.name} onClick={() => void editRobot(robot.id)} />}
         </span>
+        {robot && <TrainingGroup robotId={robot.id} />}
         {robot && (
           <Tip text={ready ? evolveTip(evolve) : "Training needs the Tobor server"}>
             <button type="button" className={`pill evolve-toggle${evolve ? " on" : ""}`} aria-pressed={evolve} disabled={!ready} onClick={() => switchEvolve(!evolve)}>

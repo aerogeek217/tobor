@@ -4,7 +4,6 @@ import { editorHasChanges, saveEditor } from "./state/editor";
 import { reconcileWithLibrary } from "./state/selections";
 import { useView, type View } from "./state/view";
 import { Tip } from "./components/Tip";
-import { TrainingIndicator } from "./components/TrainingIndicator";
 import { ConnectionBadge } from "./components/ConnectionBadge";
 import { LeaveDialog } from "./components/LeaveDialog";
 import { AskDialog } from "./components/AskDialog";
@@ -100,10 +99,9 @@ export function App() {
             <div className="wordmark" aria-label="Tobor">
               tobor
             </div>
-            {/* The Train workspace's robot picker and the Body search switch. */}
+            {/* The Train workspace's robot picker, its training and the Body search switch. */}
             <TopBarSlot />
             <div className="spacer" />
-            <TrainingIndicator />
             <Tip text="How it works">
               <button type="button" className="round-btn hiw-btn" aria-label="How it works" onClick={() => howItWorks.show()}>
                 ?

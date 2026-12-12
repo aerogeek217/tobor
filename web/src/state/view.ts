@@ -67,6 +67,39 @@ export const useEvolve = create<EvolveState>()((set) => ({
   },
 }));
 
+// ---------------------------------------------------------------- Play's details
+
+/**
+ * "Details" on Play's arena: a small palette with the New courses numbers,
+ * closed unless the user opened it, remembered.
+ */
+export const DETAILS_KEY = "tobor.playDetails";
+
+export function readDetails(): boolean {
+  try {
+    return globalThis.localStorage?.getItem(DETAILS_KEY) === "open";
+  } catch {
+    return false;
+  }
+}
+
+interface DetailsState {
+  open: boolean;
+  setOpen(open: boolean): void;
+}
+
+export const useDetails = create<DetailsState>()((set) => ({
+  open: readDetails(),
+  setOpen: (open) => {
+    try {
+      globalThis.localStorage?.setItem(DETAILS_KEY, open ? "open" : "closed");
+    } catch {
+      /* private mode: just switch */
+    }
+    set({ open });
+  },
+}));
+
 // ---------------------------------------------------------------- panels
 
 /** Which Lab panels are open, by id. Missing ids use the panel's own default. */

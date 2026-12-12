@@ -69,6 +69,31 @@ describe("the Body search switch", () => {
   });
 });
 
+describe("Play's Details palette", () => {
+  it("starts closed", async () => {
+    const { useDetails } = await import("./view");
+    expect(useDetails.getState().open).toBe(false);
+  });
+
+  it("is remembered between visits", async () => {
+    const a = await import("./view");
+    a.useDetails.getState().setOpen(true);
+    expect(localStorage.getItem(a.DETAILS_KEY)).toBe("open");
+    vi.resetModules();
+    const b = await import("./view");
+    expect(b.useDetails.getState().open).toBe(true);
+    b.useDetails.getState().setOpen(false);
+    expect(localStorage.getItem(b.DETAILS_KEY)).toBe("closed");
+    vi.resetModules();
+    expect((await import("./view")).useDetails.getState().open).toBe(false);
+  });
+
+  it("reads anything but open as closed", async () => {
+    localStorage.setItem("tobor.playDetails", "garbage");
+    expect((await import("./view")).readDetails()).toBe(false);
+  });
+});
+
 describe("open Lab panels", () => {
   it("are remembered by id; others use their default", async () => {
     const a = await import("./view");

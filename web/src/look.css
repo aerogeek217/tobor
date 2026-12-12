@@ -67,12 +67,86 @@ body {
   background: transparent;
   font: 500 12px var(--mono);
 }
-.training-ind {
-  height: 44px;
-  border-radius: 22px;
-  border: 2px solid var(--outline);
-  padding: 0 16px;
-  font: 700 14px var(--ui);
+/* The training group, after the robot and its pencil: Train / Train more in
+   the accent, or the state with Pause and Stop (quiet); another robot that
+   trains, dashed, a click going to it; an error from a button, in red. It
+   keeps its width: the robot's name is what gives way. */
+.train-group {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.tg-state,
+.tg-other {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  white-space: nowrap;
+  font: 600 13px var(--mono);
+}
+.tg-state {
+  padding: 0 4px;
+  color: var(--text);
+}
+.tg-state.paused {
+  color: var(--yellow);
+}
+.train-group .live-dot {
+  flex: none;
+  background: var(--ok);
+  box-shadow: 0 0 8px var(--ok);
+}
+.train-group .led-off {
+  flex: none;
+  border-color: var(--yellow);
+}
+.tg-other {
+  max-width: 320px;
+  padding: 0 12px;
+  border: 2px dashed var(--dashed);
+  border-radius: 18px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.tg-other:hover {
+  color: var(--text);
+  border-color: var(--text-2);
+}
+.tg-other > span:last-child,
+.tg-other > .wide-only {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pill.tg-btn {
+  gap: 7px;
+}
+.pill.tg-btn svg {
+  width: 14px;
+  height: 14px;
+}
+.tg-err {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  max-width: 240px;
+  padding: 0 12px;
+  border: 2px solid var(--danger);
+  border-radius: 18px;
+  background: transparent;
+  color: var(--danger);
+  font: 800 14px var(--ui);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.tg-err-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font: 600 13px var(--ui);
 }
 
 /* ---------- shared shapes ---------- */
@@ -168,24 +242,6 @@ body {
   transform: translateX(12px);
   background: var(--accent-ink);
 }
-.big-btn {
-  flex: none;
-  height: 56px;
-  width: 100%;
-  border-radius: 28px;
-  border: 0;
-  background: var(--accent);
-  color: var(--accent-ink);
-  font: 700 20px var(--display);
-  cursor: pointer;
-}
-.big-btn:hover:not(:disabled) {
-  background: var(--accent-2);
-}
-.big-btn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
 .dashed-btn {
   display: flex;
   align-items: center;
@@ -265,7 +321,7 @@ body {
   flex: 1;
   min-height: 0;
 }
-/* The place in the top bar the Train workspace fills: the robot, its pencil, the Body search switch. */
+/* The place in the top bar the Train workspace fills: the robot, its pencil, its training, the Body search switch. */
 .topbar-slot {
   display: flex;
   align-items: center;
@@ -840,6 +896,28 @@ body {
     padding: 0;
     justify-content: center;
   }
+  /* The training group: the short state; Pause, Resume and Stop as icons
+     (their names in the tooltips; Train and Train more keep theirs); another
+     robot by its name; an error as "!" (its words in the tooltip). */
+  .pill.tg-icon {
+    width: 36px;
+    padding: 0;
+    justify-content: center;
+  }
+  .tg-icon .tg-label {
+    display: none;
+  }
+  .tg-other {
+    max-width: 140px;
+  }
+  .tg-err {
+    width: 36px;
+    padding: 0;
+    justify-content: center;
+  }
+  .tg-err-text {
+    display: none;
+  }
 }
 @media (max-width: 999.98px) {
   .inspector.drawer {
@@ -869,6 +947,18 @@ body {
   .topbar-slot,
   .pick-group {
     gap: 6px;
+  }
+  /* The training group closes up; another robot that trains is its dot (its name in the tooltip). */
+  .train-group {
+    gap: 4px;
+  }
+  .tg-other {
+    width: 36px;
+    padding: 0;
+    justify-content: center;
+  }
+  .tg-other > :not(.live-dot):not(.led-off) {
+    display: none;
   }
   .pill {
     padding: 0 12px;

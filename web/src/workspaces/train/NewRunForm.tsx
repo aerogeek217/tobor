@@ -48,11 +48,11 @@ import { learnerWords } from "./learnerWords";
 import { activeRun, trainStore, useTrain, type TrainSync } from "./trainStore";
 import type { BodySearchConfig } from "../../api/types";
 import { searchStore, useSearch } from "./searchStore";
-import { activeSearch, copySearch, FALLBACK_SEARCH_DEFAULTS, inSearch, validateSearch } from "./searchModel";
+import { activeSearch, copySearch, FALLBACK_SEARCH_DEFAULTS, validateSearch } from "./searchModel";
 import { getSearchSync } from "./sync";
 import { parseRounds, SearchSettings } from "./SearchForm";
 import { startsFromText } from "./oneBrain";
-import { brainChangeHolds, changedConfig, FIXED_REASONS, fixedSettings, formChanged, searchChanged, searchChangeHolds, type FixedSetting } from "./settingsChange";
+import { brainChangeHolds, changedConfig, FIXED_REASONS, fixedSettings, formChanged, livingGenerations, searchChanged, searchChangeHolds, type FixedSetting } from "./settingsChange";
 
 /** A new brain always learns step by step. */
 const WORDS = learnerWords("reinforcement");
@@ -72,16 +72,6 @@ export const CHANGE_TIP = "Change how it trains from here on. Nothing trained is
 
 /** What the change dialog changes: a brain without a search, or a search (its own settings and those of all its bodies). */
 export type ChangeTarget = { kind: "brain"; run: RunDetail } | { kind: "search"; detail: SearchDetail };
-
-/** The living bodies' generations (from the runs list, else as the search last counted them), to tell whether the round in progress has begun. */
-export function livingGenerations(detail: SearchDetail, runs: readonly RunSummary[]): number[] {
-  return inSearch(detail.summary.variants)
-    .filter((v) => v.retired === null)
-    .map((v) => {
-      const runId = detail.bodies.find((b) => b.variant === v.id)?.run_id;
-      return runs.find((r) => r.id === runId)?.generation ?? v.generations;
-    });
-}
 
 export function SettingsDialog({
   sync,

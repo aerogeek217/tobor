@@ -30,7 +30,7 @@ export function useHowItWorks() {
 }
 
 export const STEPS: Array<{ n: number; title: string; text: string }> = [
-  { n: 1, title: "Train", text: "Pick a robot and train it. Its one brain is saved as it learns." },
+  { n: 1, title: "Train", text: "Pick a robot and press Train in the top bar. Its one brain is saved as it learns." },
   { n: 2, title: "Watch", text: "Watch any saved brain on any course, even while it trains." },
   { n: 3, title: "Edit", text: "The pencil opens a robot or course in its editor; New makes one." },
 ];
@@ -78,7 +78,7 @@ export function HowItWorks({ onClose }: { onClose(): void }) {
             The arena shows <b>one recorded attempt</b> by a saved brain.
           </li>
           <li>
-            <b>Play</b> shows what matters; <b>Lab</b> shows every number.
+            <b>Play</b> only plays; <b>Lab</b> shows every number, with Settings and Reset brain.
           </li>
         </ul>
         <div className="hiw-foot">

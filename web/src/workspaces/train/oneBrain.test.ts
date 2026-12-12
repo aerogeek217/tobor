@@ -120,14 +120,13 @@ describe("the robot's training", () => {
     expect(trainingOf("rover", [body0], [info({ status: "running" })], undefined).blocker).toBeNull();
   });
 
-  it("offers Reset brain while nothing trains; with a search only when it is stopped and the starting design is on screen", () => {
-    expect(resetOffered({ brain, search: null }, null)).toBe(true);
-    expect(resetOffered({ brain: run({ status: "running" }), search: null }, "x")).toBe(false);
-    expect(resetOffered({ brain: null, search: null }, null)).toBe(false);
-    const stopped = info({ status: "stopped" });
-    expect(resetOffered({ brain: body0, search: stopped }, "s-body0")).toBe(true);
-    expect(resetOffered({ brain: body0, search: stopped }, "s-body3")).toBe(false);
-    expect(resetOffered({ brain: body0, search: info({ status: "paused" }) }, "s-body0")).toBe(false);
+  it("offers Reset brain while nothing trains; with a search while the search is stopped", () => {
+    expect(resetOffered({ brain, search: null })).toBe(true);
+    expect(resetOffered({ brain: run({ status: "running" }), search: null })).toBe(false);
+    expect(resetOffered({ brain: null, search: null })).toBe(false);
+    expect(resetOffered({ brain: body0, search: info({ status: "stopped" }) })).toBe(true);
+    expect(resetOffered({ brain: body0, search: info({ status: "paused" }) })).toBe(false);
+    expect(resetOffered({ brain: body0, search: info({ status: "running" }) })).toBe(false);
   });
 });
 

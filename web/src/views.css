@@ -52,12 +52,12 @@
 }
 
 /* ---------- Play ---------- */
+/* Play only plays: the arena takes the whole width. */
 .play-body {
   flex: 1;
   min-height: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 290px;
-  gap: 14px;
+  display: flex;
+  flex-direction: column;
 }
 .play-card {
   border: 2px solid var(--outline);
@@ -66,6 +66,7 @@
   min-width: 0;
 }
 .play-arena {
+  flex: 1;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -76,7 +77,9 @@
   flex: 1;
   min-height: 200px;
 }
-.play-chips {
+/* Over the arena's top: the chips for what is watched on the left, the
+   corner (Details, the random terrain's controls, the palette) on the right. */
+.play-top {
   position: absolute;
   top: 16px;
   left: 16px;
@@ -85,9 +88,54 @@
   right: 16px;
   z-index: 3;
   display: flex;
-  flex-wrap: wrap;
+  align-items: flex-start;
   gap: 8px;
   pointer-events: none;
+}
+.play-chips {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.play-corner {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  max-width: min(280px, 45%);
+}
+.play-corner > * {
+  pointer-events: auto;
+}
+/* The random terrain's controls and the Details palette: small cards floating over the corner. */
+.play-float,
+.play-details {
+  width: 250px;
+  max-width: 100%;
+  padding: 12px 14px;
+  border: 2px solid var(--outline);
+  border-radius: 18px;
+  background: rgba(15, 18, 21, 0.9);
+}
+.play-details {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.play-details h3 {
+  margin: 0;
+  font: 700 14px var(--ui);
+  color: var(--text-2);
+}
+.play-details .split-rows {
+  gap: 4px;
+}
+.play-details .split-rows > div {
+  font-size: 14px;
 }
 .play-chip {
   display: inline-flex;
@@ -102,21 +150,18 @@
   font: 700 14px var(--ui);
   white-space: nowrap;
 }
-.play-chip.mono {
-  font: 500 13px var(--mono);
+/* Details: quiet until open, then outlined in the accent. */
+.play-chip.details-chip {
+  cursor: pointer;
+  color: var(--text-2);
 }
-.play-chip.state i {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--muted);
+.play-chip.details-chip:hover {
+  color: var(--text);
+  border-color: var(--dashed);
 }
-.play-chip.state.running i {
-  background: var(--green);
-  box-shadow: 0 0 8px var(--green);
-}
-.play-chip.state.paused i {
-  background: var(--yellow);
+.play-chip.details-chip.on {
+  color: var(--text);
+  border-color: var(--accent);
 }
 /* The generation chip: a button that opens the timeline. Following the
    newest shows a green dot and "newest"; holding shows a pause mark,
@@ -270,9 +315,26 @@
   border: 0;
   padding: 0;
 }
+/* The corner is Details' and the random terrain's: "Loading…" shows at the bottom left. */
+.play-arena .overlay-top.simple {
+  top: auto;
+  bottom: 10px;
+}
+.play-arena .overlay-top.simple .ot-left {
+  display: none;
+}
 /* Play's end card: title and one line, no gait notes. */
 .play-arena .outcome {
   top: 64px;
+}
+/* In a narrow window the corner's cards reach the middle of the arena: the
+   end card stands under the chips instead. */
+@media (max-width: 899.98px) {
+  .play-arena .outcome {
+    --outcome-x: 0;
+    left: 16px;
+    top: 104px;
+  }
 }
 .simple-playbar {
   display: flex;
@@ -339,23 +401,6 @@
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
-.play-side {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  min-height: 0;
-  overflow-y: auto;
-}
-.new-courses {
-  padding: 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-.new-courses h2 {
-  margin: 0;
-  font: 600 22px var(--display);
-}
 .split-bar {
   display: flex;
   gap: 3px;
@@ -412,45 +457,6 @@
   background: var(--fill-muted);
   border: 2px solid var(--dashed);
 }
-.play-buttons {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.play-buttons .big-btn {
-  height: 50px;
-  font: 700 18px var(--display);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-}
-.play-buttons .big-btn svg {
-  width: 18px;
-  height: 18px;
-}
-.play-pair {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.play-pair > .big-btn {
-  flex: 1 1 110px;
-  min-width: 0;
-}
-/* Settings: quiet, on a line of its own under the pair, as wide as the column. */
-.play-pair .play-settings {
-  flex: 1 1 100%;
-}
-.big-pill {
-  height: 46px;
-  justify-content: center;
-}
-.play-err {
-  margin: 0;
-  color: var(--danger);
-  font-size: 13px;
-}
 .no-brain {
   flex: 1;
   display: flex;
@@ -463,18 +469,7 @@
 .no-brain h2 {
   margin: 0;
   font: 600 22px var(--display);
-}
-.no-brain .big-btn {
-  width: min(320px, 100%);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-}
-.no-brain .big-btn svg {
-  width: 18px;
-  height: 18px;
-  flex: none;
+  color: var(--text-2);
 }
 
 /* ---------- Lab: panels ---------- */
@@ -591,9 +586,6 @@
 }
 .arena-panel .random-controls input[type="range"] {
   width: 160px;
-}
-.play-side .random-controls {
-  padding: 16px 18px;
 }
 .lab-col .side-random {
   padding: 14px 16px;
@@ -718,9 +710,6 @@
   .lab-body {
     grid-template-columns: minmax(0, 1fr) 340px;
   }
-  .play-body {
-    grid-template-columns: minmax(0, 1fr) 260px;
-  }
 }
 @media (max-width: 999.98px) {
   .lab-body {
@@ -728,13 +717,6 @@
   }
   .panel-right .pk-pop.course-pop {
     width: min(640px, calc(100vw - 140px));
-  }
-  .play-body {
-    grid-template-columns: minmax(0, 1fr) 230px;
-    gap: 10px;
-  }
-  .new-courses {
-    padding: 14px;
   }
 }
 @media (max-width: 899.98px) {

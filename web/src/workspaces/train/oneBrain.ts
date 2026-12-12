@@ -77,12 +77,12 @@ export function trainingOf(robotId: string, runs: readonly RunSummary[], searche
 
 /**
  * Whether "Reset brain" is offered: while nothing trains. With a body search
- * only when the search is stopped and the starting design (the robot's
- * brain) is on screen: the search is built on that brain and goes with it.
+ * that is while the search is stopped: the search is built on the brain and
+ * goes with it.
  */
-export function resetOffered(t: Pick<Training, "brain" | "search">, shownRunId: string | null): boolean {
+export function resetOffered(t: Pick<Training, "brain" | "search">): boolean {
   if (!t.brain) return false;
-  if (t.search) return t.search.status === "stopped" && shownRunId === t.brain.id;
+  if (t.search) return t.search.status === "stopped";
   return t.brain.status === "stopped";
 }
 

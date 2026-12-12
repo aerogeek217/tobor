@@ -10,6 +10,7 @@ import {
   fixedChanges,
   fixedSettings,
   formChanged,
+  livingGenerations,
   sameValue,
   searchChanged,
   searchChangeHolds,
@@ -164,8 +165,7 @@ describe("when a change holds", () => {
 });
 
 describe("the living bodies' generations, to tell whether the round has begun", () => {
-  it("reads them from the runs list, else as the search last counted them, and leaves out retired and removed bodies", async () => {
-    const { livingGenerations } = await import("./NewRunForm");
+  it("reads them from the runs list, else as the search last counted them, and leaves out retired and removed bodies", () => {
     const body = (id: number, p: Partial<BodyVariant> = {}) => ({ id, parent: id ? 0 : null, born: 0, changes: [], retired: null, removed: false, restored: null, generations: 100, stats: { mass: 1, width: 1, height: 1, power: 1, change: 0 }, parts: 1, joints: 0, sensors: 0, scores: [], ...p }) as BodyVariant;
     const detail = {
       summary: { variants: [body(0), body(1, { retired: 2 }), body(2, { removed: true, retired: 3 }), body(3)] },

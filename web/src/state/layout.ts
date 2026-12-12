@@ -2,10 +2,11 @@
 //
 //   ≥ 1200 px  everything side by side, full labels in the top bar.
 //   < 1200 px  the top bar shortens its labels (connection badge, training
-//              indicator) to fit.
+//              group: Pause, Resume and Stop as icons) to fit.
 //   < 1000 px  the right-hand panel is a slide-over drawer, with a toggle
 //              strip at the right edge; the canvas takes the full width.
-//   <  900 px  tighter spacing in the bars.
+//   <  900 px  tighter spacing in the bars; another robot that trains is
+//              a dot in the training group.
 // Below 800 px the page falls back to scrolling sideways.
 //
 // The breakpoints are read from the same media queries styles.css uses, so the

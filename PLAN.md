@@ -2351,13 +2351,60 @@ own copies in two panels. The rule now:
   the choice is remembered. The random terrain's own controls sit in the
   same corner while random terrain is the course, since they choose what
   is watched. A robot without a brain stands still under "No brain yet".
-- **Lab keeps the rest.** Settings and Reset brain are in the Run panel
-  (for a robot with a search, Settings is in the Body search panel, once),
-  with Discard and the numbers. The panels lose their own Train more,
-  Pause and Stop. "Stop after N more rounds" stays as a field of the Body
-  search panel, and the top row's "Train more" uses it.
+- **Lab keeps the rest.** Settings and Reset brain are in the Run panel;
+  for a robot with a search both are in the Body search panel, beside
+  Discard, once. The panels lose their own Train more, Pause and Stop.
+  "Stop after N more rounds" stays as a field of the Body search panel,
+  and the top row's "Train more" uses it.
 
 Web only: no change to the contract, the engine or the server.
 
 Not planned: a top row that differs between Play and Lab; training
 controls for a robot other than the one on screen, beyond going to it.
+
+**Built.** As above, in the web front end only. What the top row's group
+shows is one function of the robot's state, with its own tests (no brain,
+a stopped brain, a brain or a search that trains or is paused, another
+robot training, an error), drawn by one component. While it trains the
+group reads "Training · brain 23" or, for a search, "round 11 · body 4 of
+6", with Pause and Stop; paused, "Paused · round 11" with Resume and
+Stop. Another robot's training is a dashed pill ("Rover · round 11") that
+goes to it. Below 1200 px the state is shortened and the buttons are
+icons; below 900 px the other robot is a dot. Play's "Details" choice is
+kept in the browser. "Stop after N more rounds" is shown only while the
+search is stopped.
+
+Changed after checking the first build:
+
+- Reset brain had no place left for a robot with a body search: it was
+  offered only with the starting design on screen, and only Play showed
+  it. It is beside Discard now, whenever the search is stopped.
+- The end-of-attempt card lost its centring while it faded in, and for
+  that moment sat under an open Details palette in a narrow window. It
+  fades in where it stands, and below 900 px it stands under the chips.
+- One web test loaded the whole settings form to reach one function and
+  now and then ran past its five seconds on a busy machine. The function
+  moved to the module of plain functions.
+- The help card says where Train is and what Play and Lab hold.
+
+Checked: the web suite (485 passed), the type check and the build. On a
+release server with a fresh body search, in the browser at 1440 px:
+"Train more" starts the search and the group shows the round and the
+body; Pause, Resume and Stop; a robot without a brain shows "Train",
+which opens the settings form and then trains; another robot's training
+shown as a pill, and the click that goes to it; "stop after 1 more
+rounds" stopped the search after one round; Play with only its chips and
+the playback bar; Details closed at first, opened and closed by its chip,
+and still open after a reload; the random terrain's controls above the
+palette; "No brain yet" with no button; Lab's Run panel with Settings
+and, when stopped, Reset brain; the Body search panel with Settings,
+Discard and Reset brain; the end card centred while it fades in. At
+800 px: the top row fits, with icon buttons and the dot, and the end
+card stands clear of the palette.
+
+Not checked or not done: an error in the top row was not seen in the
+browser (its rule is tested as a function); Reset brain was not pressed
+from its new place (the button and what it does are unchanged); the
+group, the palette and the panels have no component tests; of the widths
+only 1440 and 800 px were tried. Lab's Body search panel no longer shows
+the round while it runs (the top row does).

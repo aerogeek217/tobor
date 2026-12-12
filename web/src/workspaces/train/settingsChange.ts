@@ -5,10 +5,10 @@
 // generation; a search: when the round in progress ends, or at once when no
 // living body has trained in it). Pure, shared by the dialog, the mock server
 // and tests.
-import type { BodySearchConfig, BodySearchSummary, RunStatus, TrainConfig } from "../../api/types";
+import type { BodySearchConfig, BodySearchSummary, RunStatus, RunSummary, SearchDetail, TrainConfig } from "../../api/types";
 import { copyReinforcement } from "../../model/learner";
 import { fromForm, type ConfigForm } from "./configForm";
-import { roundBegan } from "./searchModel";
+import { inSearch, roundBegan } from "./searchModel";
 
 // ---------------------------------------------------------------- equality
 
@@ -116,6 +116,16 @@ export function brainChangeHolds(status: RunStatus): ChangeHolds {
   return status === "stopped"
     ? { line: "Applies when training goes on.", tip: "The brain trains with the new settings from the first generation of its next Train more. Nothing trained is lost." }
     : { line: "Applies from the next generation.", tip: "The generation in progress finishes with the settings it began with; the next one uses the new settings. Nothing trained is lost." };
+}
+
+/** The living bodies' generations (from the runs list, else as the search last counted them), to tell whether the round in progress has begun. */
+export function livingGenerations(detail: SearchDetail, runs: readonly RunSummary[]): number[] {
+  return inSearch(detail.summary.variants)
+    .filter((v) => v.retired === null)
+    .map((v) => {
+      const runId = detail.bodies.find((b) => b.variant === v.id)?.run_id;
+      return runs.find((r) => r.id === runId)?.generation ?? v.generations;
+    });
 }
 
 /**
