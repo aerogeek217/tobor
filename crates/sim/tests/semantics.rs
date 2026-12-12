@@ -35,6 +35,20 @@ fn blueprints_reject_invalid_specs() {
         CourseBlueprint::new(&c),
         Err(SimError::InvalidCourse(_))
     ));
+
+    // Three points that are one: the last two are more than the merging
+    // distance from each other, but each is within it of the first.
+    let mut c = course("flat-run");
+    c.terrain[0].points = vec![Vec2::new(0.0, 0.0), Vec2::new(6e-6, 0.0), Vec2::new(-5e-6, 0.0)];
+    assert!(!has_errors(&validate_course(&c)), "{:?}", validate_course(&c));
+    let err = CourseBlueprint::new(&c).unwrap_err();
+    assert!(matches!(err, SimError::InvalidCourse(_)));
+    assert!(err.to_string().contains("no segment of non-zero length"), "{err}");
+    // The same three with a real segment in another line are fine.
+    c.terrain.push(Polyline {
+        points: vec![Vec2::new(-5.0, 0.0), Vec2::new(60.0, 0.0)],
+    });
+    assert!(CourseBlueprint::new(&c).is_ok());
 }
 
 #[test]
@@ -828,4 +842,68 @@ fn motor_commands_follow_a_response_lag() {
     let steady_hip = steady.joint_angles()[0].abs();
     assert!(steady_hip > 0.5, "{steady_hip}");
     assert!(max_flip < 0.25 * steady_hip, "{max_flip} vs {steady_hip}");
+}
+
+#[test]
+fn a_goal_that_reaches_the_start_is_not_a_course() {
+    // A goal 0.5 m from the start with a radius of 10 m: the robot would
+    // stand in it from the first tick and every brain would score full
+    // marks for nothing.
+    let mut c = flat_course(-20.0, 20.0, 0.0, 0.0, 0.5);
+    c.goal_radius = 10.0;
+    let err = CourseBlueprint::new(&c).unwrap_err();
+    assert!(matches!(err, SimError::InvalidCourse(_)));
+    assert!(err.to_string().contains("inside the goal"), "{err}");
+    // With the goal's edge half a metre off it is a (short) course again.
+    c.goal = Vec2::new(10.5, 0.0);
+    let r = rb(&robot("hopper"));
+    let mut ep = Episode::new(&r, &cb(&c), &opts(10.0));
+    assert_eq!(ep.step(&vec![0.0; r.n_outputs()]), None);
+    assert!(!ep.reached() && ep.progress() < 0.5);
+}
+
+#[test]
+fn a_freely_turning_joint_with_limits_keeps_a_useful_angle_input() {
+    // Limits spanning a full turn or more are not enforced. A wheel that
+    // has them turns freely, driven or not, and its angle input has to go
+    // on telling the brain where the wheel is, not run off to the clamp
+    // and stay there.
+    let wide = AngleLimits { min: -6.0, max: 6.0 };
+    let mut spec = robot("rover");
+    spec.joints[0].limits = Some(wide);
+    spec.joints[1].limits = Some(wide);
+    spec.joints[1].motor = MotorSpec::Passive {
+        stiffness: 0.0,
+        damping: 0.0,
+    };
+    assert!(!has_errors(&validate_robot(&spec)), "{:?}", validate_robot(&spec));
+    let b = rb(&spec);
+    let layout = b.layout().clone();
+    let c = cb(&flat_course(-10.0, 400.0, 0.0, 0.0, 390.0));
+    let mut obs = vec![0.0; layout.n_inputs()];
+    for (j, joint) in spec.joints.iter().enumerate() {
+        let k = layout
+            .inputs
+            .iter()
+            .position(|l| l.group == IoGroup::Joint && l.name == "angle" && l.target == Some(joint.id))
+            .unwrap();
+        let mut ep = Episode::new(&b, &c, &playground(60.0));
+        let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+        for t in 0..600 {
+            ep.step(&[1.0]);
+            ep.observe(&mut obs);
+            let angle = ep.joint_angles()[j];
+            if angle.abs() <= 6.0 {
+                assert_eq!(obs[k], wide.normalize(angle), "joint {j}, tick {t}: within the limits it is the angle");
+            }
+            assert!(obs[k].abs() <= 1.0, "joint {j}, tick {t}: {} at {angle} rad", obs[k]);
+            let turns = (wide.target(obs[k]) - angle) / std::f32::consts::TAU;
+            assert!((turns - turns.round()).abs() < 1e-3, "joint {j}, tick {t}: {} is not {angle} rad", obs[k]);
+            if t >= 540 {
+                (lo, hi) = (lo.min(obs[k]), hi.max(obs[k]));
+            }
+        }
+        assert!(ep.joint_angles()[j].abs() > 30.0, "joint {j} has turned many times: {}", ep.joint_angles()[j]);
+        assert!(hi - lo > 0.5, "joint {j}: the input still follows the wheel: {lo}..{hi}");
+    }
 }

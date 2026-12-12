@@ -83,8 +83,34 @@ export function openRunInArena(run: RunDetail): void {
   trainArena.resetArenaForRun(run, courseChoiceFor(run));
 }
 
+/** The saved courses of `before` that are different in `after`, or no longer there. */
+export function changedCourses(before: readonly CourseSpec[], after: readonly CourseSpec[]): string[] {
+  const now = new Map(after.map((c) => [c.id, c]));
+  return before
+    .filter((c) => {
+      const n = now.get(c.id);
+      return !n || (n !== c && JSON.stringify(n) !== JSON.stringify(c));
+    })
+    .map((c) => c.id);
+}
+
+/**
+ * Saved courses were edited or deleted. Every replay on them shows the
+ * course as it was: forget those, clear "Try them all" if it tried one of
+ * them, and play the attempt on screen again if it is on one of them.
+ */
+function forgetCourses(ids: string[]): void {
+  for (const id of ids) {
+    trainArena.replayClient().forgetCourse(id);
+    batchClient?.forgetCourse(id);
+  }
+  if (useTryAll.getState().batch?.rows.some((r) => ids.includes(r.courseId))) cancelBatch();
+  const shown = trainArena.useArena.getState().course;
+  if (shown?.kind === "library" && ids.includes(shown.id)) trainArena.requestReplay();
+}
+
 let started = false;
-/** Keep the arena on the chosen course when the choice changes by other means (an editor, a deleted course). */
+/** Keep the arena on the chosen course when the choice changes by other means (an editor, a deleted course), and when that course is edited. */
 export function startCourseSync(): void {
   if (started) return;
   started = true;
@@ -92,7 +118,11 @@ export function startCourseSync(): void {
     if (s.courseId !== p.courseId) applyCourse();
   });
   useApp.subscribe((s, p) => {
-    if (s.courses !== p.courses) applyCourse();
+    if (s.courses !== p.courses) {
+      const changed = changedCourses(p.courses, s.courses);
+      if (changed.length) forgetCourses(changed);
+      applyCourse();
+    }
     // An attempt asked for before the socket was open: ask again once it is.
     if (s.wsStatus === "open" && p.wsStatus !== "open" && trainArena.useArena.getState().error && trainStore.getState().run) trainArena.requestReplay();
   });

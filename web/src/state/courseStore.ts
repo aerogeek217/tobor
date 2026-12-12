@@ -2,7 +2,7 @@
 import { create } from "zustand";
 import type { CourseSpec, Issue } from "../api/types";
 import { docSlice, type DocSlice } from "./docStore";
-import { emptyCourse, type StampKind, type StampParams } from "../model/course";
+import { emptyCourse, samePointsExcept, type StampKind, type StampParams } from "../model/course";
 import { newCourseId } from "../model/robot";
 import type { MotionKind, MoverShapeKind } from "../model/movers";
 import { makeViewport, type Viewport } from "../render/viewport";
@@ -68,6 +68,17 @@ useCourseEditor.subscribe((s, prev) => {
   if (s.history.present !== prev.history.present && s.serverIssues.length && s.serverIssues === prev.serverIssues) {
     useCourseEditor.setState({ serverIssues: [] });
   }
+});
+
+// A point selection is places in the terrain's lines ("line:index"), so it
+// holds only while each place is the same point. Moving the selected points
+// keeps that. Any other change to the terrain (a stroke, the eraser, a stamp,
+// undo, redo, going back to the saved version) can put another point in a
+// selected place, and Delete would then remove that one: drop the selection.
+useCourseEditor.subscribe((s, prev) => {
+  const [terrain, before] = [s.history.present.terrain, prev.history.present.terrain];
+  if (terrain === before || !s.selection.length || s.selection !== prev.selection) return;
+  if (!samePointsExcept(before, terrain, new Set(s.selection))) useCourseEditor.setState({ selection: [] });
 });
 
 /**

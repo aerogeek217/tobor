@@ -248,6 +248,7 @@ impl Episode {
             let speed = (w.angvel(info.b) - w.angvel(info.a)) / ANGULAR_SPEED_REF;
             match info.limits {
                 Some((lo, hi)) => {
+                    let ang = if info.turns_freely { within_turns(ang, lo, hi) } else { ang };
                     push(tobor_model::AngleLimits { min: lo, max: hi }.normalize(ang));
                 }
                 None => {
@@ -648,6 +649,19 @@ const MOTOR_RESPONSE_ALPHA: f32 = {
 };
 
 #[inline]
+/// `angle` less whole turns so that it lies within `lo..=hi`, limits that
+/// span a full turn or more; unchanged if it already does.
+fn within_turns(angle: f32, lo: f32, hi: f32) -> f32 {
+    const TAU: f32 = std::f32::consts::TAU;
+    if angle > hi {
+        angle - TAU * ((angle - hi) / TAU).ceil()
+    } else if angle < lo {
+        angle + TAU * ((lo - angle) / TAU).ceil()
+    } else {
+        angle
+    }
+}
+
 fn clamp_action(a: f32) -> f32 {
     if a.is_finite() { a.clamp(-1.0, 1.0) } else { 0.0 }
 }

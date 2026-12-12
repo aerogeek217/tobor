@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assignKeys, PlaygroundSession } from "./playground";
+import { assignKeys, MODE_KEY, PlaygroundSession } from "./playground";
 import { WsClient, type SocketLike } from "./wsClient";
 import { encodeTrajectory } from "./trajectory";
 import { ioLayout } from "../model/layout";
@@ -87,6 +87,9 @@ describe("PlaygroundSession against a mock server", () => {
     expect(s.state).toBe("stopped");
     sock.frame(obs, [0, 0]);
     expect(s.frameCount).toBe(1); // frames after stop are ignored
+    // The last frame is not a live reading any more.
+    expect(s.readings()).toBeNull();
+    expect(s.sensorReadings().size).toBe(0);
     s.dispose();
   });
 
@@ -120,8 +123,53 @@ describe("PlaygroundSession against a mock server", () => {
     expect(s.state).toBe("running");
   });
 
+  it("ends when the connection drops: the server's playground went with it", () => {
+    const sock = new MockServerSocket();
+    const ws = new WsClient({ url: "ws://x", factory: () => sock });
+    ws.connect();
+    sock.onopen?.({});
+    const s = new PlaygroundSession(ws);
+    let changes = 0;
+    s.subscribe(() => changes++);
+    s.start(presetRobots().find((r) => r.id === "rover")!, presetCourses()[0]);
+    sock.frame(new Array(19).fill(0), [0, 0]);
+    expect(s.state).toBe("running");
+    changes = 0;
+    sock.onclose?.({});
+    expect(s.state).toBe("error");
+    expect(s.error).toBe("The connection to the server was lost. Start again when it is back.");
+    expect(changes).toBe(1);
+    // Nothing is sent or shown as live after that.
+    s.setAction(0, 1);
+    expect(s.flush()).toBe(false);
+    ws.disconnect();
+    s.dispose();
+  });
+
+  it("sends an input again when sending it failed", () => {
+    const sock = new MockServerSocket();
+    const ws = new WsClient({ url: "ws://x", factory: () => sock });
+    ws.connect();
+    sock.onopen?.({});
+    const s = new PlaygroundSession(ws);
+    s.start(presetRobots().find((r) => r.id === "rover")!, presetCourses()[0]);
+    s.setAction(0, 1);
+    sock.readyState = 0; // not open at this moment
+    expect(s.flush()).toBe(false);
+    sock.readyState = 1;
+    expect(s.flush()).toBe(true);
+    expect(sock.received.at(-1)).toEqual({ type: "playground_input", actions: [1, 0] });
+    s.dispose();
+  });
+
   it("assigns distinct key pairs", () => {
     const keys = assignKeys(6).flatMap((k) => [k.plus, k.minus]);
     expect(new Set(keys).size).toBe(12);
+  });
+
+  it("never drives a joint with T, the key that leaves Test drive", () => {
+    const keys = assignKeys(48).flatMap((k) => [k.plus, k.minus]);
+    expect(keys).not.toContain(MODE_KEY);
+    expect(MODE_KEY).toBe("t");
   });
 });

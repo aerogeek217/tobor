@@ -3,11 +3,13 @@
 // Framework-free so it can be unit-tested with a fake socket.
 import type { ClientMsg, CourseSpec, IoLayout, Issue, RobotSpec, ServerMsg } from "./types";
 import type { Trajectory } from "./trajectory";
+import type { WsStatus } from "./wsClient";
 
 export interface PlaygroundTransport {
   send(msg: ClientMsg): boolean;
   on<T extends ServerMsg["type"]>(type: T, fn: (m: Extract<ServerMsg, { type: T }>) => void): () => void;
   onBinary(fn: (t: Trajectory) => void): () => void;
+  onStatus(fn: (s: WsStatus) => void): () => void;
 }
 
 export type PlaygroundState = "idle" | "starting" | "running" | "stopped" | "error";
@@ -76,6 +78,15 @@ export class PlaygroundSession {
         this.frameCount++;
         for (const fn of this.frameListeners) fn();
       }),
+      // The server's playground belongs to the connection and ends with it:
+      // no more frames will come, and a new connection has none running.
+      transport.onStatus((status) => {
+        if (status === "open" || (this.state !== "starting" && this.state !== "running")) return;
+        this.state = "error";
+        this.error = "The connection to the server was lost. Start again when it is back.";
+        this.issues = [];
+        this.emit();
+      }),
     );
   }
 
@@ -136,8 +147,10 @@ export class PlaygroundSession {
     if (this.state !== "running") return false;
     const json = JSON.stringify(this.actions);
     if (json === this.sentActions) return false;
+    // Only what was sent counts as sent: a failed send is tried again.
+    if (!this.t.send({ type: "playground_input", actions: this.actions.slice() })) return false;
     this.sentActions = json;
-    return this.t.send({ type: "playground_input", actions: this.actions.slice() });
+    return true;
   }
 
   /**
@@ -152,9 +165,12 @@ export class PlaygroundSession {
     return this.frame.movers(0, 0);
   }
 
-  /** Observation vector and applied actions from the latest frame's extra block. */
+  /**
+   * Observation vector and applied actions from the latest frame's extra
+   * block, while the session runs (its last frame is kept after it ends).
+   */
   readings(): { observations: Float32Array; actions: Float32Array } | null {
-    if (!this.frame || !this.layout) return null;
+    if (this.state !== "running" || !this.frame || !this.layout) return null;
     const extra = this.frame.extra(0, 0);
     const n = this.layout.inputs.length;
     return { observations: extra.subarray(0, n), actions: extra.subarray(n, n + this.layout.outputs.length) };
@@ -174,11 +190,13 @@ export class PlaygroundSession {
   }
 }
 
+/** The key that switches between Design and Test drive: never a drive key. */
+export const MODE_KEY = "t";
+
 /** Keyboard pairs (+, −) for driven joints, in output order. */
 const KEY_PAIRS: Array<[string, string]> = [
   ["e", "d"],
   ["r", "f"],
-  ["t", "g"],
   ["y", "h"],
   ["u", "j"],
   ["i", "k"],

@@ -726,3 +726,44 @@ fn bad_mover_definitions_are_rejected() {
     }
     let _ = AngleLimits { min: -1.0, max: 1.0 };
 }
+
+#[test]
+fn a_small_weight_hinged_far_from_its_pivot_swings_and_stays_finite() {
+    // A wrecking ball on a long, weightless rod, released level: its own
+    // inertia is thousands of times smaller than that of its mass about
+    // the pivot, so the point constraint is far stiffer across the rod
+    // than along it, and that direction turns with the rod. An effective
+    // mass taken once per step made the whole world non-finite within
+    // half a second.
+    let t = flat();
+    for (r, arm) in [(0.05f32, 3.0f32), (0.05, 8.0), (0.02, 3.0), (0.3, 3.0), (0.01, 20.0), (0.01, 100.0)] {
+        let pivot = v(0.0, arm + 1.0);
+        let weight = mover(
+            circle(arm, pivot.y, r),
+            MoverMotion::Hinge {
+                pivot,
+                density: 40.0,
+                limits: None,
+                damping: 0.0,
+            },
+        );
+        let mut w = world(&[parked()], &[weight], &t);
+        let (mut lowest, mut highest, mut leftmost) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY);
+        // Two periods of a pendulum of this length (released level: 1.18 ×
+        // the small-swing period).
+        let ticks = (2.0 * 1.18 * std::f32::consts::TAU * (arm / 9.81).sqrt() * 60.0) as u64;
+        for k in 0..ticks {
+            run(&mut w, k, 1);
+            assert!(w.is_finite(), "radius {r}, arm {arm}: not finite at tick {k}");
+            let c = w.mover_center(0);
+            let d = (c - pivot).length();
+            assert!((d - arm).abs() < 0.01 * arm, "radius {r}, arm {arm}: {d} m from the pivot at tick {k}");
+            lowest = lowest.min(c.y);
+            highest = highest.max(c.y);
+            leftmost = leftmost.min(c.x);
+        }
+        assert!(lowest < pivot.y - 0.99 * arm, "radius {r}, arm {arm}: swung down to {lowest}");
+        assert!(leftmost < -0.9 * arm, "radius {r}, arm {arm}: and up the other side to x = {leftmost}");
+        assert!(highest < pivot.y + 0.01 * arm, "radius {r}, arm {arm}: no higher than it was let go: {highest}");
+    }
+}

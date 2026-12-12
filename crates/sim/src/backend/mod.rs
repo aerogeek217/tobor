@@ -3,9 +3,10 @@
 //!
 //! - `RobotProto::new(spec, parts, joints)`: the physics prototype of a robot
 //!   (built once per blueprint);
-//! - `CourseProto::new(canonical_course)` and `CourseProto::cast_ray(origin,
-//!   dir, range) -> Option<f32>` against the thick terrain (solid: 0 when the
-//!   origin is inside);
+//! - `CourseProto::new(canonical_course) -> Option<CourseProto>` (`None`
+//!   if the terrain has no segment of non-zero length) and
+//!   `CourseProto::cast_ray(origin, dir, range) -> Option<f32>` against the
+//!   thick terrain (solid: 0 when the origin is inside);
 //! - `World::new(robot, course, offset, friction, torque_scale, target)`: a
 //!   world in the rest pose translated by `offset`, with per-part friction
 //!   overrides and per-joint torque multipliers already drawn by the shared

@@ -224,6 +224,44 @@ pub(crate) struct JointStatic {
     /// centred on the anchor does not move at all).
     pub reach_a: f32,
     pub reach_b: f32,
+    /// See [`far_anchor`].
+    pub far_anchor: bool,
+}
+
+/// How many times larger a point constraint's effective mass may be across
+/// its anchors than along them before the solver stops treating it as
+/// constant over a step (see [`far_anchor`]). A limb hinged at its end is
+/// at about 3, a ball hinged on its rim at 2.
+pub(crate) const FAR_ANCHOR: f32 = 8.0;
+
+/// True if a hinge is far from the centre of mass of a body with little
+/// rotational inertia of its own (a small weight on a long rod): `la`, `lb`
+/// are the anchor relative to each body's centre of mass, the rest inverse
+/// masses and inertias (zero for a fixed body or the world).
+///
+/// Such a point constraint is much stiffer across the rod than along it,
+/// by `1 + (ia·|la|² + ib·|lb|²) / (ma + mb)` at most, and that direction
+/// turns with the rod. An effective mass taken at the start of a step is
+/// then wrong within it by about the angle turned × that ratio, and the
+/// solver, which corrects the velocity error by it every sub-step, feeds
+/// the error instead of removing it. For these hinges it is recomputed
+/// every sub-step; for all others the step-start one is kept.
+pub(crate) fn far_anchor(ma: f32, ia: f32, mb: f32, ib: f32, la: Vec2, lb: Vec2) -> bool {
+    ia * la.length_squared() + ib * lb.length_squared() > FAR_ANCHOR * (ma + mb)
+}
+
+/// The largest that ratio is allowed to get: a body's rotational inertia
+/// is taken to be at least its mass × (distance to each of its hinges)² /
+/// this. Past about 10⁶ single precision cannot hold both directions of
+/// the effective mass; at 10⁴ the floor changes the body's inertia about
+/// that hinge by at most a hundredth of a percent. A ball reaches it with
+/// a hinge 70 radii away.
+pub(crate) const MAX_ANCHOR_RATIO: f32 = 1.0e4;
+
+/// The rotational inertia to use for a body of `mass` and `inertia` with a
+/// hinge `l` from its centre of mass (see [`MAX_ANCHOR_RATIO`]).
+pub(crate) fn hinged_inertia(mass: f32, inertia: f32, l: Vec2) -> f32 {
+    inertia.max(mass * l.length_squared() / MAX_ANCHOR_RATIO)
 }
 
 /// An immutable robot prototype. Build once, share behind an `Arc`, and
@@ -341,6 +379,18 @@ impl RobotModel {
             });
         }
 
+        for j in joints {
+            if j.a < out.len() && j.b < out.len() && finite(j.anchor) {
+                for i in [j.a, j.b] {
+                    let b = &mut out[i];
+                    if b.inv_inertia > 0.0 {
+                        b.inertia = hinged_inertia(b.mass, b.inertia, j.anchor - b.local_com);
+                        b.inv_inertia = 1.0 / b.inertia;
+                    }
+                }
+            }
+        }
+
         let mut js = Vec::with_capacity(joints.len());
         for (i, j) in joints.iter().enumerate() {
             let ok = j.a < bodies.len()
@@ -356,20 +406,23 @@ impl RobotModel {
                 return Err(ModelError::BadJoint(i));
             }
             let (lo, hi) = j.limits.unwrap_or((0.0, 0.0));
+            let (ba, bb) = (&out[j.a], &out[j.b]);
+            let (la, lb) = (j.anchor - ba.local_com, j.anchor - bb.local_com);
             js.push(JointStatic {
                 def: *j,
                 a: j.a,
                 b: j.b,
-                la: j.anchor - out[j.a].local_com,
-                lb: j.anchor - out[j.b].local_com,
+                la,
+                lb,
                 lo,
                 hi,
                 has_limit: j.limits.is_some(),
                 k: j.stiffness,
                 c: j.damping,
                 has_spring: j.stiffness > 0.0 || j.damping > 0.0,
-                reach_a: reach(&out[j.a], j.anchor - out[j.a].local_com),
-                reach_b: reach(&out[j.b], j.anchor - out[j.b].local_com),
+                reach_a: reach(ba, la),
+                reach_b: reach(bb, lb),
+                far_anchor: far_anchor(ba.inv_mass, ba.inv_inertia, bb.inv_mass, bb.inv_inertia, la, lb),
             });
         }
         let order = solve_order(&js);

@@ -82,6 +82,17 @@ export function useCourseController() {
   const [status, setStatus] = useState<string | null>(null);
   const [, bump] = useState(0);
 
+  /**
+   * The drag in progress. Every drag holds a gesture open in the store and is
+   * over as soon as that gesture is: Escape cancels it, and undo, redo, revert
+   * and loading a document end it. What the pointer does after that is no
+   * longer part of the drag.
+   */
+  const dragging = (): Drag | null => {
+    if (drag.current && st().history.gestureBase === null) drag.current = null;
+    return drag.current;
+  };
+
   const snapP = (p: Vec2) => (st().snap ? snapV(p, st().snapStep) : tidyV(p));
   const snapX = (p: Vec2) => (st().snap ? { x: snapTo(p.x, st().snapStep), y: p.y } : p);
 
@@ -161,6 +172,7 @@ export function useCourseController() {
       }
       switch (s.tool) {
         case "draw":
+          s.beginGesture();
           drag.current = { kind: "stroke", pts: [tidyV(world)] };
           break;
         case "line": {
@@ -202,6 +214,7 @@ export function useCourseController() {
             drag.current = { kind: "points", start: seg.point, refs: [ref], moved: true };
             return;
           }
+          s.beginGesture();
           drag.current = { kind: "marquee", start: world, cur: world, base: event.shiftKey ? s.selection : [] };
           if (!event.shiftKey) s.set({ selection: [] });
           break;
@@ -234,7 +247,7 @@ export function useCourseController() {
       const s = st();
       const c = doc();
       const px = 1 / s.view.scale;
-      const d = drag.current;
+      const d = dragging();
       if (!d) {
         // Hover feedback.
         const mh = s.tool === "edit" || s.tool === "mover" ? moverHandleAt(c, s.moverSelection, s.view, screen) : null;
@@ -321,32 +334,21 @@ export function useCourseController() {
 
     const up = () => {
       const s = st();
-      const d = drag.current;
+      const d = dragging();
       drag.current = null;
       if (!d) return;
-      switch (d.kind) {
-        case "stroke": {
-          if (d.pts.length < 2) {
-            setStatus("Drag to draw ground.");
-            return;
-          }
+      if (d.kind === "stroke") {
+        if (d.pts.length < 2) {
+          setStatus("Drag to draw ground.");
+        } else {
           const simplified = rdp(d.pts, 1.5 / s.view.scale);
           const before = doc().terrain.length;
           const { course, line } = C.addStroke(doc(), simplified, 10 / s.view.scale);
           s.apply(() => course);
           setStatus(`${line < before ? "Extended line" : "New line"}: ${simplified.length} points, simplified from ${d.pts.length}.`);
-          break;
         }
-        case "points":
-        case "flag":
-        case "radius":
-        case "erase":
-        case "mover":
-          s.endGesture();
-          break;
-        case "marquee":
-          break;
       }
+      s.endGesture();
     };
 
     return {
@@ -371,7 +373,7 @@ export function useCourseController() {
     ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
-    const d = drag.current;
+    const d = dragging();
     const cw = cursorWorld.current;
 
     if (d?.kind === "stroke" && d.pts.length > 1) {

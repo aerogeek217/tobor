@@ -23,6 +23,9 @@ export interface EditorIssue extends Issue {
 const finite = (n: number) => Number.isFinite(n);
 const inRange = (n: number, lo: number, hi: number) => finite(n) && n >= lo && n <= hi;
 const finiteV = (p: Vec2) => finite(p.x) && finite(p.y);
+/** A position in robot design space: a part's, a hinge's or a rangefinder's. */
+const inRobotExtent = (p: Vec2) =>
+  finiteV(p) && Math.abs(p.x) <= L.MAX_ROBOT_EXTENT && Math.abs(p.y) <= L.MAX_ROBOT_EXTENT;
 const TAU = Math.PI * 2;
 
 class Report {
@@ -52,9 +55,7 @@ export function validateRobot(robot: RobotSpec, opts: { hints?: boolean } = {}):
     if (partIds.has(p.id)) r.error(t, `Duplicate part id ${p.id}.`);
     partIds.add(p.id);
     const pts = p.shape.type === "capsule" ? [p.shape.a, p.shape.b] : [p.shape.center];
-    if (pts.some((q) => !finiteV(q) || Math.abs(q.x) > L.MAX_ROBOT_EXTENT || Math.abs(q.y) > L.MAX_ROBOT_EXTENT)) {
-      r.error(t, "Part position is out of range.");
-    }
+    if (pts.some((q) => !inRobotExtent(q))) r.error(t, "Part position is out of range.");
     if (!inRange(p.shape.radius, L.MIN_RADIUS, L.MAX_RADIUS)) {
       r.error(t, `Radius must be between ${L.MIN_RADIUS} and ${L.MAX_RADIUS} m.`);
     }
@@ -72,7 +73,7 @@ export function validateRobot(robot: RobotSpec, opts: { hints?: boolean } = {}):
     jointIds.add(j.id);
     if (j.a === j.b) r.error(t, "A joint must connect two different parts.");
     if (!partIds.has(j.a) || !partIds.has(j.b)) r.error(t, "The joint refers to a part that does not exist.");
-    if (!finiteV(j.anchor)) r.error(t, "Joint anchor is not a valid position.");
+    if (!inRobotExtent(j.anchor)) r.error(t, "Joint anchor is not a valid position.");
     if (j.limits) {
       const { min, max } = j.limits;
       const span = max - min;
@@ -102,7 +103,7 @@ export function validateRobot(robot: RobotSpec, opts: { hints?: boolean } = {}):
     sensorIds.add(s.id);
     if (!partIds.has(s.part)) r.error(t, "The sensor is attached to a part that does not exist.");
     if (s.type === "rangefinder") {
-      if (!finiteV(s.origin) || !finite(s.angle)) r.error(t, "Rangefinder position or direction is not valid.");
+      if (!inRobotExtent(s.origin) || !finite(s.angle)) r.error(t, "Rangefinder position or direction is not valid.");
       if (!(s.range > 0 && inRange(s.range, 0, L.MAX_RANGE))) {
         r.error(t, `Rangefinder range must be above 0 and at most ${L.MAX_RANGE} m.`);
       }
@@ -171,6 +172,10 @@ export function validateCourse(course: CourseSpec): EditorIssue[] {
   }
   if (!inExtent(course.start) || !inExtent(course.goal)) r.error(t, "The start or goal is out of range.");
   else if (dist(course.start, course.goal) < 0.5) r.error(t, "The start and goal are too close together.");
+  else if (dist(course.start, course.goal) - course.goal_radius < 0.5) {
+    // The goal is a disc: a robot that starts in it has arrived.
+    r.error(t, "The start is inside the goal or within 0.5 m of it.");
+  }
   if (!inRange(course.goal_radius, 0.05, 10)) r.error(t, "Goal radius must be between 0.05 and 10 m.");
 
   // Moving parts.
@@ -205,9 +210,18 @@ export function validateCourse(course: CourseSpec): EditorIssue[] {
     const densityOk = (d: number) => inRange(d, L.MIN_DENSITY, L.MAX_DENSITY);
     const densityMsg = `${what}: density must be between ${L.MIN_DENSITY} and ${L.MAX_DENSITY} kg/m².`;
     const mo = m.motion;
+    // A part on a pivot goes all the way round it (a hinge with limits is
+    // held to the same): the circle its farthest point draws has to be in range.
+    const sweepsInExtent = (pivot: Vec2) => {
+      const reach = Math.max(0, ...pts.filter(finiteV).map((q) => dist(q, pivot)));
+      return Math.abs(pivot.x) + reach <= L.MAX_COURSE_EXTENT && Math.abs(pivot.y) + reach <= L.MAX_COURSE_EXTENT;
+    };
     switch (mo.type) {
       case "slide": {
-        if (!finiteV(mo.travel) || !inExtent({ x: pts[0].x + mo.travel.x, y: pts[0].y + mo.travel.y })) err(`${what}: where it travels to is out of range.`);
+        const { travel } = mo;
+        if (!finiteV(travel) || pts.some((q) => finiteV(q) && !inExtent({ x: q.x + travel.x, y: q.y + travel.y }))) {
+          err(`${what}: where it travels to is out of range.`);
+        }
         if (!inRange(mo.period, L.MIN_SLIDE_PERIOD, L.MAX_SLIDE_PERIOD)) {
           err(`${what}: the time there and back must be between ${L.MIN_SLIDE_PERIOD} and ${L.MAX_SLIDE_PERIOD} s.`);
         } else if (finiteV(mo.travel) && (Math.PI * Math.hypot(mo.travel.x, mo.travel.y)) / mo.period > L.MAX_SLIDE_SPEED) {
@@ -217,10 +231,12 @@ export function validateCourse(course: CourseSpec): EditorIssue[] {
       }
       case "turn":
         if (!inExtent(mo.pivot)) err(`${what}: its pivot is out of range.`);
+        else if (!sweepsInExtent(mo.pivot)) err(`${what}: where it turns to is out of range.`);
         if (!inRange(mo.speed, -L.MAX_TURN_SPEED, L.MAX_TURN_SPEED)) err(`${what}: it may turn at most ${L.MAX_TURN_SPEED} rad/s either way.`);
         break;
       case "hinge": {
         if (!inExtent(mo.pivot)) err(`${what}: its pivot is out of range.`);
+        else if (!sweepsInExtent(mo.pivot)) err(`${what}: where it swings to is out of range.`);
         if (!densityOk(mo.density)) err(densityMsg);
         if (mo.limits) {
           const { min, max } = mo.limits;

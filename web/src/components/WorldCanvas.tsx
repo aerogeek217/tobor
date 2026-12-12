@@ -33,9 +33,13 @@ interface Props {
   children?: ReactNode;
 }
 
+/** True while the keyboard belongs to a field, so key shortcuts must leave it alone. */
 const isTyping = () => {
   const el = document.activeElement as HTMLElement | null;
-  return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable);
+  if (!el) return false;
+  // A slider keeps the focus after it is dragged but takes no typing.
+  if (el.tagName === "INPUT") return (el as HTMLInputElement).type !== "range";
+  return el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable;
 };
 
 export function WorldCanvas({ view, onView, draw, handlers, subscribe, continuous, cursor, children }: Props) {

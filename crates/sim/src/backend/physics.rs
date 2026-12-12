@@ -88,16 +88,17 @@ pub(crate) struct CourseProto {
 }
 
 impl CourseProto {
-    /// `canon` must have at least one segment of non-zero length (checked by
-    /// the caller) and be valid (so its moving parts are).
-    pub fn new(canon: &CourseSpec) -> Self {
-        let t = tp::spec::terrain(canon, TERRAIN_RADIUS).expect("validated course has terrain");
+    /// `None` if the terrain has no segment of non-zero length (points
+    /// closer than the engine's merging distance are one point). `canon`
+    /// must be valid (so its moving parts are).
+    pub fn new(canon: &CourseSpec) -> Option<Self> {
+        let t = tp::spec::terrain(canon, TERRAIN_RADIUS).ok()?;
         let movers = (!canon.movers.is_empty())
             .then(|| Arc::new(tp::spec::movers(canon).expect("validated course has valid moving parts")));
-        CourseProto {
+        Some(CourseProto {
             terrain: Arc::new(t),
             movers,
-        }
+        })
     }
 
     #[inline]

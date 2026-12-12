@@ -135,9 +135,8 @@ pub(crate) struct CourseProto {
 }
 
 impl CourseProto {
-    /// `canon` must have at least one segment of non-zero length (checked by
-    /// the caller).
-    pub fn new(canon: &CourseSpec) -> Self {
+    /// `None` if the terrain has no segment of non-zero length.
+    pub fn new(canon: &CourseSpec) -> Option<Self> {
         // Every segment becomes a capsule of radius TERRAIN_RADIUS, all in one
         // compound shape.
         let mut pieces = Vec::new();
@@ -151,6 +150,9 @@ impl CourseProto {
                 pieces.push((Pose::from_translation(mid), SharedShape::capsule(a - mid, b - mid, TERRAIN_RADIUS)));
             }
         }
+        if pieces.is_empty() {
+            return None;
+        }
         let shape = SharedShape::compound(pieces);
         let terrain = ColliderBuilder::new(shape.clone())
             .friction(1.0)
@@ -160,7 +162,7 @@ impl CourseProto {
             .collision_groups(TERRAIN_GROUPS)
             .user_data(u128::MAX)
             .build();
-        CourseProto { terrain, shape }
+        Some(CourseProto { terrain, shape })
     }
 
     #[inline]

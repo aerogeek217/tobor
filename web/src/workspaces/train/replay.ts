@@ -6,6 +6,8 @@ import type { Trajectory } from "../../api/trajectory";
 
 export interface Replay {
   key: string;
+  /** `courseKey` of the course it was asked for on. */
+  course: string;
   header: ReplayHeader;
   traj: Trajectory;
   /** Bytes held by the trajectory data. */
@@ -90,6 +92,15 @@ export class ReplayCache {
   clear(): void {
     this.map.clear();
     this.total = 0;
+  }
+
+  /** Drop every replay on the course with this `courseKey`. */
+  dropCourse(course: string): void {
+    for (const [k, v] of this.map) {
+      if (v.course !== course) continue;
+      this.map.delete(k);
+      this.total -= v.bytes;
+    }
   }
 
   keys(): string[] {
@@ -189,6 +200,26 @@ export class ReplayClient {
   }
 
   /**
+   * A saved course was changed or deleted. Its replays show the course as it
+   * was (a replay carries its course), and they are cached under the course's
+   * id: drop them, and neither keep nor deliver an answer already on its way.
+   * Whoever waits for such an answer is told it failed.
+   */
+  forgetCourse(id: string): void {
+    const course = courseKey({ type: "library", id });
+    this.cache.dropCourse(course);
+    for (const [requestId, p] of this.pending) {
+      if (courseKey(p.params.course) !== course) continue;
+      this.pending.delete(requestId);
+      if (p.header) this.byReplayId.delete(p.header.replay_id);
+      if (requestId === this.current) {
+        this.current = 0;
+        this.emit({ ok: false, error: "The course was changed.", requestId });
+      }
+    }
+  }
+
+  /**
    * Request a replay. Served from the cache when the generation is known and
    * cached (returns the cached replay synchronously in that case).
    */
@@ -260,6 +291,7 @@ export class ReplayClient {
     }
     const replay: Replay = {
       key: replayKey(p.params.runId, h.generation, p.params.course, p.params.who),
+      course: courseKey(p.params.course),
       header: h,
       traj,
       bytes: traj.data.byteLength,

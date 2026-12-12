@@ -76,12 +76,27 @@ struct PairCache {
     ri: f32,
 }
 
+/// Inverse of the 2×2 effective mass matrix of a point constraint between
+/// the world and a body whose anchor is `r` from its centre of mass:
+/// `[i11, i12, i22]`.
+#[inline(always)]
+fn pin_kinv(inv: InvMass, r: Vec2) -> [f32; 3] {
+    let k11 = inv.m + r.y * r.y * inv.i;
+    let k12 = -r.y * r.x * inv.i;
+    let k22 = inv.m + r.x * r.x * inv.i;
+    let det = k11 * k22 - k12 * k12;
+    let id = if det != 0.0 { 1.0 / det } else { 0.0 };
+    [id * k22, -id * k12, id * k11]
+}
+
 /// Hinge state (world = body `a`, the mover = body `b`).
 #[derive(Clone, Copy, Debug, Default)]
 struct Pin {
     r0: Vec2,
     r: Vec2,
     dc: Vec2,
+    /// Inverse effective mass of the point constraint, as for a joint
+    /// (`JointDyn::kinv`): from `r0`, or from `r` for a far pivot.
     kinv: [f32; 3],
     axial_mass: f32,
     damp_ms: f32,
@@ -598,13 +613,7 @@ impl MoverWorld {
             pin.r = pin.r0;
             pin.dc = p.c - pivot;
             pin.axial_mass = if inv.i > 0.0 { 1.0 / inv.i } else { 0.0 };
-            let r = pin.r0;
-            let k11 = inv.m + r.y * r.y * inv.i;
-            let k12 = -r.y * r.x * inv.i;
-            let k22 = inv.m + r.x * r.x * inv.i;
-            let det = k11 * k22 - k12 * k12;
-            let id = if det != 0.0 { 1.0 / det } else { 0.0 };
-            pin.kinv = [id * k22, -id * k12, id * k11];
+            pin.kinv = pin_kinv(inv, pin.r0);
             pin.damp_ms = 0.0;
             pin.damp_is = 0.0;
             if ms.damping > 0.0 && pin.axial_mass > 0.0 {
@@ -874,6 +883,9 @@ impl MoverWorld {
                 let pin = &mut self.pins[k];
                 pin.angle += h * w;
                 pin.r = self.delta[k].dq.rotate(pin.r0);
+                if self.set.movers[k].far_pin {
+                    pin.kinv = pin_kinv(self.inv[k], pin.r);
+                }
             }
         }
     }

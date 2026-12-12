@@ -45,6 +45,10 @@ pub(crate) struct JointInfo {
     /// or more (Rapier measures angles modulo a full turn, so such joints
     /// are left free; both backends follow the same rule).
     pub physics_limits: Option<(f32, f32)>,
+    /// The joint has limits that are not enforced and nothing else ties it
+    /// to its rest angle (a spin motor, or no spring): it can turn any
+    /// number of times, and how many means nothing.
+    pub turns_freely: bool,
     pub motor: MotorKind,
     /// Passive spring stiffness and damping (0 for driven joints).
     pub stiffness: f32,
@@ -161,6 +165,13 @@ impl RobotBlueprint {
                 anchor: j.anchor,
                 limits,
                 physics_limits,
+                turns_freely: limits.is_some()
+                    && physics_limits.is_none()
+                    && match motor {
+                        MotorKind::Servo { .. } => false,
+                        MotorKind::Spin { .. } => true,
+                        MotorKind::Passive => stiffness == 0.0,
+                    },
                 motor,
                 stiffness,
                 damping,
@@ -293,19 +304,16 @@ impl CourseBlueprint {
         let canon = if mirrored { spec.mirrored() } else { spec.clone() };
 
         // Every segment of non-zero length becomes a thick capsule (see the
-        // crate docs); a course needs at least one.
-        let any_segment = canon
-            .terrain
-            .iter()
-            .any(|pl| pl.points.windows(2).any(|w| w[0].distance(w[1]) >= 1e-5));
-        if !any_segment {
+        // crate docs); a course needs at least one. The backend, which
+        // builds them, says whether there is one: it merges points that are
+        // too close together, and not only neighbours.
+        let Some(terrain) = backend::CourseProto::new(&canon) else {
             return Err(SimError::InvalidCourse(vec![tobor_model::Issue {
                 severity: tobor_model::Severity::Error,
                 target: tobor_model::IssueTarget::Course,
                 message: "The terrain has no segment of non-zero length.".into(),
             }]));
-        }
-        let terrain = backend::CourseProto::new(&canon);
+        };
 
         Ok(Self {
             data: Arc::new(CourseData {
