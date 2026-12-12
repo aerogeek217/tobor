@@ -67,10 +67,11 @@ body {
   background: transparent;
   font: 500 12px var(--mono);
 }
-/* The training group, after the robot and its pencil: Train / Train more in
-   the accent, or the state with Pause and Stop (quiet); another robot that
-   trains, dashed, a click going to it; an error from a button, in red. It
-   keeps its width: the robot's name is what gives way. */
+/* The training group, after the robot and its pencil: first the main
+   button, Train in the accent (Pause, quiet, while it trains), one fixed
+   width so it never moves; then Stop (quiet), the state, another robot that
+   trains (dashed, a click going to it) and an error from a button, in red.
+   It keeps its width: the robot's name is what gives way. */
 .train-group {
   flex: none;
   display: flex;
@@ -125,8 +126,17 @@ body {
   gap: 7px;
 }
 .pill.tg-btn svg {
+  flex: none;
   width: 14px;
   height: 14px;
+}
+/* Wide enough for its longest label ("Stopping…"), so Train, Pause and the
+   busy words all fit the same width. */
+.pill.tg-main {
+  width: 128px;
+  padding: 0 10px;
+  justify-content: center;
+  overflow: hidden;
 }
 .tg-err {
   display: inline-flex;
@@ -896,9 +906,10 @@ body {
     padding: 0;
     justify-content: center;
   }
-  /* The training group: the short state; Pause, Resume and Stop as icons
-     (their names in the tooltips; Train and Train more keep theirs); another
-     robot by its name; an error as "!" (its words in the tooltip). */
+  /* The training group: the short state; the main button (Train or Pause)
+     and Stop as icons, the same 36 px in every state (their names in the
+     tooltips); another robot by its name; an error as "!" (its words in the
+     tooltip). */
   .pill.tg-icon {
     width: 36px;
     padding: 0;

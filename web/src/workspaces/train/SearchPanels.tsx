@@ -1,5 +1,5 @@
 // The body search's own panels: one "Body search" panel (Settings, "stop
-// after N more rounds" and Discard, while the state and Train more, Pause
+// after N more rounds" and Discard, while the state and Train, Pause
 // and Stop are the top row's; the steps of a round, and the bodies as a
 // family tree: who came from whom, which one is training, which one is on
 // screen, the scores; the tree is moved by dragging and zoomed with the
@@ -124,8 +124,8 @@ function SearchStatus({ detail, s }: { detail: SearchDetail; s: SearchInfo }) {
 
 /**
  * The search's own tools: "Settings" in every state; while it is stopped
- * also "stop after N more rounds", which the top row's Train more uses
- * (roundsLimit.ts), and Discard. Train more, Pause and Stop are the top row's.
+ * also "stop after N more rounds", which the top row's Train uses
+ * (roundsLimit.ts), and Discard. Train, Pause and Stop are the top row's.
  */
 function SearchControls({ s, onError }: { s: SearchInfo; onError(e: string | null): void }) {
   const ready = useApp(selectServerReady);
@@ -151,7 +151,7 @@ function SearchControls({ s, onError }: { s: SearchInfo; onError(e: string | nul
   if (s.status !== "stopped") return <SettingsButton />;
   return (
     <>
-      <Tip text="Train more stops by itself after this many more rounds. Empty: it goes on until stopped.">
+      <Tip text="Train stops by itself after this many more rounds. Empty: it goes on until stopped.">
         <label className="rh-rounds">
           stop after
           <input

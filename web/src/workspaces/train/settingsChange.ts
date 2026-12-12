@@ -114,7 +114,7 @@ export interface ChangeHolds {
 /** A brain without a search: from its next generation; a stopped one when training goes on. */
 export function brainChangeHolds(status: RunStatus): ChangeHolds {
   return status === "stopped"
-    ? { line: "Applies when training goes on.", tip: "The brain trains with the new settings from the first generation of its next Train more. Nothing trained is lost." }
+    ? { line: "Applies when training goes on.", tip: "The brain trains with the new settings from the first generation the next time it trains. Nothing trained is lost." }
     : { line: "Applies from the next generation.", tip: "The generation in progress finishes with the settings it began with; the next one uses the new settings. Nothing trained is lost." };
 }
 

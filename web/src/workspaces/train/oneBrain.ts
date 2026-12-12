@@ -7,7 +7,7 @@
 // (measured above unmeasured), then the most generations, then the newest, as
 // the server's own move under the rule. "The robot's training" is its search
 // when it has one, else its brain (`trainingOf`). Also what the app-wide
-// "Body search" switch makes Train and Train more do, and the words of the
+// "Body search" switch makes Train do, and the words of the
 // questions asked before something is deleted.
 import type { RunSummary, SearchInfo } from "../../api/types";
 import type { Question } from "../../state/ask";
@@ -54,12 +54,12 @@ export interface Training {
   search: SearchInfo | null;
   /** The search's state when it has one, else the brain's ("stopped" with neither). */
   status: RunSummary["status"];
-  /** What else trains now and is stopped first by "Train more" (one thing trains at a time). */
+  /** What else trains now and is stopped first by "Train" (one thing trains at a time). */
   otherRun: RunSummary | null;
   otherSearch: SearchInfo | null;
   /** That other thing in words: "Dog's body search", "Rover's brain"; null when nothing else trains. */
   blocker: string | null;
-  /** Whether "Train more" can carry on: a search always can, a brain once it has a saved state. */
+  /** Whether "Train" can carry on: a search always can, a brain once it has a saved state. */
   resumable: boolean;
 }
 
@@ -92,7 +92,7 @@ export function resetOffered(t: Pick<Training, "brain" | "search">): boolean {
 export const searchCanStartFrom = (brain: Pick<RunSummary, "tunes_body">): boolean => !brain.tunes_body;
 
 /**
- * What "Train more" does, with the Body search switch `on`: a robot with a
+ * What "Train" does, with the Body search switch `on`: a robot with a
  * search resumes it, first telling it the switch when it differs
  * ("evolve-and-resume"); a brain without a search asks the body search's
  * settings when the switch is on and a search can start from it
@@ -118,7 +118,7 @@ export function evolveTargets(robotSearch: SearchInfo | null, searches: readonly
 /**
  * Whether turning the switch on asks the body search's settings at once:
  * the robot on screen has a brain without a search that trains or is paused,
- * and a search can start from it. (A stopped brain waits for Train more.)
+ * and a search can start from it. (A stopped brain waits for Train.)
  */
 export function switchOpensSettings(on: boolean, t: Pick<Training, "brain" | "search">): boolean {
   return on && !t.search && !!t.brain && isActive(t.brain) && searchCanStartFrom(t.brain);

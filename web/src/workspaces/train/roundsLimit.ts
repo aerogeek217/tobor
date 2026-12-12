@@ -1,5 +1,5 @@
 // "Stop after N more rounds": a field of Lab's Body search panel that the top
-// row's "Train more" uses when it resumes the search. Kept here so both see
+// row's "Train" uses when it resumes the search. Kept here so both see
 // it; it belongs to one search (another search starts with it empty) and is
 // not remembered between visits.
 import { create } from "zustand";

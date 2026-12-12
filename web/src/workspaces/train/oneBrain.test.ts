@@ -229,7 +229,7 @@ describe("the Body search switch", () => {
     expect(trainMode(false)).toBe("train");
   });
 
-  it("makes Train more ask the search's settings for a brain without a search while on, else resume it", () => {
+  it("makes Train ask the search's settings for a brain without a search while on, else resume it", () => {
     expect(trainMoreStep({ brain, search: null }, true)).toBe("settings");
     expect(trainMoreStep({ brain, search: null }, false)).toBe("resume");
     // A brain that tunes its body cannot start a search: it resumes whatever the switch says.
@@ -239,7 +239,7 @@ describe("the Body search switch", () => {
     expect(trainMoreStep({ brain: tuning, search: null }, true)).toBe("resume");
   });
 
-  it("makes Train more tell a search the switch first when it differs", () => {
+  it("makes Train tell a search the switch first when it differs", () => {
     expect(trainMoreStep({ brain, search: info({ evolving: true }) }, true)).toBe("resume");
     expect(trainMoreStep({ brain, search: info({ evolving: true }) }, false)).toBe("evolve-and-resume");
     expect(trainMoreStep({ brain, search: info({ evolving: false }) }, true)).toBe("evolve-and-resume");

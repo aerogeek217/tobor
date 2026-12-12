@@ -1,9 +1,11 @@
 // The top row's training group, decided from the robot's training: what it
-// says and which buttons it has. The same in Play and Lab. "Train" for a
-// robot without a brain, "Train more" for one with a brain; while it trains
-// its state with Pause and Stop; paused, its state with Resume and Stop.
-// Nothing is said for "not training": the button says it. Another robot
-// training is named, and a click goes to it. What the buttons do is
+// says and which buttons it has. The same in Play and Lab. One main button,
+// always first and always the same width, so it never moves: "Train" while
+// the robot does not train (with or without a brain) and while it is paused
+// (it carries on exactly where it was), "Pause" while it trains. After it, in
+// this order and only when they apply: Stop, the robot's state, another robot
+// that trains (named, a click going to it), an error. Nothing is said for
+// "not training": the button says it. What the buttons do is
 // `useTrainingControls` (TrainPanels.tsx); this only decides.
 import type { RunStatus, SearchInfo } from "../../api/types";
 import { roundText } from "./searchModel";
@@ -35,17 +37,30 @@ export interface GroupButton {
   action: GroupAction;
   label: string;
   tip: string;
-  /** The orange filled look: Train, Train more, Resume. Pause and Stop are quiet. */
+  /** The orange filled look: Train (also when it carries on a paused training). Pause and Stop are quiet. */
   primary: boolean;
   disabled: boolean;
 }
 
+/** One element of the group, in the order it is shown. */
+export type GroupPart =
+  | { kind: "main"; button: GroupButton }
+  | { kind: "stop"; button: GroupButton }
+  | { kind: "state"; state: GroupState }
+  | { kind: "other"; other: GroupOther }
+  | { kind: "error"; text: string };
+
 export interface TrainingGroup {
+  /** The main button, the group's first element in every state: Train, or Pause while it trains. */
+  main: GroupButton;
+  /** Stop, while it trains or is paused. */
+  stop: GroupButton | null;
   /** The robot's own training state; null while it does not train. */
   state: GroupState | null;
   other: GroupOther | null;
-  buttons: GroupButton[];
   error: string | null;
+  /** All of the above that apply, in the order they are shown: main, Stop, state, other, error. */
+  parts: GroupPart[];
 }
 
 /** Where a running body search is: training one of its living bodies (its place among them), or comparing them. */
@@ -65,6 +80,7 @@ export interface OtherTraining {
 export interface GroupInput {
   /** The robot's training state (its search's when it has one). */
   status: RunStatus;
+  /** Whether it has a brain (the button says "Train" either way; what it does differs, see the tips). */
   hasBrain: boolean;
   /** Its brain's generation (named "brain N"). */
   generation: number | null;
@@ -73,9 +89,9 @@ export interface GroupInput {
   other: OtherTraining | null;
   ready: boolean;
   busy: boolean;
-  /** Whether Train / Train more can start now (`useTrainingControls().canTrainMore`). */
+  /** Whether Train can start now (`useTrainingControls().canTrainMore`). */
   canTrain: boolean;
-  /** Train more asks the body search's settings first (the switch is on, no search yet). */
+  /** Train asks the body search's settings first (the switch is on, no search yet). */
   asksSettings: boolean;
   tips: { train: string; pause: string; stop: string };
   /** "Stop after N more rounds" of the Body search panel: its number, or that it is not one. */
@@ -115,7 +131,7 @@ function ownState(p: GroupInput): GroupState | null {
       text: paused ? `Paused · ${round}` : at,
       short: paused ? "Paused" : roundText(p.search),
       tip: paused
-        ? `Evolution is paused at ${round}. Resume carries on exactly where it was.`
+        ? `Evolution is paused at ${round}. Train carries on exactly where it was.`
         : `Evolution is at ${at}${p.step?.kind === "comparing" ? " of its bodies" : ""}. It runs on the server, also with this page closed.`,
       led,
     };
@@ -125,7 +141,7 @@ function ownState(p: GroupInput): GroupState | null {
     text: `${paused ? "Paused" : "Training"}${brain ? ` · ${brain}` : ""}`,
     short: paused ? "Paused" : (brain ?? "Training"),
     tip: paused
-      ? `Training is paused${brain ? ` at ${brain}` : ""}. Resume carries on where it left off.`
+      ? `Training is paused${brain ? ` at ${brain}` : ""}. Train carries on where it left off.`
       : `Training${brain ? `, at ${brain}` : ""}. It runs on the server, also with this page closed.`,
     led,
   };
@@ -155,7 +171,7 @@ function otherState(o: OtherTraining): GroupOther {
 }
 
 function trainButton(p: GroupInput): GroupButton {
-  const label = p.busy ? (p.other ? "Stopping…" : "Starting…") : p.hasBrain ? "Train more" : "Train";
+  const label = p.busy ? (p.other ? "Stopping…" : "Starting…") : "Train";
   // The rounds limit applies to a search that is resumed, not to one that is still to be set up.
   const limited = p.search !== null && !p.asksSettings;
   if (!p.ready) return { action: "train", label, tip: OFFLINE, primary: true, disabled: true };
@@ -172,13 +188,26 @@ export function trainingGroup(p: GroupInput): TrainingGroup {
   const off = !p.ready;
   const pause: GroupButton = { action: "pause", label: "Pause", tip: off ? OFFLINE : p.tips.pause, primary: false, disabled: off };
   const stop: GroupButton = { action: "stop", label: "Stop", tip: off ? OFFLINE : p.tips.stop, primary: false, disabled: off };
+  // Paused, the main button is Train again: it carries on exactly where it was.
   const resume: GroupButton = {
     action: "resume",
-    label: "Resume",
+    label: "Train",
     tip: off ? OFFLINE : p.search ? "Carry on with the evolution exactly where it was" : "Carry on training where it left off",
     primary: true,
     disabled: off,
   };
-  const buttons = p.status === "running" ? [pause, stop] : p.status === "paused" ? [resume, stop] : [trainButton(p)];
-  return { state: ownState(p), other: p.other ? otherState(p.other) : null, buttons, error: p.error };
+  const main = p.status === "running" ? pause : p.status === "paused" ? resume : trainButton(p);
+  const g = {
+    main,
+    stop: p.status === "stopped" ? null : stop,
+    state: ownState(p),
+    other: p.other ? otherState(p.other) : null,
+    error: p.error,
+  };
+  const parts: GroupPart[] = [{ kind: "main", button: g.main }];
+  if (g.stop) parts.push({ kind: "stop", button: g.stop });
+  if (g.state) parts.push({ kind: "state", state: g.state });
+  if (g.other) parts.push({ kind: "other", other: g.other });
+  if (g.error) parts.push({ kind: "error", text: g.error });
+  return { ...g, parts };
 }

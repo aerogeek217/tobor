@@ -126,7 +126,7 @@ export function useTrainingControls(robotId: string) {
     clearErr: () => setErr(null),
     trainMore,
     canTrainMore: ready && !busy && (t.resumable || fresh),
-    /** Train more asks the body search's settings first, before anything trains. */
+    /** Train asks the body search's settings first, before anything trains. */
     asksSettings: fresh || step === "settings",
     trainMoreTip: fresh
       ? `${evolve ? "Body search is on: choose the body search's settings, then it trains this body and changed copies of it, each with its own brain" : "Choose how it trains, then it trains a brain for this body from nothing"}${blocker ? `, stopping ${blocker} first` : ""}`
@@ -137,7 +137,7 @@ export function useTrainingControls(robotId: string) {
           : search
             ? `Carry on with the evolution exactly where it stopped${search.evolving !== evolve ? (evolve ? ", trying changed bodies again" : ", keeping the bodies as they are") : ""}`
             : "Continue training this brain from where it stopped",
-    pauseTip: search ? "Pause evolution: the brains stop training and no body changes. Resume carries on exactly where it was" : "Pause training; Resume continues where it left off",
+    pauseTip: search ? "Pause evolution: the brains stop training and no body changes. Train carries on exactly where it was" : "Pause training; Train continues where it left off",
     stopTip: search ? "Stop evolution. Everything is kept, the middle of a round included, and it can be trained more later." : "Stop training. The brain is kept and can be trained more later.",
     pause: () => send(search ? getSearchSync().pause(search.id) : brain ? getTrainSync().pause(brain.id) : false),
     unpause: () => send(search ? getSearchSync().unpause(search.id) : brain ? getTrainSync().unpause(brain.id) : false),

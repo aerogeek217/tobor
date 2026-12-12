@@ -1,5 +1,5 @@
 // The one screen: in the top bar the robot, its pencil, its training (the
-// training group: Train / Train more, or the state with Pause and Stop;
+// training group: Train, or Pause while it trains, then Stop and the state;
 // TrainingGroup.tsx) and the app-wide Body search switch (on: training also
 // tries changed bodies; off: it changes no body), then the robot in one of
 // two views (TrainViews.tsx): Play, to watch it, or Lab, with every panel.
