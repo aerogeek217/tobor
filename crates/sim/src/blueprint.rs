@@ -45,6 +45,10 @@ pub(crate) struct JointInfo {
     /// or more (Rapier measures angles modulo a full turn, so such joints
     /// are left free; both backends follow the same rule).
     pub physics_limits: Option<(f32, f32)>,
+    /// The joint has limits that are not enforced and nothing else ties it
+    /// to its rest angle (a spin motor, or no spring): it can turn any
+    /// number of times, and how many means nothing.
+    pub turns_freely: bool,
     pub motor: MotorKind,
     /// Passive spring stiffness and damping (0 for driven joints).
     pub stiffness: f32,
@@ -161,6 +165,13 @@ impl RobotBlueprint {
                 anchor: j.anchor,
                 limits,
                 physics_limits,
+                turns_freely: limits.is_some()
+                    && physics_limits.is_none()
+                    && match motor {
+                        MotorKind::Servo { .. } => false,
+                        MotorKind::Spin { .. } => true,
+                        MotorKind::Passive => stiffness == 0.0,
+                    },
                 motor,
                 stiffness,
                 damping,

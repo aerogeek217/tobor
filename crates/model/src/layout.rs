@@ -18,7 +18,7 @@
 //! | goal | `goal_dx`, `goal_dy` | unit vector from the core to the goal |
 //! | goal | `goal_dist` | `min(1, distance ÷ (GOAL_DIST_SCALES × robot.scale()))` |
 //! | clock | `clock_sin`, `clock_cos` | sin / cos of `2π · clock_hz · t`; omitted when `clock_hz == 0` |
-//! | joint | `angle`, `speed` | per joint **with limits**: `AngleLimits::normalize(angle)` (min → −1, rest pose → 0, max → +1); angular velocity ÷ [`ANGULAR_SPEED_REF`] |
+//! | joint | `angle`, `speed` | per joint **with limits**: `AngleLimits::normalize(angle)` (min → −1, rest pose → 0, max → +1; for a spin or springless joint whose limits span a full turn or more, which turns freely, the angle less whole turns); angular velocity ÷ [`ANGULAR_SPEED_REF`] |
 //! | joint | `sin`, `cos`, `speed` | per joint **without limits**: sin / cos of the joint angle; angular velocity ÷ [`ANGULAR_SPEED_REF`] |
 //! | rangefinder | `proximity` | `1 − hit_distance ÷ range`, or 0 when nothing is in range |
 //! | contact | `touch` | 1 while the part touches terrain, else 0 |

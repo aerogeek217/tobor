@@ -847,3 +847,49 @@ fn a_goal_that_reaches_the_start_is_not_a_course() {
     assert_eq!(ep.step(&vec![0.0; r.n_outputs()]), None);
     assert!(!ep.reached() && ep.progress() < 0.5);
 }
+
+#[test]
+fn a_freely_turning_joint_with_limits_keeps_a_useful_angle_input() {
+    // Limits spanning a full turn or more are not enforced. A wheel that
+    // has them turns freely, driven or not, and its angle input has to go
+    // on telling the brain where the wheel is, not run off to the clamp
+    // and stay there.
+    let wide = AngleLimits { min: -6.0, max: 6.0 };
+    let mut spec = robot("rover");
+    spec.joints[0].limits = Some(wide);
+    spec.joints[1].limits = Some(wide);
+    spec.joints[1].motor = MotorSpec::Passive {
+        stiffness: 0.0,
+        damping: 0.0,
+    };
+    assert!(!has_errors(&validate_robot(&spec)), "{:?}", validate_robot(&spec));
+    let b = rb(&spec);
+    let layout = b.layout().clone();
+    let c = cb(&flat_course(-10.0, 400.0, 0.0, 0.0, 390.0));
+    let mut obs = vec![0.0; layout.n_inputs()];
+    for (j, joint) in spec.joints.iter().enumerate() {
+        let k = layout
+            .inputs
+            .iter()
+            .position(|l| l.group == IoGroup::Joint && l.name == "angle" && l.target == Some(joint.id))
+            .unwrap();
+        let mut ep = Episode::new(&b, &c, &playground(60.0));
+        let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+        for t in 0..600 {
+            ep.step(&[1.0]);
+            ep.observe(&mut obs);
+            let angle = ep.joint_angles()[j];
+            if angle.abs() <= 6.0 {
+                assert_eq!(obs[k], wide.normalize(angle), "joint {j}, tick {t}: within the limits it is the angle");
+            }
+            assert!(obs[k].abs() <= 1.0, "joint {j}, tick {t}: {} at {angle} rad", obs[k]);
+            let turns = (wide.target(obs[k]) - angle) / std::f32::consts::TAU;
+            assert!((turns - turns.round()).abs() < 1e-3, "joint {j}, tick {t}: {} is not {angle} rad", obs[k]);
+            if t >= 540 {
+                (lo, hi) = (lo.min(obs[k]), hi.max(obs[k]));
+            }
+        }
+        assert!(ep.joint_angles()[j].abs() > 30.0, "joint {j} has turned many times: {}", ep.joint_angles()[j]);
+        assert!(hi - lo > 0.5, "joint {j}: the input still follows the wheel: {lo}..{hi}");
+    }
+}

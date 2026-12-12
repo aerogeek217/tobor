@@ -63,7 +63,10 @@
 //!     (`damping`), force-based (absolute N·m units).
 //! - Joint limits spanning a full turn or more are left free (Rapier measures
 //!   angles modulo a full turn; the physics backend follows the same rule so
-//!   the backends agree). The observed joint angle is always unwrapped.
+//!   the backends agree). The observed joint angle is unwrapped, except for
+//!   such a joint with nothing to tie it to its rest angle (a spin motor, or
+//!   no spring): it can turn any number of times, so its angle is observed
+//!   less whole turns, within its limits.
 //! - A part touches terrain when a contact is closer than
 //!   [`TOUCH_DISTANCE`] after a physics step.
 //! - Randomization: one uniform draw per part (friction) and per driven
