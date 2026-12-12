@@ -30,6 +30,18 @@
   background: var(--text);
   color: var(--bg);
 }
+/* Brain | Body search, beside the robot: the side shown is orange. */
+.side-switch {
+  height: 40px;
+}
+.side-switch button {
+  height: 30px;
+  padding: 0 14px;
+}
+.side-switch button.on {
+  background: var(--accent);
+  color: var(--bg);
+}
 
 /* ---------- the body below the picker row ---------- */
 .train-body {
@@ -121,6 +133,24 @@
 .play-chips .gen-pk {
   pointer-events: auto;
   position: static;
+}
+.play-course {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+/* Inside the arena card, which clips: the list fits it. */
+.play-course .pk-pop.course-pop {
+  width: min(640px, calc(100vw - 560px));
+  min-width: 300px;
+  max-height: calc(100vh - 260px);
+}
+/* In the arena's header the list opens leftwards from the picker: it stays
+   inside the main column. */
+.panel-right .pk-pop.course-pop {
+  width: min(640px, calc(100vw - 560px));
+  min-width: 300px;
 }
 .gen-pk .pk-btn {
   height: 34px;
@@ -352,6 +382,11 @@
   justify-content: center;
   gap: 8px;
 }
+.no-brain .big-btn svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
 
 /* ---------- Lab: panels ---------- */
 .lab-body {
@@ -441,10 +476,17 @@
   font-size: 12px;
 }
 /* The arena panel: canvas, controls, timeline, course edge to edge. */
+/* The course picker's list opens from the header over the arena: the panel
+   does not clip it; its body keeps the rounded corners. */
+.panel.arena-panel {
+  overflow: visible;
+}
 .arena-panel .panel-body {
   padding: 0;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
+  border-radius: 0 0 14px 14px;
 }
 .arena-panel .arena {
   height: clamp(260px, 52vh, 560px);
@@ -595,6 +637,9 @@
 @media (max-width: 999.98px) {
   .lab-body {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .panel-right .pk-pop.course-pop {
+    width: min(640px, calc(100vw - 140px));
   }
   .play-body {
     grid-template-columns: minmax(0, 1fr) 230px;

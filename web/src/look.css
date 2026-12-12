@@ -341,39 +341,6 @@ body {
   align-items: center;
   gap: 7px;
 }
-.pk-two {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-.pk-row-title {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  flex-wrap: wrap;
-}
-.pk-row-sub {
-  font: 500 13px var(--ui);
-  color: var(--text-2);
-}
-.pk-side {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.pk-confirm {
-  flex-basis: 100%;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 8px 8px;
-  color: var(--danger);
-  font-weight: 700;
-}
-.pk-confirm span {
-  flex: 1;
-}
 .pk-divider {
   font: 700 12px var(--ui);
   color: var(--muted);
@@ -386,11 +353,6 @@ body {
 .menu-pop .pk-divider {
   padding: 0;
   margin: 4px 6px;
-}
-.pk-foot {
-  display: flex;
-  justify-content: flex-end;
-  padding-top: 4px;
 }
 .pk-empty {
   margin: 6px 10px;
@@ -535,9 +497,27 @@ body {
   padding-left: 12px;
   max-width: 420px;
 }
-/* The brain's label ("Generation 1240", "Body search") is never cut. */
-.brain-pk .pk-btn {
-  max-width: none;
+/* In the arena's header (Lab) and on the arena (Play): it stays small. */
+.panel-right .course-pk .pk-btn,
+.play-course .course-pk .pk-btn {
+  height: 34px;
+  max-width: 260px;
+}
+.panel-right .round-btn,
+.play-course .round-btn {
+  width: 34px;
+  height: 34px;
+}
+/* A robot that has a body search, in the robot picker. */
+.search-mark {
+  flex: none;
+  font: 700 10px var(--mono);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 1px 7px;
+  border-radius: 9px;
+  color: var(--accent);
+  border: 1px solid rgba(255, 138, 61, 0.45);
 }
 .pk-pop.course-pop {
   width: 640px;
@@ -785,7 +765,19 @@ body {
 .leave-btns {
   display: flex;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 10px;
+}
+.ask-dialog h2 {
+  margin-bottom: 10px;
+}
+.ask-lines {
+  margin: 0 0 18px;
+  color: var(--text-2);
+  font-size: 15px;
+}
+.ask-lines p {
+  margin: 0 0 4px;
 }
 .toast {
   border-radius: 16px;

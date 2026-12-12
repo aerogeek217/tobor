@@ -31,15 +31,19 @@ menu in the robot picker or from the course picker.
 
 ## Use
 
-There is one screen. A row of pickers chooses what is on it: a robot, one of
-its brains, and a course. The choices are remembered between visits.
+There is one screen. The robot picker chooses what is on it; the robot and
+the course are remembered between visits. A robot has one brain, and at most
+one body search. (Data from before this rule is moved under it the first time
+the server starts: every extra brain or search gets a robot of its own, named
+like "Rover (brain 2)". Nothing trained is deleted.)
 
-1. **Train** — pick a robot and one of its brains, or start a new brain. You choose what it
+1. **Train** — pick a robot and press "Train". You choose what it
    practises on: generated terrain (fresh every generation, so it learns to
    cope with terrain in general), any of your saved courses, or both. Saved
    courses you leave unticked are never practised on and are used to test it.
-   Brains are saved automatically; a new one never replaces another, and you
-   can train any of them more later. One brain trains at a time.
+   The brain is saved as it trains; "Train more" carries on where it stopped.
+   One thing trains at a time. To start again from nothing, with other
+   settings if you like, use "Reset brain" (it asks first: a reset brain is gone).
    Generated terrain can include moving platforms, seesaws and loose
    things; these kinds are off unless you tick them.
    A new brain learns step by step: every generation it makes a set of
@@ -48,14 +52,17 @@ its brains, and a course. The choices are remembered between visits.
    play and can be trained more, by evolution as before.
    Each test course is tried several times (5 by default, set in the form),
    and the score is the share of tries that reach the goal.
-   Choose "Search for a better body" to train several changed copies of the
-   robot in turns, each with its own brain, the starting design among them,
-   and compare them round by round. "Proportions only" limits the search to
-   resizing parts. "Save as" on a body you like makes it a new robot that
-   arrives with its brain.
-2. **Watch** — the arena always shows the chosen brain on the chosen course:
-   a saved course from the tiles in the course picker, or random terrain. It
-   plays as soon as you change a choice. While a brain trains, the arena
+   "Body search" trains several changed copies of the robot in turns, each
+   with its own brain, the starting design among them, and compares them round
+   by round. "Proportions only" limits the search to resizing parts. A switch
+   beside the robot shows its brain or its body search. "Save as" on a body
+   you like makes it a new robot that arrives with its brain; "Save this
+   brain" on the starting design makes that brain the robot's own. "Discard"
+   deletes a stopped search; robots saved from it stay.
+2. **Watch** — the arena always shows the robot's brain on the chosen course:
+   a saved course from the tiles in the course picker, on the arena in Play
+   and in the arena's header in Lab, or random terrain. It plays as soon as
+   you change a choice. While a brain trains, the arena
    follows its newest generation; pick any saved generation (the generation
    chip in Play, the timeline in Lab) to hold and watch that one while
    training carries on, and "Newest" to follow again. "Try them all" in the
@@ -79,7 +86,9 @@ pickers: the pencil edits one, "New robot" or "New course" starts one (blank
 or a starter). The robot editor designs a body and test drives it; the course
 editor draws terrain with a start, a goal and moving parts (a bar, ball or box
 that slides, turns, swings on a pivot or lies loose). Save, and the screen
-uses the new version. Training runs in the background (the top bar shows it);
+uses the new version. A brain belongs to the body it was trained on: saving a
+changed body of a robot that has a brain or a body search asks whether to save
+it as a new robot or to save and reset them; deleting a robot deletes them too. Training runs in the background (the top bar shows it);
 what moves in the arena is always a recorded attempt by a saved brain. "?" in
 the top bar gives the overview.
 

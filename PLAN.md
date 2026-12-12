@@ -1687,6 +1687,12 @@ continues that brain; saving stores it with the body.**
   screen; clicking it opens that robot on its brain or its search.
 - The robot picker's tiles keep the brain's score and mark a robot that
   has a search.
+- **The arena's "Best brain / Variations" switch is one toggle, "Show
+  all"**: the best brain is always on screen and highlighted, and the
+  toggle adds the others around it as ghosts.
+- **The top bar names the server only when something is wrong**
+  (connecting, local mode, a protocol mismatch, the live socket down).
+  Connected and ready, it says nothing.
 
 ### Contract and server
 
@@ -1728,7 +1734,18 @@ the two rules. Nothing trained is deleted; it only moves.
 - It is safe to interrupt and to run again: it does nothing once every
   robot has at most one brain and one search, both for its current body.
   What it moved is written to the server's log and to
-  `data/one-brain-migration.json`.
+  `data/one-brain-migration.json`. A move re-points files in place (the
+  new robot first, then the run's checkpoints and its `run.json`; for a
+  search every body run, `state.json`, then `search.json`); the moves
+  still to do are kept in `one-brain-migration.pending.json` until done.
+
+Built (December 2026): `crates/server/src/migrate.rs` and the rules in the
+server, the screen in `web/`. Checked on a copy of real-sized data (6 robots
+with 16 brains and 3 searches became 17 robots, 11 moves, nothing lost, a
+second start changed no file) and in a browser against the real server:
+reset, train from nothing, replace a brain from a search, discard, the two
+ways to save a changed body, deleting a robot with a brain, starting a
+search from the pick bar.
 
 ### Not built
 

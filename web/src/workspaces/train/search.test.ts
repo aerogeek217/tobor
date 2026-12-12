@@ -20,14 +20,13 @@ import {
   roundSeries,
   roundText,
   searchSetSize,
-  searchesFor,
   stopAtText,
   validateSearch,
 } from "./searchModel";
-import { defaultBrain, pickBrainFor, robotTraining, sessionsFor } from "./robotStatus";
+import { defaultBrain, robotTraining, sessionsFor } from "./robotStatus";
+import { brainOf } from "./oneBrain";
 import { activeRun } from "./trainStore";
 import { parseRounds } from "./SearchForm";
-import { BODY_CHOICES } from "./NewRunForm";
 
 const run = (p: Partial<RunSummary>): RunSummary => ({
   id: "r",
@@ -97,7 +96,7 @@ describe("runs that belong to a body search", () => {
     expect(ordinaryRuns(runs).map((r) => r.id)).toEqual(["b1"]);
     expect(sessionsFor("dog", runs).map((r) => r.id)).toEqual(["b1"]);
     expect(defaultBrain("dog", runs)?.id).toBe("b1");
-    expect(pickBrainFor("dog", runs)?.id).toBe("b1");
+    expect(brainOf("dog", runs)?.id).toBe("b1");
     // A body in training does not make the robot "training now".
     expect(robotTraining("dog", runs).kind).toBe("trained");
     expect(robotTraining("dog", [body0, body3]).kind).toBe("untrained");
@@ -106,9 +105,8 @@ describe("runs that belong to a body search", () => {
 });
 
 describe("searches", () => {
-  it("lists a robot's searches newest first and finds the active one", () => {
+  it("finds the active one", () => {
     const list = [info({ id: "a", created_at: 1 }), info({ id: "b", created_at: 3, robot_id: "walker" }), info({ id: "c", created_at: 2, status: "paused" })];
-    expect(searchesFor("dog", list).map((s) => s.id)).toEqual(["c", "a"]);
     expect(activeSearch(list)?.id).toBe("c");
     expect(activeSearch([info({})])).toBeUndefined();
   });
@@ -234,7 +232,6 @@ describe("changes in plain words", () => {
       changesSentence([{ type: "split", part: 2, new_part: 11, joint: 10 }, { type: "copy_limb", from: 4, part: 12 }]),
       changesSentence([]),
       bodyName(0),
-      ...BODY_CHOICES.flatMap((c) => [c.label, c.line, c.tip]),
     ];
     for (const s of all) expect(s).not.toMatch(/[–—]| - /);
   });
@@ -276,13 +273,6 @@ describe("search settings", () => {
     expect(validateSearch({ ...FALLBACK_SEARCH_DEFAULTS, changes: c }, null)).toEqual([]);
   });
 
-  it("offers two things to do with the body: keep it or search", () => {
-    expect(BODY_CHOICES.map((c) => [c.mode, c.label])).toEqual([
-      ["keep", "Keep the body as it is"],
-      ["search", "Search for a better body"],
-    ]);
-    expect(BODY_CHOICES.map((c) => c.tip).join(" ")).not.toMatch(/either way of learning|evolution/i);
-  });
 
   it("reads the rounds field: empty means until stopped", () => {
     expect(parseRounds("")).toBeNull();

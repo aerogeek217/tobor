@@ -1,13 +1,15 @@
-// The robot picker: one row per saved robot with its picture, name, training
-// status (the standard-test score of the brain Train would pick for it) and a
-// pencil; then a dashed "New robot" (blank, or a starter not in the library).
+// The robot picker: one row per saved robot with its picture, name, a mark
+// when it has a body search, its brain's standard-test score and a pencil;
+// then a dashed "New robot" (blank, or a starter not in the library).
 import { useMemo, useState } from "react";
-import type { RobotSpec, RunSummary } from "../../api/types";
+import type { RobotSpec, RunSummary, SearchInfo } from "../../api/types";
 import { useApp } from "../../state/appStore";
 import { missingStarterRobots } from "../../api/presets";
 import { addStarterRobot, editRobot, newBlankRobot } from "../../state/editor";
-import { BENCHMARK_COURSES, pickBrainFor } from "../train/robotStatus";
+import { BENCHMARK_COURSES } from "../train/robotStatus";
+import { brainOf, searchOf } from "../train/oneBrain";
 import { useTrain } from "../train/trainStore";
+import { useSearch } from "../train/searchStore";
 import { Picker, PICK_ATTR, PencilGlyph, PlusGlyph } from "../../components/Picker";
 import { RobotIcon } from "../../components/thumbs";
 
@@ -17,15 +19,20 @@ export interface RobotStatus {
   /** The brain's generations, when it has a brain. */
   generation: number | null;
   hasBrain: boolean;
+  /** Its brain, or its body search, trains now. */
   training: boolean;
+  hasSearch: boolean;
 }
 
-/** The figure a robot's row shows: from the brain Train would pick for it. */
-export function robotStatus(robotId: string, runs: RunSummary[]): RobotStatus {
-  const b = pickBrainFor(robotId, runs);
-  if (!b) return { share: null, generation: null, hasBrain: false, training: false };
+/** The figures a robot's row shows: its brain's, and whether it has a body search. */
+export function robotStatus(robotId: string, runs: RunSummary[], searches: SearchInfo[] = []): RobotStatus {
+  const s = searchOf(robotId, searches);
+  const hasSearch = s !== null;
+  const searching = s?.status === "running";
+  const b = brainOf(robotId, runs);
+  if (!b) return { share: null, generation: null, hasBrain: false, training: searching, hasSearch };
   const share = b.benchmark !== null && b.benchmark !== undefined && Number.isFinite(b.benchmark) ? Math.max(0, Math.min(1, b.benchmark)) : null;
-  return { share, generation: b.generation, hasBrain: true, training: b.status === "running" };
+  return { share, generation: b.generation, hasBrain: true, training: b.status === "running" || searching, hasSearch };
 }
 
 /** "17.0" (of 32), one decimal like benchmarkText. */
@@ -56,6 +63,7 @@ export function RobotPicker({ robot, onPick }: { robot: RobotSpec | null; onPick
   const robots = useApp((s) => s.robots);
   const kind = useApp((s) => s.backendKind);
   const runs = useTrain((s) => s.runs);
+  const searches = useSearch((s) => s.searches);
   const [newOpen, setNewOpen] = useState(false);
   // Nothing is offered until the library has loaded: before that it looks empty.
   const starters = useMemo(() => (kind === "probing" ? [] : missingStarterRobots(robots)), [kind, robots]);
@@ -75,7 +83,7 @@ export function RobotPicker({ robot, onPick }: { robot: RobotSpec | null; onPick
         <>
           <div className="pk-rows">
             {robots.map((r) => {
-              const st = robotStatus(r.id, runs);
+              const st = robotStatus(r.id, runs, searches);
               const on = r.id === robot?.id;
               return (
                 <div key={r.id} className={`pk-row${on ? " on" : ""}`}>
@@ -93,6 +101,11 @@ export function RobotPicker({ robot, onPick }: { robot: RobotSpec | null; onPick
                     <span className="pk-row-name">
                       {st.training && <span className="live-dot" title="Training now" />}
                       {r.name}
+                      {st.hasSearch && (
+                        <span className="search-mark" title="Has a body search">
+                          search
+                        </span>
+                      )}
                     </span>
                     <StatusBar status={st} />
                     <StatusFigure status={st} />

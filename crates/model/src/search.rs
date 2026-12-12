@@ -360,14 +360,22 @@ pub struct AdoptRequest {
     /// Name of the new library robot. Ignored for body 0, which is the
     /// design: no robot is made for it.
     pub name: String,
+    /// Body 0 only: the design robot may already have a brain (a robot has
+    /// at most one). Without `replace` the request is then refused; with it
+    /// that brain is deleted and the body's brain takes its place.
+    #[serde(default)]
+    pub replace: bool,
 }
 
-/// What adopting a body made.
+/// What adopting a body made ("Save as", or "Save this brain" for body 0).
 ///
 /// For a changed body: a new library robot with that body (a fresh id, the
 /// requested name) and an ordinary run of it holding a copy of the body's
 /// brain, history and checkpoints, so the robot arrives trained. For body 0:
-/// an ordinary run of the design itself, and `robot` is the design.
+/// an ordinary run of the design itself, which becomes that robot's one
+/// brain (see `AdoptRequest::replace`), and `robot` is the design. Body 0 is
+/// refused when the library no longer holds the design with the body the
+/// search started from.
 ///
 /// The copied run stays pinned to the design's scale (as the body was
 /// trained and tested), so its brain keeps working exactly as in the search

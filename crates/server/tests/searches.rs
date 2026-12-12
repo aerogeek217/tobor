@@ -220,7 +220,7 @@ async fn pause_exclusion_live_replays_and_adopting_while_running() {
     // Adopting works while it runs (body 0: the design, no new robot).
     let r: AdoptResponse = reqwest::Client::new()
         .post(s.url(&format!("/api/searches/{id}/bodies/0/adopt")))
-        .json(&AdoptRequest { name: "ignored".into() })
+        .json(&AdoptRequest { name: "ignored".into(), replace: false })
         .send()
         .await
         .unwrap()
@@ -243,24 +243,38 @@ async fn pause_exclusion_live_replays_and_adopting_while_running() {
     wait_search(&mut c, |i| i.id == id && i.status == RunStatus::Running).await;
     c.send(&ClientMsg::SearchStop { search_id: id.clone() }).await;
     wait_search(&mut c, |i| i.id == id && i.status == RunStatus::Stopped).await;
-    // An ordinary run excludes a search the other way round.
+    // An ordinary run excludes a search the other way round. The adopted
+    // run is rover's one brain, so it is continued, not started anew.
     c.send(&ClientMsg::TrainStart {
         robot_id: "rover".into(),
         config: tiny(),
     })
     .await;
+    assert!(wait_error(&mut c).await.contains("already has a brain"));
+    c.send(&ClientMsg::TrainResume { run_id: r.run.id.clone() }).await;
     let run = c
         .until(T, |m| match m {
             ServerMsg::RunUpdate { run } if run.status == RunStatus::Running && run.search.is_none() => Some(run.clone()),
             _ => None,
         })
         .await;
+    assert_eq!(run.id, r.run.id);
     c.send(&ClientMsg::SearchResume {
         search_id: id.clone(),
         rounds: None,
     })
     .await;
     assert!(wait_error(&mut c).await.contains("stop it"));
+    // Replacing a brain that trains is refused.
+    let busy = reqwest::Client::new()
+        .post(s.url(&format!("/api/searches/{id}/bodies/0/adopt")))
+        .json(&AdoptRequest { name: String::new(), replace: true })
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(busy.status(), StatusCode::CONFLICT);
+    let msg = busy.json::<tobor_model::ApiError>().await.unwrap().message;
+    assert!(msg.contains("brain is training; stop it"), "{msg}");
     c.send(&ClientMsg::TrainStop { run_id: run.id.clone() }).await;
     c.until(T, |m| match m {
         ServerMsg::RunUpdate { run: r } if r.id == run.id && r.status == RunStatus::Stopped => Some(()),
@@ -321,7 +335,7 @@ async fn adopting_a_changed_body_and_deleting_the_search() {
     let body = d.bodies.iter().find(|b| b.robot.parts != d.design.parts).expect("a changed body").clone();
     let resp = reqwest::Client::new()
         .post(s.url(&format!("/api/searches/{id}/bodies/{}/adopt", body.variant)))
-        .json(&AdoptRequest { name: "Rover Plus".into() })
+        .json(&AdoptRequest { name: "Rover Plus".into(), replace: false })
         .send()
         .await
         .unwrap();
@@ -370,7 +384,7 @@ async fn adopting_a_changed_body_and_deleting_the_search() {
     // A second adoption with the same name gets a fresh id.
     let r2: AdoptResponse = reqwest::Client::new()
         .post(s.url(&format!("/api/searches/{id}/bodies/{}/adopt", body.variant)))
-        .json(&AdoptRequest { name: "Rover Plus".into() })
+        .json(&AdoptRequest { name: "Rover Plus".into(), replace: false })
         .send()
         .await
         .unwrap()
@@ -381,14 +395,14 @@ async fn adopting_a_changed_body_and_deleting_the_search() {
     // Unknown body / search.
     let bad = reqwest::Client::new()
         .post(s.url(&format!("/api/searches/{id}/bodies/999/adopt")))
-        .json(&AdoptRequest { name: "x".into() })
+        .json(&AdoptRequest { name: "x".into(), replace: false })
         .send()
         .await
         .unwrap();
     assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
     let bad = reqwest::Client::new()
         .post(s.url("/api/searches/nope/bodies/0/adopt"))
-        .json(&AdoptRequest { name: "x".into() })
+        .json(&AdoptRequest { name: "x".into(), replace: false })
         .send()
         .await
         .unwrap();

@@ -100,7 +100,7 @@ function EditorMenu({ kind, inLibrary }: { kind: "robot" | "course"; inLibrary: 
           </button>
           <div className="pk-divider" />
           {kind === "robot" ? (
-            <button type="button" role="menuitem" className="pk-new-item" disabled={!ready || invalid} title={!ready ? "Training needs the Tobor server" : invalid ? "Fix the robot's errors first (see Issues)" : "Save if needed, then train a new brain for it"} onClick={act(trainThisRobot)}>
+            <button type="button" role="menuitem" className="pk-new-item" disabled={!ready || invalid} title={!ready ? "Training needs the Tobor server" : invalid ? "Fix the robot's errors first (see Issues)" : "Save if needed, then show its brain (or train one)"} onClick={act(trainThisRobot)}>
               Train this robot ›
             </button>
           ) : (

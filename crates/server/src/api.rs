@@ -3,10 +3,11 @@
 //! Every error is a non-2xx status with an [`ApiError`] JSON body, including
 //! malformed request bodies and unknown `/api` paths.
 
+use crate::runs::same_body;
 use crate::state::AppState;
 use crate::store::{Collection, Spec, check_id};
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::extract::{DefaultBodyLimit, Path, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -175,16 +176,11 @@ async fn delete_one<T: InLibrary>(
     }
 }
 
-/// Shared PUT logic: parse, id checks, validation (errors block, warnings do
-/// not), atomic save. Returns the saved spec.
-async fn put_spec<T: InLibrary>(
-    state: AppState,
-    id: String,
-    body: Bytes,
-    validate: fn(&T) -> Vec<Issue>,
-) -> ApiResult<Json<T>> {
-    checked_id(&id)?;
-    let spec: T = parse_body(&body)?;
+/// Shared PUT checks: parse, id checks, validation (errors block, warnings
+/// do not). Returns the spec to save.
+fn checked_spec<T: InLibrary>(id: &str, body: &Bytes, validate: fn(&T) -> Vec<Issue>) -> ApiResult<T> {
+    checked_id(id)?;
+    let spec: T = parse_body(body)?;
     if spec.id() != id {
         return Err(ApiErr::new(
             StatusCode::BAD_REQUEST,
@@ -205,31 +201,180 @@ async fn put_spec<T: InLibrary>(
             errors,
         ));
     }
-    let spec = Arc::new(spec);
+    Ok(spec)
+}
+
+/// Shared PUT logic: [`checked_spec`], then an atomic save. Returns the
+/// saved spec.
+async fn put_spec<T: InLibrary>(
+    state: AppState,
+    id: String,
+    body: Bytes,
+    validate: fn(&T) -> Vec<Issue>,
+) -> ApiResult<Json<T>> {
+    let spec = Arc::new(checked_spec::<T>(&id, &body, validate)?);
     let s2 = spec.clone();
     blocking(move || T::collection(&state).put(&s2)).await?;
     Ok(Json(Arc::unwrap_or_clone(spec)))
 }
 
+/// True if the raw query string sets `reset` to `true` (or `1`).
+fn wants_reset(query: Option<&str>) -> bool {
+    query.unwrap_or("").split('&').any(|kv| {
+        let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+        k == "reset" && (v == "true" || v == "1")
+    })
+}
+
+/// What robot `id` has: its brain and its body search (each at most one
+/// under the rules; lists so everything is cleared) (blocking).
+struct Owned {
+    brains: Vec<tobor_model::RunSummary>,
+    searches: Vec<tobor_model::SearchInfo>,
+}
+
+impl Owned {
+    fn read(state: &AppState, id: &str) -> std::io::Result<Owned> {
+        Ok(Owned {
+            brains: state.runs.brains_of(id)?,
+            searches: state.searches.searches_of(id)?,
+        })
+    }
+
+    fn is_empty(&self) -> bool {
+        self.brains.is_empty() && self.searches.is_empty()
+    }
+
+    /// 409 if the brain trains or the search runs (paused counts).
+    fn check_idle(&self, state: &AppState, name: &str, doing: &str) -> ApiResult<()> {
+        if self.brains.iter().any(|b| state.runs.is_active(&b.id)) {
+            return Err(ApiErr::new(
+                StatusCode::CONFLICT,
+                format!("{name}'s brain is training; stop it before {doing}."),
+            ));
+        }
+        if self.searches.iter().any(|s| state.searches.is_active(&s.id)) {
+            return Err(ApiErr::new(
+                StatusCode::CONFLICT,
+                format!("{name}'s body search is running; stop it before {doing}."),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Deletes the brain and the search; the caller holds the lifecycle
+    /// lock and has called [`Self::check_idle`] (blocking).
+    fn remove(&self, state: &AppState) -> std::io::Result<()> {
+        for b in &self.brains {
+            state.runs.remove_dir(&b.id)?;
+        }
+        for s in &self.searches {
+            state.searches.remove(&s.id)?;
+        }
+        Ok(())
+    }
+
+    /// "a brain (12 generations) and a body search".
+    fn describe(&self) -> String {
+        let brain = self
+            .brains
+            .first()
+            .map(|b| format!("a brain ({})", crate::runs::generations_text(b.generation)));
+        let search = (!self.searches.is_empty()).then(|| "a body search".to_string());
+        match (brain, search) {
+            (Some(b), Some(s)) => format!("{b} and {s}"),
+            (Some(b), None) => b,
+            (None, Some(s)) => s,
+            (None, None) => "nothing".into(),
+        }
+    }
+}
+
+/// `PUT /robots/{id}` (see the REST table): a body change under a brain or
+/// a search needs `reset=true`; a change of name only also renames the
+/// robot's brain and search in their summaries.
 async fn put_robot(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    RawQuery(query): RawQuery,
     body: Bytes,
 ) -> ApiResult<Json<RobotSpec>> {
+    let spec = checked_spec::<RobotSpec>(&id, &body, validate_robot)?;
+    let reset = wants_reset(query.as_deref());
     let before = robot_runs(&state, &id).await;
-    let saved = put_spec(state.clone(), id.clone(), body, validate_robot).await?;
+    // Nothing starts, stops or deletes runs and searches meanwhile.
+    let lifecycle = state.runs.lifecycle().await;
+    let st = state.clone();
+    let id2 = id.clone();
+    let (old, owned) = blocking(move || Ok((st.library.robots.get(&id2)?, Owned::read(&st, &id2)?))).await?;
+    let renamed = match &old {
+        Some(old) if !same_body(old, &spec) && !owned.is_empty() => {
+            owned.check_idle(&state, &old.name, "changing the body")?;
+            if !reset {
+                return Err(ApiErr::new(
+                    StatusCode::CONFLICT,
+                    format!(
+                        "{} has {} for its current body. Save the change as a new robot, or save it and reset (reset=true), which deletes them.",
+                        old.name,
+                        owned.describe()
+                    ),
+                ));
+            }
+            let st = state.clone();
+            blocking(move || owned.remove(&st)).await?;
+            false
+        }
+        Some(old) => same_body(old, &spec) && old.name != spec.name,
+        None => false,
+    };
+    let spec = Arc::new(spec);
+    let s2 = spec.clone();
+    let st = state.clone();
+    blocking(move || st.library.robots.put(&s2)).await?;
+    if renamed {
+        let st = state.clone();
+        let (id2, name) = (id.clone(), spec.name.clone());
+        let skipped = blocking(move || {
+            st.runs.rename_brain(&id2, &name);
+            Ok(st.searches.rename_design(&id2, &name))
+        })
+        .await?;
+        for s in skipped {
+            eprintln!(
+                "tobor-server: body search {s} is running; it keeps its robot's old name until it is renamed again"
+            );
+        }
+    }
+    drop(lifecycle);
     notify_robot(&state, id, before).await;
-    Ok(saved)
+    Ok(Json(Arc::unwrap_or_clone(spec)))
 }
 
+/// `DELETE /robots/{id}`: the robot, its brain and its body search.
 async fn delete_robot(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
+    checked_id(&id)?;
     let before = robot_runs(&state, &id).await;
-    let r = delete_one::<RobotSpec>(State(state.clone()), Path(id.clone())).await?;
+    let lifecycle = state.runs.lifecycle().await;
+    let st = state.clone();
+    let id2 = id.clone();
+    let (robot, owned) = blocking(move || Ok((st.library.robots.get(&id2)?, Owned::read(&st, &id2)?))).await?;
+    let Some(robot) = robot else {
+        return Err(not_found_spec::<RobotSpec>(&id));
+    };
+    owned.check_idle(&state, &robot.name, "deleting the robot")?;
+    let st = state.clone();
+    let id2 = id.clone();
+    blocking(move || {
+        owned.remove(&st)?;
+        st.library.robots.delete(&id2)
+    })
+    .await?;
+    drop(lifecycle);
     notify_robot(&state, id, before).await;
-    Ok(r)
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Reported summaries of robot `id`'s runs before a change (empty if the id
@@ -417,10 +562,11 @@ async fn adopt_body(
 ) -> ApiResult<Json<tobor_model::AdoptResponse>> {
     checked_id(&id)?;
     let req: tobor_model::AdoptRequest = parse_body(&raw)?;
-    match state.searches.adopt(&id, body, req.name).await {
+    match state.searches.adopt(&id, body, req.name, req.replace).await {
         Ok(r) => Ok(Json(r)),
-        Err(e) if e.message.starts_with("No body search") => Err(ApiErr::new(StatusCode::NOT_FOUND, e.message)),
-        Err(e) if !e.issues.is_empty() => Err(ApiErr::invalid(e.message, e.issues)),
-        Err(e) => Err(ApiErr::new(StatusCode::BAD_REQUEST, e.message)),
+        Err((true, e)) => Err(ApiErr::new(StatusCode::CONFLICT, e.message)),
+        Err((false, e)) if e.message.starts_with("No body search") => Err(ApiErr::new(StatusCode::NOT_FOUND, e.message)),
+        Err((false, e)) if !e.issues.is_empty() => Err(ApiErr::invalid(e.message, e.issues)),
+        Err((false, e)) => Err(ApiErr::new(StatusCode::BAD_REQUEST, e.message)),
     }
 }

@@ -77,15 +77,6 @@ export function trainingShort(t: RobotTraining): string {
   }
 }
 
-/**
- * The brain Train shows for a robot: the one training right now (any body),
- * else the newest for its current body, else its newest; null when it has none.
- */
-export function pickBrainFor(robotId: string, runs: RunSummary[]): RunSummary | null {
-  const mine = sessionsFor(robotId, runs);
-  return mine.find(isActive) ?? mine.find(isCurrent) ?? mine[0] ?? null;
-}
-
 /** Courses in the standard test (`BENCHMARK_COURSES` in train.rs). */
 export const BENCHMARK_COURSES = 32;
 
@@ -93,34 +84,4 @@ export const BENCHMARK_COURSES = 32;
 export function benchmarkText(share: number | null | undefined): string | null {
   if (share === null || share === undefined || !Number.isFinite(share)) return null;
   return `${(Math.max(0, Math.min(1, share)) * BENCHMARK_COURSES).toFixed(1)} of ${BENCHMARK_COURSES}`;
-}
-
-/** Row wording for a brain, shared by Train's list and Run's picker. */
-export function brainRow(r: RunSummary): {
-  when: string;
-  generations: string;
-  newTerrain: string | null;
-  state: string | null;
-  earlierBody: boolean;
-  tunedBody: boolean;
-  /** How it learned, for a brain trained by evolution ("evolution"); null for step by step. */
-  learned: string | null;
-} {
-  const when = new Date(r.created_at * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
-  const v = r.validation_completion;
-  return {
-    when,
-    generations: `${r.generation} generation${r.generation === 1 ? "" : "s"}`,
-    newTerrain: v !== null && v !== undefined ? `${Math.round(v * 100)}% new terrain` : null,
-    state: r.status === "running" ? "Training now" : r.status === "paused" ? "Paused" : null,
-    earlierBody: r.robot_current === false,
-    /** Training also tuned the body's proportions. */
-    tunedBody: r.tunes_body === true,
-    learned: r.learner === "evolution" ? "evolution" : null,
-  };
-}
-
-export function brainRowText(r: RunSummary): string {
-  const b = brainRow(r);
-  return [b.when, b.generations, b.learned, b.newTerrain, b.state, b.tunedBody ? "tuned body" : null, b.earlierBody ? "earlier body" : null].filter(Boolean).join(" · ");
 }

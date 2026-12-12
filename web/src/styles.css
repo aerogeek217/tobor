@@ -148,10 +148,6 @@ kbd {
   border-radius: 50%;
   background: var(--muted);
 }
-.conn.server .led {
-  background: var(--ok);
-  box-shadow: 0 0 8px var(--ok);
-}
 .conn.local .led {
   background: var(--warn);
 }
@@ -2155,27 +2151,6 @@ input[type="range"] {
   border-color: var(--muted);
   outline: none;
 }
-
-.state-chip {
-  font: 10px var(--mono);
-  padding: 0 6px;
-  border-radius: 8px;
-  border: 1px solid var(--line-2);
-  color: var(--text-2);
-  white-space: nowrap;
-}
-.state-chip.running {
-  color: var(--ok);
-  border-color: rgba(107, 212, 154, 0.4);
-}
-.state-chip.paused {
-  color: var(--warn);
-  border-color: rgba(242, 193, 78, 0.4);
-}
-.earlier-tag {
-  font: 10px var(--mono);
-  color: var(--warn);
-}
 .compact-pick {
   height: 26px;
   width: auto;
@@ -2644,73 +2619,6 @@ input[type="range"] {
   border-radius: 8px;
   padding: 0 5px;
   white-space: nowrap;
-}
-.pk-row-sub .learner-tag {
-  margin-left: 6px;
-  vertical-align: 1px;
-}
-/* "The body": two options side by side, one line of explanation each. */
-.learn-choice {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-.learn-opt {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 7px 10px;
-  border: 1px solid var(--line-2);
-  border-radius: 8px;
-  cursor: pointer;
-  min-width: 0;
-  position: relative;
-}
-.learn-opt:hover {
-  border-color: rgba(255, 138, 61, 0.35);
-}
-.learn-opt.on {
-  border-color: rgba(255, 138, 61, 0.55);
-  background: var(--accent-soft);
-}
-.learn-opt:focus-within {
-  outline: 1px solid rgba(255, 138, 61, 0.7);
-  outline-offset: 1px;
-}
-.learn-opt input {
-  position: absolute;
-  opacity: 0;
-  pointer-events: none;
-}
-.learn-name {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  font-weight: 600;
-  font-size: 13px;
-}
-.learn-name::before {
-  content: "";
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  border: 1.5px solid var(--line-2);
-  flex: none;
-}
-.learn-opt.on .learn-name::before {
-  border-color: var(--accent);
-  background: var(--accent);
-  box-shadow: inset 0 0 0 2px var(--panel);
-}
-.learn-line {
-  font-size: 11.5px;
-  line-height: 1.35;
-  color: var(--text-2);
-}
-@media (max-width: 520px) {
-  .learn-choice {
-    grid-template-columns: 1fr;
-  }
 }
 .body-tune {
   border-left: 2px solid var(--line-2);

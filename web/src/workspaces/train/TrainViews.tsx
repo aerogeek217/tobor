@@ -1,22 +1,22 @@
-// Train in its two views. Play: one large arena with a simple playback bar,
-// the "New courses" card and the buttons for what to do next. Lab: every
-// panel, collapsible, in two columns (one below 1000 px).
+// The robot's brain in its two views. Play: one large arena with the course
+// picker on it and a simple playback bar, the "New courses" card and the
+// buttons for what to do next. Lab: every panel, collapsible, in two columns
+// (one below 1000 px), the course picker in the arena's header.
 import { useEffect, type ReactNode } from "react";
 import type { RobotSpec, RunDetail } from "../../api/types";
 import { Panel } from "../../components/Panel";
 import { RobotIcon } from "../../components/thumbs";
-import { Picker, PlusGlyph } from "../../components/Picker";
+import { Picker } from "../../components/Picker";
 import { Tip } from "../../components/Tip";
 import { useArenaHandle, clock, trainArena, useArena } from "./arenaStore";
 import { ArenaCanvas, GenTimeline, PlaybackBar, SimplePlaybackBar } from "./Arena";
 import { TrainCharts } from "./Charts";
 import { BrainView } from "./BrainView";
-import { PauseGlyph, RunHeader, STATUS_LABEL, useRunControls } from "./TrainPanels";
+import { PauseGlyph, ResetBrainButton, RunHeader, STATUS_LABEL, useRunControls } from "./TrainPanels";
 import { ByDifficultyPanel, EvalTablePanel, HeldOutSection, NewCoursesPanel, PracticeSection } from "./TrainResults";
 import { BodySection } from "./BodySummary";
 import { newCourseSplit } from "./evalModel";
-import { learnerWords } from "./learnerWords";
-import { RandomTerrainControls } from "../pickers/CoursePicker";
+import { CoursePicker, RandomTerrainControls } from "../pickers/CoursePicker";
 import type { TrainSync } from "./trainStore";
 import { Icon } from "../../components/icons";
 
@@ -39,9 +39,9 @@ export function BrainActivityPanel({ id = "train.brain" }: { id?: string }) {
     >
       {who === "swarm" ? (
         <p className="panel-empty">
-          Shown for one brain at a time.{" "}
+          Shown for the best brain alone.{" "}
           <button type="button" className="btn small ghost" onClick={() => updateArena({ who: "champion" })}>
-            Show the best brain
+            Hide the others
           </button>
         </p>
       ) : (
@@ -51,16 +51,23 @@ export function BrainActivityPanel({ id = "train.brain" }: { id?: string }) {
   );
 }
 
-/** A robot without a brain: standing at rest, and one big New brain. */
-export function NoBrainCard({ robot, onNew, canNew, extra }: { robot: RobotSpec; onNew(): void; canNew: boolean; extra?: ReactNode }) {
+/** A robot without a brain: standing at rest, one big Train, and a body search beside it (when it has none). */
+export function NoBrainCard({ robot, onTrain, onSearch, canStart }: { robot: RobotSpec; onTrain(): void; onSearch?: () => void; canStart: boolean }) {
+  const off = canStart ? undefined : "Training needs the Tobor server";
   return (
     <div className="play-card no-brain">
       <RobotIcon robot={robot} width={260} height={200} />
       <h2>{robot.name}</h2>
-      <button type="button" className="big-btn" disabled={!canNew} onClick={onNew} title={canNew ? undefined : "Training needs the Tobor server"}>
-        <PlusGlyph size={18} /> New brain
+      <button type="button" className="big-btn" disabled={!canStart} onClick={onTrain} title={off}>
+        {Icon.play} Train
       </button>
-      {extra}
+      {onSearch && (
+        <Tip text={off ?? "Search for a better body: changed bodies side by side, each with its own brain"}>
+          <button type="button" className="pill" disabled={!canStart} onClick={onSearch}>
+            Body search
+          </button>
+        </Tip>
+      )}
     </div>
   );
 }
@@ -124,11 +131,14 @@ function PlayButtons({ run, sync }: { run: RunDetail; sync: TrainSync }) {
   return (
     <div className="play-buttons">
       {c.status === "stopped" && (
-        <Tip text={c.trainMoreTip}>
-          <button type="button" className="big-btn" disabled={!c.canTrainMore} onClick={() => void c.trainMore()}>
-            {c.busy ? "Stopping…" : "Train more"}
-          </button>
-        </Tip>
+        <div className="play-pair">
+          <Tip text={c.trainMoreTip}>
+            <button type="button" className="big-btn" disabled={!c.canTrainMore} onClick={() => void c.trainMore()}>
+              {c.busy ? "Stopping…" : "Train more"}
+            </button>
+          </Tip>
+          <ResetBrainButton run={run} sync={sync} className="pill big-pill" />
+        </div>
       )}
       {c.status === "running" && (
         <div className="play-pair">
@@ -210,6 +220,9 @@ export function TrainPlay({ run, sync }: { run: RunDetail; sync: TrainSync }) {
             {s.status !== "stopped" && <span className="mono"> · gen {s.generation}</span>}
           </span>
           <GenChip run={run} />
+          <span className="play-course">
+            <CoursePicker />
+          </span>
         </div>
         <div className="arena">
           <ArenaCanvas robot={run.robot} runId={s.id} status={s.status} simple />
@@ -227,26 +240,12 @@ export function TrainPlay({ run, sync }: { run: RunDetail; sync: TrainSync }) {
 
 // ---------------------------------------------------------------- Lab
 
-function ArenaMeta() {
-  const { useArena, useRunMeta } = useArenaHandle();
-  const replay = useArena((s) => s.replay);
-  const who = useArena((s) => s.who);
-  const words = learnerWords(useRunMeta().learner);
-  if (!replay) return null;
-  const h = replay.header;
-  return (
-    <>
-      {who === "swarm" ? words.swarmWord : "best brain"} · gen {h.generation} · {h.course.name}
-    </>
-  );
-}
-
 export function TrainLab({ run, version, sync, onPick, banner }: { run: RunDetail; version: number; sync: TrainSync; onPick(g: number): void; banner?: ReactNode }) {
   const s = run.summary;
   return (
     <div className="lab-body">
       <div className="lab-col main">
-        <Panel id="train.arena" title="Arena" meta={<ArenaMeta />} grow className="arena-panel">
+        <Panel id="train.arena" title="Arena" right={<CoursePicker align="right" />} grow className="arena-panel">
           {banner}
           <div className="arena">
             <ArenaCanvas robot={run.robot} runId={s.id} status={s.status} />

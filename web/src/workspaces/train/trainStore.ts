@@ -22,8 +22,8 @@ export interface TrainState {
   run: RunData | null;
   runLoading: boolean;
   runError: string | null;
-  /** What the side panel shows. */
-  panel: "run" | "new";
+  /** A settings dialog over the screen: training ("train") or a body search ("search"); "run" = none. */
+  panel: "run" | "train" | "search";
   defaults: TrainConfig | null;
   defaultsFromServer: boolean;
   /** Set between sending TrainStart and seeing the new run (or an error). */
@@ -343,8 +343,9 @@ export function connectTrainSync(
       }
       const runs = get().runs.filter((r) => r.id !== runId);
       set({ runs });
-      // Train picks the next brain to show for the current robot.
       if (get().selectedId === runId) select(null);
+      // The server does not announce deletions: the list is fetched again.
+      await refreshRuns();
       return null;
     },
     dispose() {

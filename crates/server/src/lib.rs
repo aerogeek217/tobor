@@ -6,11 +6,15 @@
 //!   stage 2.
 //! - everything else — the built web app ([`static_files`]).
 //!
+//! At start-up, [`AppState::new`] recovers interrupted runs and searches and
+//! brings older data under "one robot, one brain" ([`migrate`]).
+//!
 //! Build the app with [`build_app`] or run it with [`serve`]; both take an
 //! [`AppState`] so tests can start a server in-process on an ephemeral port.
 //! The server is unauthenticated and meant to listen on 127.0.0.1 only.
 
 pub mod api;
+pub mod migrate;
 pub mod runs;
 pub mod searches;
 pub mod state;

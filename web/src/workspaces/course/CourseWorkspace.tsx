@@ -355,7 +355,7 @@ function CourseInspector({ flagged }: { flagged: Set<number> }) {
             label={
               <>
                 Practise on it by default
-                <InfoTip text="On: ticked for practice when you train a new brain (you can untick it there). Off: held out, used to test a robot on a course it has never practised." />
+                <InfoTip text="On: ticked for practice when you train a brain (you can untick it there). Off: held out, used to test a robot on a course it has never practised." />
               </>
             }
           />

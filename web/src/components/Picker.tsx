@@ -1,4 +1,4 @@
-// A pill button that opens a list under it: the robot and brain pickers, and
+// A pill button that opens a list under it: the robot and course pickers, and
 // small menus. Keyboard: Enter, Space or Down opens it; Up and Down move
 // between the rows' main buttons (Home, End too); Enter picks; Tab reaches a
 // row's own buttons (pencil, delete); Escape closes and returns to the pill.
@@ -119,18 +119,6 @@ export function PlusGlyph({ size = 16 }: { size?: number }) {
   return (
     <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round">
       <path d="M12 5v14M5 12h14" />
-    </svg>
-  );
-}
-
-export function BrainGlyph() {
-  return (
-    <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--cool)" strokeWidth="2">
-      <path d="M5 6 L12 12 L5 18 M12 12 H19" />
-      <circle cx="5" cy="6" r="2.5" fill="var(--cool)" />
-      <circle cx="5" cy="18" r="2.5" fill="var(--cool)" />
-      <circle cx="12" cy="12" r="2.5" fill="var(--cool)" />
-      <circle cx="19" cy="12" r="2.5" fill="var(--cool)" />
     </svg>
   );
 }

@@ -1,4 +1,4 @@
-// "Search for a better body": the part of the new-brain dialog with the body
+// "Body search": the part of the body search dialog (NewRunForm.tsx) with the body
 // search's own settings. How many bodies at once, generations per round, how
 // long a new body is protected, tries per course when bodies are compared,
 // what may change, mirror pairs, parts never to touch (click them in the

@@ -1,12 +1,12 @@
-// The server connection in the top bar: probing, local mode (with retry), or
-// the server with its thread count. Its tooltip says what that means.
+// The server connection in the top bar, shown only while there is something
+// to say: probing, local mode (with retry), a protocol mismatch, or a live
+// socket that is not up. Connected and ready, it shows nothing.
 import { selectServerReady, useApp, ws } from "../state/appStore";
 import { Tip } from "./Tip";
 
 export function ConnectionBadge() {
   const kind = useApp((s) => s.backendKind);
   const ready = useApp(selectServerReady);
-  const hello = useApp((s) => s.hello);
   const wsStatus = useApp((s) => s.wsStatus);
   const mismatch = useApp((s) => s.versionMismatch);
   const reprobe = useApp((s) => s.reprobe);
@@ -38,11 +38,12 @@ export function ConnectionBadge() {
       </span>
     );
   }
-  const text = mismatch ? "protocol mismatch" : ready ? `server · ${hello?.threads ?? "?"} threads` : `server · socket ${wsStatus}`;
-  const tip = mismatch ?? (ready ? "Library, playground and training on the Tobor server." : `REST is up; live socket is ${wsStatus}.`);
+  if (ready && !mismatch) return null;
+  const text = mismatch ? "protocol mismatch" : `server · socket ${wsStatus}`;
+  const tip = mismatch ?? `REST is up; live socket is ${wsStatus}.`;
   return (
     <Tip text={`${text}. ${tip}`}>
-      <span className={`conn ${ready ? "server" : "local"}`} tabIndex={0} aria-label={`${text}. ${tip}`}>
+      <span className="conn local" tabIndex={0} aria-label={`${text}. ${tip}`}>
         <span className="led" />
         <span className="conn-text">{text}</span>
       </span>

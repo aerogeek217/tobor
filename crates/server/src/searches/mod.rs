@@ -349,6 +349,13 @@ impl SearchManager {
         }
         let me = self.clone();
         let (s, dir, meta) = blocking(move || {
+            // A robot has at most one body search.
+            if !me.searches_of(&design.id)?.is_empty() {
+                return Err(OpError::new(format!(
+                    "{} already has a body search. Continue it, or discard it first to start a new one.",
+                    design.name
+                )));
+            }
             let created_at = now_unix();
             let short: String = design.id.chars().take(20).collect();
             let id = new_run_id(&me.searches_dir, &format!("{short}-search"), created_at);
@@ -499,7 +506,7 @@ impl SearchManager {
     /// copies are ordinary runs and stay). `Ok(false)` if unknown.
     pub async fn delete(&self, id: &str) -> Result<bool, OpError> {
         let _l = self.runs.lifecycle().await;
-        if self.active_shared().is_some_and(|s| s.id == id) {
+        if self.is_active(id) {
             return Err(OpError::new(format!(
                 "Body search {id} is running or paused; stop it before deleting it."
             )));
@@ -509,26 +516,97 @@ impl SearchManager {
             return Ok(false);
         }
         let runs_dir = self.runs.runs_dir.clone();
-        blocking(move || {
-            if let Ok(meta) = d.read_meta() {
-                for b in &meta.bodies {
-                    let rd = RunDir::new(&runs_dir, &b.run_id);
-                    if check_id(&b.run_id) && rd.dir.is_dir() {
-                        rd.delete()?;
-                    }
+        blocking(move || remove_search(&runs_dir, &d).map_err(OpError::from)).await?;
+        Ok(true)
+    }
+
+    /// True if search `id` is running or paused.
+    pub fn is_active(&self, id: &str) -> bool {
+        self.active_shared().is_some_and(|s| s.id == id)
+    }
+
+    /// The body search of robot `robot_id` (the design): at most one under
+    /// the rules; a list so callers clear everything (blocking).
+    pub fn searches_of(&self, robot_id: &str) -> io::Result<Vec<SearchInfo>> {
+        Ok(self.list()?.into_iter().filter(|s| s.robot_id == robot_id).collect())
+    }
+
+    /// Deletes stored search `id` and its bodies' runs; the caller holds
+    /// the lifecycle lock and has checked it is not active (blocking).
+    pub(crate) fn remove(&self, id: &str) -> io::Result<()> {
+        let d = self.dir(id);
+        if check_id(id) && d.dir.is_dir() {
+            remove_search(&self.runs.runs_dir, &d)?;
+        }
+        Ok(())
+    }
+
+    /// After a change of robot `robot_id`'s name only: brings the stored
+    /// `robot_name` of its stopped search, and of that search's body runs,
+    /// up to date and broadcasts `SearchUpdate` / `RunUpdate`. A search
+    /// that is running or paused is left as it is (its worker owns its
+    /// files): returns the ids left so (blocking).
+    pub(crate) fn rename_design(&self, robot_id: &str, name: &str) -> Vec<String> {
+        let mut skipped = Vec::new();
+        let searches = match self.searches_of(robot_id) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("tobor-server: cannot list searches: {e}");
+                return skipped;
+            }
+        };
+        for s in searches {
+            if self.is_active(&s.id) {
+                skipped.push(s.id);
+                continue;
+            }
+            let d = self.dir(&s.id);
+            let mut meta = match d.read_meta() {
+                Ok(m) => m,
+                Err(e) => {
+                    eprintln!("tobor-server: search {}: cannot read search.json: {e}", s.id);
+                    continue;
+                }
+            };
+            for b in &meta.bodies {
+                let rd = RunDir::new(&self.runs.runs_dir, &b.run_id);
+                if check_id(&b.run_id) && rd.read_meta().is_ok_and(|m| m.summary.robot_name != name) {
+                    self.runs.rename_stored(&b.run_id, name);
                 }
             }
-            d.delete()?;
-            Ok(())
-        })
-        .await?;
-        Ok(true)
+            if meta.info.robot_name != name {
+                meta.info.robot_name = name.to_string();
+                if let Err(e) = d.write_meta(&meta) {
+                    eprintln!("tobor-server: search {}: cannot write search.json: {e}", s.id);
+                    continue;
+                }
+                let info = self.report(meta.info.clone(), &meta.design);
+                self.send(info);
+            }
+        }
+        skipped
     }
 
     /// Adopts body `variant` of search `id` (see `AdoptResponse`): works
     /// while the search runs (its body's newest checkpoint) and after.
-    pub async fn adopt(&self, id: &str, variant: u32, name: String) -> Result<AdoptResponse, OpError> {
-        let d = self.known_dir(id)?;
+    ///
+    /// Body 0 makes the run the design robot's one brain: refused when the
+    /// library no longer holds the design unchanged, and when the robot
+    /// has a brain unless `replace` (then the new run is made completely
+    /// first and the old brain deleted after). The error's flag is true for
+    /// a conflict with what is stored (409).
+    pub async fn adopt(
+        &self,
+        id: &str,
+        variant: u32,
+        name: String,
+        replace: bool,
+    ) -> Result<AdoptResponse, (bool, OpError)> {
+        let plain = |e: OpError| (false, e);
+        let d = self.known_dir(id).map_err(plain)?;
+        // Body 0 changes the design robot's brain: nothing may start, stop
+        // or delete runs meanwhile.
+        let _l = if variant == 0 { Some(self.runs.lifecycle().await) } else { None };
         let runs = self.runs.clone();
         let library = self.library.clone();
         let (robot, run) = blocking(move || {
@@ -543,10 +621,44 @@ impl SearchManager {
                 .latest_checkpoint()?
                 .ok_or_else(|| OpError::new(format!("Body {variant} has no checkpoint yet.")))?;
             let generation = cp.generation();
+            // Body 0: the brain the design robot has now, to replace.
+            let mut old_brains = Vec::new();
             // The robot: the design itself for body 0, else a new library
             // robot with this body.
             let robot = if variant == 0 {
-                meta.design.clone()
+                let design = &meta.design;
+                let current = match library.robots.get(&design.id)? {
+                    Some(r) if same_body(&r, design) => r,
+                    Some(r) => {
+                        return Ok(Err(OpError::new(format!(
+                            "{} has been changed since this search started, so this brain no longer fits it. Save the body as a new robot instead.",
+                            r.name
+                        ))));
+                    }
+                    None => {
+                        return Ok(Err(OpError::new(format!(
+                            "{} is no longer in the library. Save the body as a new robot instead.",
+                            design.name
+                        ))));
+                    }
+                };
+                old_brains = runs.brains_of(&design.id)?;
+                if let Some(b) = old_brains.first() {
+                    if !replace {
+                        return Ok(Err(OpError::new(format!(
+                            "{} already has a brain ({}). Replace it with this one, or save the body as a new robot.",
+                            current.name,
+                            crate::runs::generations_text(b.generation)
+                        ))));
+                    }
+                    if old_brains.iter().any(|b| runs.is_active(&b.id)) {
+                        return Ok(Err(OpError::new(format!(
+                            "{}'s brain is training; stop it before replacing it.",
+                            current.name
+                        ))));
+                    }
+                }
+                current
             } else {
                 let name = name.trim().to_string();
                 if name.is_empty() {
@@ -567,7 +679,13 @@ impl SearchManager {
             };
             let created_at = now_unix();
             let new_id = new_run_id(&runs.runs_dir, &robot.id, created_at);
-            let dst = RunDir::new(&runs.runs_dir, &new_id);
+            // Built under a name no listing reads (not a valid id), then
+            // renamed into place: the run appears complete or not at all.
+            let building = RunDir::new(&runs.runs_dir, &format!(".adopting-{new_id}"));
+            if building.dir.exists() {
+                building.delete()?;
+            }
+            let dst = building.clone();
             let mut history = Vec::new();
             for e in src.history()?.into_iter().filter(|e| e.generation() <= generation) {
                 history.push(match e {
@@ -624,10 +742,19 @@ impl SearchManager {
                     dst.write_checkpoint(&c.renamed(&new_id, &robot.id, &robot.name))?;
                 }
             }
+            let dst = RunDir::new(&runs.runs_dir, &new_id);
+            std::fs::rename(&building.dir, &dst.dir)?;
             runs.publish(&dst, &mut new_meta, summary);
-            Ok((robot, new_meta.summary))
+            // Body 0 with `replace`: the new brain is in place; the old one
+            // goes.
+            for b in &old_brains {
+                runs.remove_dir(&b.id)?;
+            }
+            Ok(Ok((robot, new_meta.summary)))
         })
-        .await?;
+        .await
+        .map_err(plain)?
+        .map_err(|e| (true, e))?;
         Ok(AdoptResponse { robot, run })
     }
 }
@@ -636,6 +763,13 @@ impl SearchManager {
 /// (lower case, `-` between words), else `robot`, with `-2`, `-3`, …
 /// appended if taken.
 fn fresh_robot_id(library: &Library, name: &str) -> Result<String, OpError> {
+    let mut taken = |id: &str| library.robots.get(id).map(|r| r.is_some());
+    Ok(fresh_id(name, &mut taken)?)
+}
+
+/// A robot id for `name` (see `fresh_robot_id`) for which `taken` says
+/// false.
+pub(crate) fn fresh_id(name: &str, taken: &mut impl FnMut(&str) -> io::Result<bool>) -> io::Result<String> {
     let mut base = String::new();
     for c in name.chars() {
         if c.is_ascii_alphanumeric() {
@@ -648,7 +782,7 @@ fn fresh_robot_id(library: &Library, name: &str) -> Result<String, OpError> {
     let base = if base.is_empty() || !check_id(&base) { "robot".to_string() } else { base };
     let mut id = base.clone();
     let mut n = 2;
-    while library.robots.get(&id)?.is_some() {
+    while taken(&id)? {
         id = format!("{base}-{n}");
         n += 1;
     }
@@ -717,6 +851,19 @@ fn recover(runs: &RunManager, d: &SearchDir) -> io::Result<()> {
     meta.info.training = None;
     fill_info(&mut meta.info, state.summary());
     d.write_meta(&meta)
+}
+
+/// Deletes a search folder and the runs of all its bodies (blocking).
+fn remove_search(runs_dir: &std::path::Path, d: &SearchDir) -> io::Result<()> {
+    if let Ok(meta) = d.read_meta() {
+        for b in &meta.bodies {
+            let rd = RunDir::new(runs_dir, &b.run_id);
+            if check_id(&b.run_id) && rd.dir.is_dir() {
+                rd.delete()?;
+            }
+        }
+    }
+    d.delete()
 }
 
 /// True if the library still holds the design unchanged.

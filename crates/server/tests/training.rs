@@ -84,6 +84,25 @@ async fn start_run(c: &mut Client) -> RunSummary {
     wait_update(c, |r| r.status == RunStatus::Running).await
 }
 
+/// Saves a copy of rover (same body) as robot `id`: a robot has one brain,
+/// so a test that needs two brains of rover's body trains the copy too.
+async fn rover_copy(s: &TestServer, id: &str) {
+    let mut r = common::preset_robot("rover");
+    r.id = id.into();
+    r.name = format!("Rover copy {id}");
+    put_json(s, &format!("/api/robots/{id}"), &r).await;
+}
+
+/// Starts a tiny run of robot `robot_id` and returns its creation `RunUpdate`.
+async fn start_run_of(c: &mut Client, robot_id: &str, config: TrainConfig) -> RunSummary {
+    c.send(&ClientMsg::TrainStart {
+        robot_id: robot_id.into(),
+        config,
+    })
+    .await;
+    wait_update(c, |r| r.robot_id == robot_id && r.status == RunStatus::Running).await
+}
+
 async fn stop_run(c: &mut Client, id: &str) -> RunSummary {
     c.send(&ClientMsg::TrainStop { run_id: id.into() }).await;
     wait_update(c, |r| r.id == id && r.status == RunStatus::Stopped).await
@@ -295,7 +314,9 @@ async fn stop_and_resume_matches_an_uninterrupted_run() {
     let s = TestServer::start().await;
     let mut c = Client::connect(&s).await;
 
-    let a = start_run(&mut c).await;
+    // Two brains of the same body: rover's and its copy's.
+    rover_copy(&s, "rover-a").await;
+    let a = start_run_of(&mut c, "rover-a", tiny()).await;
     wait_gen(&mut c, N).await;
     stop_run(&mut c, &a.id).await;
 
@@ -736,33 +757,37 @@ async fn summaries_report_champion_completion_and_robot_currency() {
     assert_eq!(d.summary.champion_completion, Some(last));
     assert!(stopped.robot_current);
 
-    // Editing the robot's body flips it (a RunUpdate is broadcast) ...
+    // Editing the body of a robot with a brain is refused: the brain stays
+    // current (it is "Save as a new robot" or "Save and reset") ...
     let original = common::preset_robot("rover");
     let mut edited = original.clone();
     edited.parts[0].density *= 1.5;
-    put_json(&s, "/api/robots/rover", &edited).await;
-    let u = wait_update(&mut c, |r| r.id == id).await;
-    assert!(!u.robot_current);
-    assert!(!list(&s).await[0].robot_current);
-    assert!(!detail(&s, &id).await.summary.robot_current);
-    // ... restoring the body under another name flips it back ...
+    let res = reqwest::Client::new().put(s.url("/api/robots/rover")).json(&edited).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert!(res.json::<ApiError>().await.unwrap().message.contains("reset"));
+    assert!(list(&s).await[0].robot_current);
+    assert!(detail(&s, &id).await.summary.robot_current);
+    // ... a new name alone is saved and carried into the brain's summary ...
     let mut renamed = original.clone();
     renamed.name = "Renamed rover".into();
     put_json(&s, "/api/robots/rover", &renamed).await;
     let u = wait_update(&mut c, |r| r.id == id).await;
     assert!(u.robot_current);
-    assert!(list(&s).await[0].robot_current);
-    // ... a save that changes nothing about the body broadcasts nothing ...
-    put_json(&s, "/api/robots/rover", &original).await;
+    assert_eq!(u.robot_name, "Renamed rover");
+    assert_eq!(list(&s).await[0].robot_name, "Renamed rover");
+    // ... a save that changes nothing broadcasts nothing ...
+    put_json(&s, "/api/robots/rover", &renamed).await;
     let quiet = c.try_recv(Duration::from_millis(400)).await;
     assert!(quiet.is_none(), "unexpected {quiet:?}");
-    // ... and deleting the robot flips it.
-    delete(&s, "/api/robots/rover").await;
-    let u = wait_update(&mut c, |r| r.id == id).await;
-    assert!(!u.robot_current);
-    assert!(!list(&s).await[0].robot_current);
     put_json(&s, "/api/robots/rover", &original).await;
-    assert!(wait_update(&mut c, |r| r.id == id).await.robot_current);
+    assert_eq!(wait_update(&mut c, |r| r.id == id).await.robot_name, original.name);
+    // ... and a brain whose robot is gone (written past the API, as data
+    // from before the rule could be) is not current.
+    s.state.library.robots.delete("rover").unwrap();
+    assert!(!list(&s).await[0].robot_current);
+    assert!(!detail(&s, &id).await.summary.robot_current);
+    put_json(&s, "/api/robots/rover", &original).await;
+    assert!(list(&s).await[0].robot_current);
     s.shutdown().await;
 
     // A run stored before the field existed gets it from its history.
@@ -881,8 +906,10 @@ async fn body_tuning_runs() {
     let s = TestServer::start_with(data.clone(), web.clone()).await;
     let mut c = Client::connect(&s).await;
 
-    // A fixed-body run first: no body anywhere.
-    let fixed = start_run(&mut c).await;
+    // A fixed-body run first, of a copy of rover (rover's one brain is the
+    // tuned run below): no body anywhere.
+    rover_copy(&s, "rover-fixed").await;
+    let fixed = start_run_of(&mut c, "rover-fixed", tiny()).await;
     assert!(!fixed.tunes_body);
     wait_gen(&mut c, 1).await;
     assert_eq!(detail(&s, &fixed.id).await.body, None);
@@ -986,7 +1013,10 @@ async fn reinforcement_runs() {
     assert_eq!(d, tobor_model::ReinforcementConfig::default());
 
     let mut c = Client::connect(&s).await;
-    let evo = start_run(&mut c).await;
+    // The evolution run is a copy's (rover's one brain is the reinforcement
+    // run below).
+    rover_copy(&s, "rover-evo").await;
+    let evo = start_run_of(&mut c, "rover-evo", tiny()).await;
     assert_eq!(evo.learner, tobor_model::LearnerKind::Evolution);
     wait_gen(&mut c, 1).await;
     stop_run(&mut c, &evo.id).await;

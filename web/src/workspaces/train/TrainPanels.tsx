@@ -1,6 +1,6 @@
-// Train: the header of the brain being shown, with its controls. The brains
-// themselves are in the brain picker (pickers/BrainPicker.tsx); results are in
-// TrainResults.tsx; the new-brain dialog in NewRunForm.tsx.
+// Train: the header of the robot's brain, with its controls (train more,
+// pause, stop, reset) and its figures; results are in TrainResults.tsx; the
+// training settings dialog in NewRunForm.tsx.
 import { useEffect, useState } from "react";
 import type { RunDetail, RunSummary } from "../../api/types";
 import { Icon } from "../../components/icons";
@@ -12,7 +12,10 @@ import { activeRun, useTrain, type TrainSync } from "./trainStore";
 import { learnerTag, learnerWords } from "./learnerWords";
 import { useSearch } from "./searchStore";
 import { activeSearch } from "./searchModel";
-import { getSearchSync } from "./sync";
+import { getSearchSync, refreshTraining } from "./sync";
+import { ask } from "../../state/ask";
+import { resetQuestion } from "./oneBrain";
+import { BENCHMARK_COURSES } from "./robotStatus";
 
 /** Training state of a brain, in the words used everywhere. */
 export const STATUS_LABEL: Record<RunSummary["status"], string> = { running: "Training now", paused: "Paused", stopped: "Not training" };
@@ -88,12 +91,86 @@ export function useRunControls(run: RunDetail, sync: TrainSync) {
     err,
     trainMore,
     canTrainMore: ready && !busy && s.last_checkpoint !== null,
-    trainMoreLabel: busy ? "Stopping…" : otherSearch ? "Stop the body search and train this one" : blocking ? `Stop ${blocking.robot_name} and train this one` : "Train it more",
+    trainMoreLabel: busy ? "Stopping…" : otherSearch ? "Stop the body search and train this one" : blocking ? `Stop ${blocking.robot_name} and train this one` : "Train more",
     trainMoreTip: blockerName ? `Only one thing trains at a time: this stops ${blockerName} first` : "Continue training this brain from where it stopped",
     pause: () => sync.pause(s.id),
     resume: () => sync.unpause(s.id),
     stop: () => sync.stop(s.id),
   };
+}
+
+/**
+ * Reset brain: offered while the brain is not training; asks first (naming
+ * the robot and its generations), then deletes it so the robot can be
+ * trained from nothing.
+ */
+export function useResetBrain(run: RunDetail, sync: TrainSync) {
+  const s = run.summary;
+  const ready = useApp(selectServerReady);
+  const toast = useApp((x) => x.toast);
+  const [busy, setBusy] = useState(false);
+  const reset = async () => {
+    if ((await ask(resetQuestion(s.robot_name, s))) !== "reset") return;
+    setBusy(true);
+    const e = await sync.deleteRun(s.id);
+    setBusy(false);
+    if (e) toast(e, "error");
+    else void refreshTraining();
+  };
+  return { offered: s.status === "stopped", canReset: ready && !busy, busy, reset };
+}
+
+/** "Reset brain" as a button, while it is offered. */
+export function ResetBrainButton({ run, sync, className = "btn small danger-btn" }: { run: RunDetail; sync: TrainSync; className?: string }) {
+  const r = useResetBrain(run, sync);
+  if (!r.offered) return null;
+  return (
+    <Tip text="Delete this brain, so the robot can be trained from nothing, with other settings if wanted">
+      <button type="button" className={className} disabled={!r.canReset} onClick={() => void r.reset()}>
+        {Icon.reset} {r.busy ? "Resetting…" : "Reset brain"}
+      </button>
+    </Tip>
+  );
+}
+
+const STANDARD_TIP = "The standard test: the same 32 courses, sized to the robot and tried 5 times each, for every brain of every robot.";
+
+/** The brain's standard-test score, or "measure" for a stopped brain that has none. */
+function StandardTest({ run, sync }: { run: RunDetail; sync: TrainSync }) {
+  const s = run.summary;
+  const toast = useApp((x) => x.toast);
+  const ready = useApp(selectServerReady);
+  const [busy, setBusy] = useState(false);
+  const b = s.benchmark;
+  const measured = b !== null && b !== undefined && Number.isFinite(b);
+  if (!measured && (s.status !== "stopped" || s.last_checkpoint === null)) return null;
+  return (
+    <span className="rh-stat">
+      <span className="label">
+        standard test
+        <InfoTip text={measured ? STANDARD_TIP : `Score this brain on the standard test. ${STANDARD_TIP}`} />
+      </span>
+      {measured ? (
+        <b>
+          {(Math.max(0, Math.min(1, b)) * BENCHMARK_COURSES).toFixed(1)} of {BENCHMARK_COURSES}
+        </b>
+      ) : (
+        <button
+          type="button"
+          className="chip-toggle"
+          disabled={busy || !ready}
+          onClick={async () => {
+            setBusy(true);
+            const err = await sync.measureBenchmark(s.id);
+            setBusy(false);
+            if (err) toast(err, "error");
+          }}
+        >
+          {busy ? "measuring…" : "measure"}
+        </button>
+      )}
+    </span>
+  );
 }
 
 export function RunHeader({ run, sync }: { run: RunDetail; sync: TrainSync }) {
@@ -139,6 +216,7 @@ export function RunHeader({ run, sync }: { run: RunDetail; sync: TrainSync }) {
             </button>
           </Tip>
         )}
+        <ResetBrainButton run={run} sync={sync} />
         <Tip text="Open the body this brain was trained on in the robot editor as a new, unsaved robot (the saved robot is not touched)">
           <button className="btn small ghost" onClick={() => editRobotCopy(run.robot, `${run.robot.name} (from training)`)}>
             Edit a copy of this body
@@ -156,6 +234,7 @@ export function RunHeader({ run, sync }: { run: RunDetail; sync: TrainSync }) {
           <Stat label="physics steps / s" value={g ? formatRate(g.steps_per_sec) : "—"} />
         )}
         <Stat label="brain size" value={brain} tip={`Inputs → hidden layers → outputs. ${perGen}`} />
+        <StandardTest run={run} sync={sync} />
       </div>
     </div>
   );

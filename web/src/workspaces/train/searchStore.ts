@@ -75,7 +75,7 @@ export function upsertSearch(list: SearchInfo[], s: SearchInfo): SearchInfo[] {
 export interface SearchSyncHooks {
   /** Show a run in the arena (the train store's selection); null = nothing. */
   selectRun(runId: string | null): void;
-  /** A search the user started has appeared: close the new-brain dialog. */
+  /** A search the user started has appeared: close the settings dialog and show it. */
   onStarted?(info: SearchInfo): void;
   /** An error message the start answered with was handled here. */
   onStartError?(msg: object): void;
@@ -291,12 +291,15 @@ export function connectSearchSync(store: SearchStore, t: SyncTransport, getBacke
         set({ selected: null, detail: null, body: null, live: false });
         hooks.selectRun(null);
       }
+      // The server does not announce deletions: the list is fetched again.
+      await refresh();
       return null;
     },
-    async adopt(id: string, body: number, name: string): Promise<AdoptResponse> {
+    /** Save a body: "Save as" a new robot, or body 0's brain as the design's (`replace` its brain). */
+    async adopt(id: string, body: number, name: string, replace = false): Promise<AdoptResponse> {
       const b = getBackend();
       if (!b) throw new Error("No backend.");
-      return b.adoptBody(id, body, name);
+      return b.adoptBody(id, body, name, replace);
     },
     dispose() {
       if (reloadTimer) clearTimeout(reloadTimer);

@@ -86,7 +86,9 @@ function setup(list: SearchInfo[] = []) {
       return details.get(id)!;
     },
     searchDefaults: async () => ({ ...FALLBACK_SEARCH_DEFAULTS, variants: 8 }),
-    deleteSearch: async () => undefined,
+    deleteSearch: async (id: string) => {
+      list = list.filter((s) => s.id !== id);
+    },
   } as unknown as Backend;
   const store = createSearchStore();
   const selected: Array<string | null> = [];

@@ -16,12 +16,17 @@ import {
   duplicateCourse,
   duplicateRobot,
   notifyRobotsChanged,
+  putRobotInEditor,
   reportError,
   saveCourse,
   saveRobot,
+  trainingLink,
 } from "./library";
+import { BackendError } from "../api/backend";
+import { ask as askQuestion } from "./ask";
 import { setCourse, setRobot, useSelections } from "./selections";
-import { clone, emptyRobot, newCourseId, newRobotId } from "../model/robot";
+import { clone, emptyRobot, newCourseId, newRobotId, sameBody, uniqueName } from "../model/robot";
+import { changedBodyQuestion, whatItHas } from "../workspaces/train/oneBrain";
 import { emptyCourse } from "../model/course";
 import { withMovers } from "../model/movers";
 
@@ -176,7 +181,63 @@ export function answerLeave(a: LeaveAnswer): void {
 
 /** Save the open editor's document. */
 export function saveEditor(): Promise<boolean> {
-  return app().editor === "course" ? saveCourse() : saveRobot();
+  return app().editor === "course" ? saveCourse() : saveRobotDoc();
+}
+
+/**
+ * Save the robot. A brain belongs to the body it was trained on: when the
+ * body changed (anything but the name) and the robot has a brain or a body
+ * search, ask first: save the changed body as a new robot (the robot, its
+ * brain and its search stay as they were), or save it here and reset the
+ * brain and the search (stopped first if they train), or neither.
+ */
+async function saveRobotDoc(): Promise<boolean> {
+  const doc = useRobotEditor.getState().history.present;
+  const saved = app().robots.find((r) => r.id === doc.id);
+  const has = () => trainingLink()?.of(doc.id) ?? { brain: false, search: false };
+  if (saved && !sameBody(saved, doc)) {
+    const t = has();
+    if (t.brain || t.search) return saveChangedBody(saved.name, t);
+  }
+  const r = await putRobotInEditor();
+  if (r !== "conflict") return r === "ok";
+  // The server knew of a brain or a search the screen had not seen yet.
+  await trainingLink()?.refresh();
+  const t = has();
+  return saveChangedBody(saved?.name ?? doc.name, t.brain || t.search ? t : { brain: true, search: false });
+}
+
+async function saveChangedBody(savedName: string, t: { brain: boolean; search: boolean }): Promise<boolean> {
+  const doc = useRobotEditor.getState().history.present;
+  const what = whatItHas(t.brain, t.search) ?? "its brain";
+  const newName = uniqueName(doc.name, app().robots.map((r) => r.name));
+  const answer = await askQuestion(changedBodyQuestion(savedName, what, newName));
+  if (answer === "new") {
+    const copy: RobotSpec = { ...clone(doc), id: newRobotId(), name: newName };
+    try {
+      await backendOrThrow().putRobot(copy);
+    } catch (e) {
+      if (e instanceof BackendError && e.issues.length) useRobotEditor.setState({ serverIssues: e.issues });
+      reportError(e);
+      return false;
+    }
+    // The editor goes on with the new robot; leaving it shows that one.
+    loadRobot(copy, true);
+    openedSaved = false;
+    app().toast(`Saved “${newName}”.`, "ok");
+    await app().refreshLibrary();
+    notifyRobotsChanged();
+    return true;
+  }
+  if (answer === "reset") {
+    const stopped = (await trainingLink()?.stop(doc.id)) ?? null;
+    if (stopped) {
+      reportError(new Error(stopped));
+      return false;
+    }
+    return saveRobot({ reset: true });
+  }
+  return false;
 }
 
 /**
@@ -239,7 +300,7 @@ export async function deleteInEditor(): Promise<boolean> {
   if (inLibrary) {
     const gone = kind === "robot" ? await deleteRobot(d.id, d.name) : await deleteCourse(d.id, d.name);
     if (!gone) return false;
-  } else if (!window.confirm(`Discard the new ${kind} “${d.name || "Untitled"}”? It was never saved.`)) {
+  } else if ((await askQuestion({ title: `Discard ${d.name || "Untitled"}?`, lines: ["It was never saved."], choices: [{ key: "discard", label: "Discard", tone: "danger" }] })) !== "discard") {
     return false;
   }
   app().set({ editor: null });

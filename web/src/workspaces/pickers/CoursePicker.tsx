@@ -1,8 +1,10 @@
-// The course picker: a pill with the chosen course (a small thumbnail and its
-// name, or the dice and "Random terrain") that opens every saved course as a
-// tile with its result for the brain on screen, random terrain, new courses,
-// and "Try them all". Picking a tile plays it in the arena at once. The pencil
-// beside it edits the chosen saved course. The random-terrain controls show
+// The course picker, in the arena's header (Lab) and on the arena (Play): it
+// chooses what the arena plays, not what is trained. A pill with the chosen
+// course (a small thumbnail and its name, or the dice and "Random terrain")
+// that opens every saved course as a tile with its result for the brain on
+// screen, random terrain, new courses, and "Try them all". Picking a tile
+// plays it in the arena at once. The pencil beside it edits the chosen saved
+// course. The random-terrain controls show
 // under the arena (Lab) or in the side column (Play) while it is chosen.
 import { useMemo } from "react";
 import type { CourseSpec } from "../../api/types";
@@ -112,7 +114,7 @@ function NewCourseItems({ close }: { close(): void }) {
   );
 }
 
-export function CoursePicker({ tryAll = true }: { tryAll?: boolean }) {
+export function CoursePicker({ tryAll = true, align = "left" }: { tryAll?: boolean; align?: "left" | "right" }) {
   const courses = useApp((s) => s.courses);
   const shownId = useShownCourseId();
   const run = useTrain((s) => s.run?.detail ?? null);
@@ -136,7 +138,7 @@ export function CoursePicker({ tryAll = true }: { tryAll?: boolean }) {
   );
   return (
     <>
-      <Picker label={`Course: ${name}`} className="course-pk" popClassName="course-pop" button={face}>
+      <Picker label={`Course: ${name}`} className="course-pk" popClassName="course-pop" button={face} align={align}>
         {(close) => {
           const pick = (id: string) => {
             chooseCourse(id);

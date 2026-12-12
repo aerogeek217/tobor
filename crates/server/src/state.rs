@@ -52,8 +52,9 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Opens the library (seeding it from the presets if empty) and the runs
-    /// directory.
+    /// Opens the library (seeding it from the presets if empty), the runs
+    /// and searches (recovering any interrupted by a crash), and brings
+    /// older data under "one robot, one brain" ([`crate::migrate`]).
     pub fn new(config: Config) -> io::Result<AppState> {
         std::fs::create_dir_all(&config.data_dir)?;
         let library = Arc::new(Library::open(&config.data_dir, &config.presets_dir)?);
@@ -65,6 +66,19 @@ impl AppState {
             library.clone(),
             broadcast.clone(),
         )?);
+        // After crash recovery of runs and searches, before anything is
+        // served: one robot, one brain.
+        match crate::migrate::run(&config.data_dir, &library) {
+            Ok(moves) if !moves.is_empty() => eprintln!(
+                "tobor-server: one robot, one brain: {} move(s), listed in {}",
+                moves.len(),
+                config.data_dir.join(crate::migrate::LOG_FILE).display()
+            ),
+            Ok(_) => {}
+            Err(e) => eprintln!(
+                "tobor-server: one robot, one brain: cannot bring the saved data under the rule ({e}); it is tried again at the next start"
+            ),
+        }
         let threads = std::thread::available_parallelism()
             .map(|n| n.get() as u32)
             .unwrap_or(1);

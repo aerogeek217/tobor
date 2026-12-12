@@ -1,6 +1,9 @@
-// "Train a new brain": a dialog over the Train tab for the current robot. The
-// brains list stays visible behind it, so it is clear nothing is replaced.
-// Labels and controls only; explanations are tooltips.
+// The settings dialog over the screen for the current robot, in two kinds:
+// "train" (the brain's settings: how it learns, what it practises on, the
+// advanced settings) for a robot without a brain, and "search" (the same
+// settings for every body's brain, then the body search's own, SearchForm.tsx)
+// for a robot without a body search. Labels and controls only; explanations
+// are tooltips.
 import { useEffect, useMemo, useState } from "react";
 import type { ReinforcementConfig, TerrainFeature, TrainConfig } from "../../api/types";
 import { ALL_TERRAIN_FEATURES, MOVING_TERRAIN_FEATURES } from "../../api/types";
@@ -42,25 +45,15 @@ import { parseRounds, SearchSettings } from "./SearchForm";
 /** A new brain always learns step by step. */
 const WORDS = learnerWords("reinforcement");
 
-type BodyMode = "keep" | "search";
+/** What a body search is, for the search dialog's title. */
+export const SEARCH_TIP =
+  "A body search keeps a few bodies alive, each with its own brain, the design as it is now among them. Every round each body trains a little, all are compared on the same test, the worst are retired and changed copies of the better ones take their places: a new bone, a part removed or split, a copied limb, a sensor added or removed, a part resized. To change only its proportions, choose “Proportions only” under what may change. That starting design is never changed or retired, so it can always be compared against.";
 
-/** The two things a new session can do with the body, in plain words. */
-export const BODY_CHOICES: Array<{ mode: BodyMode; label: string; line: string; tip: string }> = [
-  {
-    mode: "keep",
-    label: "Keep the body as it is",
-    line: "Train a brain for the robot exactly as you built it.",
-    tip: "The usual choice: one brain, trained for this body.",
-  },
-  {
-    mode: "search",
-    label: "Search for a better body",
-    line: "Try changed bodies side by side, each with its own brain, and keep the best.",
-    tip: "A body search keeps a few bodies alive, each with its own brain, the design as it is now among them. Every round each body trains a little, all are compared on the same test, the worst are retired and changed copies of the better ones take their places: a new bone, a part removed or split, a copied limb, a sensor added or removed, a part resized. To change only its proportions, choose “Proportions only” under what may change. That starting design is never changed or retired, so you can always compare against it.",
-  },
-];
+/** What the training settings are, for the training dialog's title. */
+export const TRAIN_TIP = "The settings are kept with the brain: training more goes on with them. To train with other settings, reset the brain.";
 
-export function NewBrainDialog({ sync, robotId }: { sync: TrainSync; robotId: string }) {
+export function SettingsDialog({ sync, robotId, mode }: { sync: TrainSync; robotId: string; mode: "train" | "search" }) {
+  const searching = mode === "search";
   const robots = useApp((s) => s.robots);
   const courses = useApp((s) => s.courses);
   const ready = useApp(selectServerReady);
@@ -74,7 +67,6 @@ export function NewBrainDialog({ sync, robotId }: { sync: TrainSync; robotId: st
   const searchDefaults = useSearch((s) => s.defaults);
   const searchPending = useSearch((s) => s.pending);
   const searchStartError = useSearch((s) => s.startError);
-  const [searching, setSearching] = useState(false);
   const [searchCfg, setSearchCfg] = useState<BodySearchConfig>(() => copySearch(searchDefaults ?? FALLBACK_SEARCH_DEFAULTS));
   const [searchTouched, setSearchTouched] = useState(false);
   const [roundsText, setRoundsText] = useState("");
@@ -177,7 +169,6 @@ export function NewBrainDialog({ sync, robotId }: { sync: TrainSync; robotId: st
   }, [robot, hidden, form.numbers.clock_hz]);
   const problems = validateForm(form);
   if (searching) problems.push(...validateSearch(searchCfg, parseRounds(roundsText)));
-  const bodyMode: BodyMode = searching ? "search" : "keep";
   const canStart = ready && !!robot && problems.length === 0 && !hasErrors(robotIssues) && !pending && !searchPending && !busy;
 
   const toggleFeature = (f: TerrainFeature, on: boolean) => {
@@ -213,15 +204,16 @@ export function NewBrainDialog({ sync, robotId }: { sync: TrainSync; robotId: st
     if (err) setStopError(err);
     // On success the new brain's RunUpdate (or the new search's SearchUpdate) closes the dialog and selects it.
   };
+  const title = searching ? "Body search for" : "Train";
   const blocker = otherSearch ? `${otherSearch.robot_name}'s body search is ${otherSearch.status === "paused" ? "paused" : "running"}` : other ? `${other.robot_name}'s brain is ${other.status === "paused" ? "paused" : "training"}` : null;
 
   return (
     <div className="modal-backdrop" onClick={() => !busy && close()}>
-      <div className="modal new-brain" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={`Train a new brain for ${robot?.name ?? "this robot"}`}>
+      <div className="modal new-brain" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={`${title} ${robot?.name ?? "this robot"}`}>
         <div className="modal-head">
           <h2>
-            Train a new brain for {robot?.name ?? "this robot"}
-            <InfoTip text="Brains are saved while they train; this does not replace any other brain." />
+            {title} {robot?.name ?? "this robot"}
+            <InfoTip text={searching ? SEARCH_TIP : TRAIN_TIP} />
           </h2>
           <button className="icon-btn" onClick={close} disabled={busy} aria-label="Close">
             ×
@@ -347,19 +339,7 @@ export function NewBrainDialog({ sync, robotId }: { sync: TrainSync; robotId: st
             />
           </div>
 
-          <h3 className="modal-sub">The body</h3>
-          <div className="learn-choice body-choice" role="radiogroup" aria-label="The body">
-            {BODY_CHOICES.map((c) => (
-              <label key={c.mode} className={`learn-opt${bodyMode === c.mode ? " on" : ""}`}>
-                <input type="radio" name="body-mode" value={c.mode} aria-label={c.label} checked={bodyMode === c.mode} onChange={() => setSearching(c.mode === "search")} />
-                <span className="learn-name">
-                  {c.label}
-                  <InfoTip text={c.tip} />
-                </span>
-                <span className="learn-line">{c.line}</span>
-              </label>
-            ))}
-          </div>
+          {searching && robot && <h3 className="modal-sub">The bodies</h3>}
           {searching && robot && (
             <SearchSettings
               robot={robot}

@@ -20,10 +20,8 @@ export function learnerTag(kind: LearnerKind | undefined | null): { text: string
 export interface LearnerWords {
   /** What a generation is (dialog title tooltip, "How it works"). */
   generation: string;
-  /** The arena's view of many robots: switch label, its tooltip, and the word in the Replay tag. */
-  swarmLabel: string;
+  /** The arena's "Show all" (the others around the best brain): its tooltip. */
   swarmTip: string;
-  swarmWord: string;
   /** "16 variations" / "16 attempts". */
   many(n: number): string;
   /** Under the outcome of a many-robot replay. */
@@ -41,9 +39,7 @@ export interface LearnerWords {
 
 const EVOLUTION: LearnerWords = {
   generation: "Training works in generations: in each one, many variations of the brain try the courses and the best ideas are kept.",
-  swarmLabel: "Variations",
-  swarmTip: "Variations: the variations of the brain that training tries, as ghosts, with the best one highlighted",
-  swarmWord: "variations",
+  swarmTip: "Show all: the variations of the brain that training tries, as ghosts around the best one, which stays highlighted",
   many: (n) => `${n} variation${n === 1 ? "" : "s"}`,
   reachedOf: (r, n) => `${r} of ${n} variations reached the goal`,
   scoreBest: "Best variation",
@@ -55,9 +51,7 @@ const EVOLUTION: LearnerWords = {
 
 const STEP_BY_STEP: LearnerWords = {
   generation: "Training works in generations: in each one, the brain makes a set of attempts with small random nudges, then learns from what happened at every moment of them.",
-  swarmLabel: "Attempts",
-  swarmTip: "Attempts: the brain trying with small random nudges, as it does while it trains, as ghosts, with the best brain (no nudges) highlighted",
-  swarmWord: "attempts",
+  swarmTip: "Show all: the brain trying with small random nudges, as it does while it trains, as ghosts around the best brain (no nudges), which stays highlighted",
   many: (n) => `${n} attempt${n === 1 ? "" : "s"}`,
   reachedOf: (r, n) => `${r} of ${n} attempts reached the goal`,
   scoreBest: "Best attempt",

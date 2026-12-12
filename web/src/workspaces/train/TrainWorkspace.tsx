@@ -1,35 +1,38 @@
-// The one screen: the pick bar (robot, brain, course), then the brain in one
-// of two views (TrainViews.tsx): Play, to watch and decide what next, or Lab,
-// with every panel. A body search is always shown in Lab.
+// The one screen: the pick bar (the robot, its pencil, and when it has a body
+// search a switch between its brain and its search), then the robot's brain in
+// one of two views (TrainViews.tsx): Play, to watch and decide what next, or
+// Lab, with every panel; or its body search, always shown in Lab. A robot has
+// at most one brain and one body search (oneBrain.ts), so neither is chosen:
+// they are the robot's. The course is chosen in the arena's own header.
 //
 // Data flow: trainStore.ts (runs list + selected RunDetail, kept live by Gen /
-// Eval / RunUpdate and re-synced on reconnect), arenaStore.ts (what the arena
-// shows, attempt requests and the playback clock), both over the shared `ws`;
-// courseChoice.ts keeps the arena on the chosen course. The robot, brain and
-// course chosen are remembered in state/selections.ts.
-import { useEffect, useMemo, useRef } from "react";
-import type { RunSummary, SearchDetail, SearchInfo } from "../../api/types";
+// Eval / RunUpdate and re-synced on reconnect), searchStore.ts (searches and
+// the one on screen), arenaStore.ts (what the arena shows, attempt requests
+// and the playback clock), all over the shared `ws`; courseChoice.ts keeps the
+// arena on the chosen course. The robot, its side and the course are
+// remembered in state/selections.ts.
+import { useEffect, useMemo } from "react";
+import type { SearchDetail } from "../../api/types";
 import { selectServerReady, useApp } from "../../state/appStore";
-import { resolveRobotId, setBrain, setRobot, useSelections } from "../../state/selections";
+import { resolveRobotId, setRobot, setSide, shownSide, useSelections, type Side } from "../../state/selections";
 import { setView, useView } from "../../state/view";
 import { editRobot, newBlankRobot } from "../../state/editor";
 import { EditButton, PlusGlyph } from "../../components/Picker";
+import { Tip } from "../../components/Tip";
 import { RobotPicker } from "../pickers/RobotPicker";
-import { BrainPicker } from "../pickers/BrainPicker";
 import { Icon } from "../../components/icons";
 import { isTyping } from "../../components/WorldCanvas";
 import { trainStore, useTrain } from "./trainStore";
 import { getSearchSync, getTrainSync } from "./sync";
 import { searchStore, useSearch } from "./searchStore";
 import { FamilyTreePanel, SearchArenaPanel, SearchBodySection, SearchChartPanel, SearchPanel } from "./SearchPanels";
-import { searchesFor } from "./searchModel";
 import { nearestCheckpoint } from "./runModel";
 import { clock, pickGeneration, replayClient, trainArena, useArena } from "./arenaStore";
-import { NewBrainDialog } from "./NewRunForm";
-import { pickBrainFor } from "./robotStatus";
+import { SettingsDialog } from "./NewRunForm";
+import { brainOf, searchOf } from "./oneBrain";
 import { BrainActivityPanel, NoBrainCard, TrainLab, TrainPlay } from "./TrainViews";
 import { cancelBatch, openRunInArena, useTryAll } from "./courseChoice";
-import { CoursePicker, RandomTerrainControls } from "../pickers/CoursePicker";
+import { RandomTerrainControls } from "../pickers/CoursePicker";
 
 function useSync() {
   return useMemo(() => getTrainSync(), []);
@@ -46,6 +49,29 @@ function StageMessage({ title, children }: { title: string; children?: React.Rea
   );
 }
 
+const SIDES: Array<{ id: Side; label: string; tip: string }> = [
+  { id: "brain", label: "Brain", tip: "The robot's brain" },
+  { id: "search", label: "Body search", tip: "The robot's body search: changed bodies side by side, each with its own brain. Always shown in Lab." },
+];
+
+/** Brain | Body search, for a robot that has a search. */
+function SideSwitch({ side, onSide }: { side: Side; onSide(s: Side): void }) {
+  return (
+    <div className="view-switch side-switch" role="group" aria-label="Show">
+      {SIDES.map((o) => (
+        <Tip key={o.id} text={o.tip}>
+          <button type="button" aria-pressed={side === o.id} className={side === o.id ? "on" : undefined} onClick={() => onSide(o.id)}>
+            {o.label}
+          </button>
+        </Tip>
+      ))}
+    </div>
+  );
+}
+
+/** Open the training settings ("train") or the body search settings ("search"). */
+export const openSettings = (panel: "train" | "search") => trainStore.getState().set({ panel, startError: null });
+
 export function TrainWorkspace() {
   const sync = useSync();
   const view = useView((s) => s.view);
@@ -61,20 +87,29 @@ export function TrainWorkspace() {
   const runError = useTrain((s) => s.runError);
   const panel = useTrain((s) => s.panel);
   const pickedRobot = useSelections((s) => s.robotId);
-  const pickedBrain = useSelections((s) => s.brainId);
+  const sides = useSelections((s) => s.sides);
   const robotId = resolveRobotId(pickedRobot, library);
   const robot = library.find((r) => r.id === robotId) ?? null;
   const run = runData?.detail ?? null;
   const runId = run?.summary.id ?? null;
   const status = run?.summary.status ?? null;
+  const searches = useSearch((s) => s.searches);
   const selectedSearch = useSearch((s) => s.selected);
   const searchDetail = useSearch((s) => s.detail);
   const searchError = useSearch((s) => s.detailError);
   const searchInfo = useSearch((s) => s.searches.find((x) => x.id === s.selected) ?? null);
   const searchLive = useSearch((s) => s.live);
+
+  // The robot's one brain and one search; which of them is on screen. A
+  // search is shown in Lab: in Play the robot's brain is.
+  const brain = robotId ? brainOf(robotId, runs) : null;
+  const search = robotId ? searchOf(robotId, searches) : null;
+  const side = robotId ? shownSide(sides[robotId], brain !== null, search !== null) : "brain";
+  const shown: Side = view === "play" ? "brain" : side;
+  const wantSearch = shown === "search" && search ? search.id : null;
+  const brainId = brain?.id ?? null;
   // A body of the search on screen: Live is the search's, not the body's own.
   const inSearch = selectedSearch !== null && !!run?.summary.search;
-  const searches = useSearch((s) => s.searches);
 
   useEffect(() => {
     if (kind === "server") {
@@ -83,38 +118,15 @@ export function TrainWorkspace() {
     }
   }, [kind, sync]);
 
-  // Body searches live in Lab: switching to Play goes back to the robot's own brain.
+  // The search on screen is the robot's, when its side is shown.
   useEffect(() => {
-    if (view === "play" && searchStore.getState().selected !== null) getSearchSync().select(null);
-  }, [view]);
-  // ...and a search opened by any route (a new one just started, too) shows Lab.
+    if (searchStore.getState().selected !== wantSearch) getSearchSync().select(wantSearch);
+  }, [wantSearch]);
+  // Otherwise the robot's brain (a body of a search is shown only in its search).
   useEffect(() => {
-    if (selectedSearch !== null && useView.getState().view !== "lab") setView("lab");
-  }, [selectedSearch]);
-
-  // A search belongs to its design: choosing another robot leaves it.
-  const lastRobot = useRef(robotId);
-  useEffect(() => {
-    if (lastRobot.current === robotId) return;
-    lastRobot.current = robotId;
-    if (searchInfo && searchInfo.robot_id !== robotId) getSearchSync().select(null);
-  }, [robotId, searchInfo]);
-
-  // Train shows its robot's brain: the one chosen by hand when it still
-  // exists, else the robot's training brain, else its newest for the current
-  // body, else its newest. A brain chosen from "all robots" whose robot is no
-  // longer in the library is shown as chosen.
-  const selectedRun = runs.find((r) => r.id === selectedId);
-  // A body of a search is shown only inside its search view.
-  const strayBody = !!selectedRun?.search && selectedSearch === null;
-  useEffect(() => {
-    if (!runsLoaded || selectedSearch !== null) return;
-    const chosen = pickedBrain ? runs.find((r) => r.id === pickedBrain && !r.search) : undefined;
-    const keep = chosen && (chosen.robot_id === robotId || !library.some((r) => r.id === chosen.robot_id));
-    const want = keep ? chosen : robotId ? pickBrainFor(robotId, runs) : null;
-    if ((want?.id ?? null) !== selectedId || strayBody) sync.select(want?.id ?? null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [robotId, pickedBrain, runsLoaded, selectedId, runs.length, selectedSearch, strayBody]);
+    if (!runsLoaded || wantSearch !== null) return;
+    if (selectedId !== brainId) sync.select(brainId);
+  }, [runsLoaded, wantSearch, brainId, selectedId, sync]);
 
   // A newly opened brain: show its newest attempt on the chosen course.
   // "Try them all" results belong to the brain they were made with.
@@ -160,12 +172,22 @@ export function TrainWorkspace() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // A settings dialog for something the robot already has closes (another tab started it).
+  useEffect(() => {
+    if ((panel === "train" && brain) || (panel === "search" && search)) trainStore.getState().set({ panel: "run" });
+  }, [panel, brain, search]);
+
   const onPick = (g: number) => {
     if (!run) return;
     const c = nearestCheckpoint(run.checkpoints, g);
     if (c !== null) pickGeneration(c);
   };
-  const openNew = () => trainStore.getState().set({ panel: "new", startError: null });
+  const pickSide = (s: Side) => {
+    if (!robotId) return;
+    setSide(robotId, s);
+    // A body search is shown in Lab.
+    if (s === "search") setView("lab");
+  };
 
   const reconnecting = kind === "server" && wsStatus !== "open" && (run !== null || selectedSearch !== null);
   let stage: React.ReactNode;
@@ -177,7 +199,7 @@ export function TrainWorkspace() {
         </p>
       </StageMessage>
     );
-  } else if (kind === "probing" || (!ready && !runsLoaded)) {
+  } else if (kind === "probing" || !runsLoaded) {
     stage = <StageMessage title="Connecting to the server…" />;
   } else if (!robot) {
     stage = (
@@ -187,72 +209,36 @@ export function TrainWorkspace() {
         </button>
       </StageMessage>
     );
-  } else if (selectedSearch !== null) {
-    stage = searchDetail ? (
-      <SearchLab detail={searchDetail} />
-    ) : searchError ? (
-      <StageMessage title="Could not load this body search.">
-        <p className="note box">{searchError}</p>
-        <button className="btn" onClick={() => void getSearchSync().loadDetail(selectedSearch)}>
-          {Icon.reset} Try again
-        </button>
-      </StageMessage>
-    ) : (
-      <StageMessage title="Loading the body search…" />
-    );
-  } else if (runsLoaded && !selectedId) {
-    const own = searchesFor(robot.id, searches);
-    stage = (
-      <NoBrainCard
-        robot={robot}
-        canNew={ready}
-        onNew={openNew}
-        extra={
-          own.length > 0 && (
-            <button
-              type="button"
-              className="pill"
-              onClick={() => {
-                setView("lab");
-                getSearchSync().select(own[0].id);
-              }}
-            >
-              Open its body search
-            </button>
-          )
-        }
-      />
-    );
+  } else if (wantSearch !== null) {
+    stage =
+      searchDetail && searchDetail.info.id === wantSearch ? (
+        <SearchLab detail={searchDetail} />
+      ) : searchError ? (
+        <StageMessage title="Could not load this body search.">
+          <p className="note box">{searchError}</p>
+          <button className="btn" onClick={() => void getSearchSync().loadDetail(wantSearch)}>
+            {Icon.reset} Try again
+          </button>
+        </StageMessage>
+      ) : (
+        <StageMessage title="Loading the body search…" />
+      );
+  } else if (!brain) {
+    stage = <NoBrainCard robot={robot} canStart={ready} onTrain={() => openSettings("train")} onSearch={search ? undefined : () => openSettings("search")} />;
   } else if (runError && !run) {
     stage = (
       <StageMessage title="Could not load this brain.">
         <p className="note box">{runError}</p>
-        <button className="btn" onClick={() => selectedId && void sync.loadRun(selectedId)}>
+        <button className="btn" onClick={() => void sync.loadRun(brain.id)}>
           {Icon.reset} Try again
         </button>
       </StageMessage>
     );
-  } else if (!run || runLoading) {
+  } else if (!run || runId !== brain.id || runLoading) {
     stage = <StageMessage title="Loading the brain…" />;
   } else {
     stage = view === "play" ? <TrainPlay run={run} sync={sync} /> : <TrainLab run={run} version={runData!.version} sync={sync} onPick={onPick} />;
   }
-
-  const pickBrain = (r: RunSummary) => {
-    getSearchSync().select(null);
-    if (r.robot_id !== robotId && library.some((x) => x.id === r.robot_id)) setRobot(r.robot_id);
-    setBrain(r.id);
-    sync.select(r.id);
-  };
-  const pickSearch = (s: SearchInfo) => {
-    if (s.robot_id !== robotId && library.some((x) => x.id === s.robot_id)) {
-      lastRobot.current = s.robot_id; // not "another robot": the search's own
-      setRobot(s.robot_id);
-    }
-    // A body search is shown in Lab.
-    setView("lab");
-    getSearchSync().select(s.id);
-  };
 
   return (
     <div className="tab-screen">
@@ -260,15 +246,16 @@ export function TrainWorkspace() {
         <span className="pick-group">
           <RobotPicker robot={robot} onPick={(id) => setRobot(id)} />
           {robot && <EditButton name={robot.name} onClick={() => void editRobot(robot.id)} />}
-          <BrainPicker robotId={robotId} brain={selectedRun && !selectedRun.search ? selectedRun : null} searchId={selectedSearch} sync={sync} onPickBrain={pickBrain} onPickSearch={pickSearch} />
-        </span>
-        <span className="pick-group course-group">
-          <CoursePicker tryAll={selectedSearch === null} />
+          {robot && search && <SideSwitch side={shown} onSide={pickSide} />}
         </span>
         <div className="spacer" />
-        <button type="button" className="pill new-brain" disabled={!ready || !robot} onClick={openNew} title={ready ? undefined : "Training needs the Tobor server"}>
-          <PlusGlyph /> New brain
-        </button>
+        {robot && !search && (
+          <Tip text={ready ? "Search for a better body: changed bodies side by side, each with its own brain" : "Training needs the Tobor server"}>
+            <button type="button" className="pill" disabled={!ready} onClick={() => openSettings("search")}>
+              <PlusGlyph /> Body search
+            </button>
+          </Tip>
+        )}
       </div>
       {reconnecting && (
         <div className="conn-banner">
@@ -276,7 +263,8 @@ export function TrainWorkspace() {
         </div>
       )}
       <div className={`train-body view-${view}`}>{stage}</div>
-      {panel === "new" && robot && <NewBrainDialog sync={sync} robotId={robot.id} />}
+      {panel === "train" && robot && !brain && <SettingsDialog sync={sync} robotId={robot.id} mode="train" />}
+      {panel === "search" && robot && !search && <SettingsDialog sync={sync} robotId={robot.id} mode="search" />}
     </div>
   );
 }

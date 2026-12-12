@@ -524,6 +524,18 @@ const searches = new Map<string, Search>();
 
 const activeSearch = (): Search | undefined => [...searches.values()].find((s) => s.info.status !== "stopped");
 
+// One robot, one brain (protocol.rs): a library robot has at most one brain
+// (an ordinary run) and at most one body search.
+const brainOf = (robotId: string): Run | undefined => [...runs.values()].find((r) => r.detail.summary.robot_id === robotId && !r.detail.summary.search);
+const searchOf = (robotId: string): Search | undefined => [...searches.values()].find((s) => s.info.robot_id === robotId);
+const isActive = (status: RunSummary["status"]) => status !== "stopped";
+
+/** Delete a search with the runs of all its bodies (adopted copies stay). */
+function dropSearch(s: Search) {
+  for (const b of s.bodies.values()) runs.delete(b.runId);
+  searches.delete(s.info.id);
+}
+
 function searchInfo(s: Search): SearchInfo {
   const lib = robots.get(s.design.id);
   return { ...s.info, robot_current: !!lib && bodyKey(lib) === bodyKey(s.design) };
@@ -954,6 +966,7 @@ function onMessage(sock: MockSocket, text: string) {
       const busy = activeRun();
       if (busy) return error(`Run ${busy.detail.summary.id} is running; stop it before starting a body search`);
       if (searchBusy) return error(`Body search ${searchBusy.info.id} is running; stop it before starting another`);
+      if (searchOf(m.robot_id)) return error(`Robot "${m.robot_id}" already has a body search; discard it before starting another`);
       const issues = validateSearchStart(m.robot_id, m.config, m.search, m.rounds);
       if (issues.length) return error("The body search settings are not valid.", issues);
       const s = newSearch(robots.get(m.robot_id)!, m.config, m.search, m.rounds);
@@ -1001,6 +1014,7 @@ function onMessage(sock: MockSocket, text: string) {
       if (searchBusy) return error(`Body search ${searchBusy.info.id} is running; stop it before starting a run`);
       // The server's wording; the web client never lets the user hit it (it stops the other brain first).
       if (busy) return error(`Run ${busy.detail.summary.id} is running; stop it before starting another`);
+      if (brainOf(m.robot_id)) return error(`Robot "${m.robot_id}" already has a brain; train it more, or reset it first`);
       const issues = validateStart(m.robot_id, m.config);
       if (issues.length) return error("The training settings are not valid.", issues);
       const run = newRun(robots.get(m.robot_id)!, m.config);
@@ -1109,11 +1123,32 @@ const server = createServer((req, res) => {
   try {
     switch (what) {
       case "robots":
-        if (id && (method === "PUT" || method === "DELETE")) {
-          // Training status depends on the body: recompute robot_current after the change.
-          const done = libraryRoute(robots, method, id, res, () => readBody(req));
-          setTimeout(() => refreshRobotCurrent(id), 50);
-          return done;
+        if (id && method === "DELETE") {
+          // The robot's brain and search go with it; refused while either trains.
+          const brain = brainOf(id);
+          const search = searchOf(id);
+          if ((brain && isActive(brain.detail.summary.status)) || (search && isActive(search.info.status))) return json(res, 409, { message: `Robot "${id}" is training; stop it before deleting it.`, issues: [] });
+          if (brain) runs.delete(brain.detail.summary.id);
+          if (search) dropSearch(search);
+          return libraryRoute(robots, method, id, res, () => readBody(req));
+        }
+        if (id && method === "PUT") {
+          return void readBody(req).then((b) => {
+            const next = { ...(b as RobotSpec), id };
+            const prev = robots.get(id);
+            const brain = brainOf(id);
+            const search = searchOf(id);
+            if (prev && bodyKey(prev) !== bodyKey(next) && (brain || search)) {
+              if ((brain && isActive(brain.detail.summary.status)) || (search && isActive(search.info.status))) return json(res, 409, { message: `Robot "${id}" is training; stop it before changing its body.`, issues: [] });
+              if (url.searchParams.get("reset") !== "true") return json(res, 409, { message: `Robot "${id}" has a brain or a body search made for its body; save with reset=true to delete them.`, issues: [] });
+              if (brain) runs.delete(brain.detail.summary.id);
+              if (search) dropSearch(search);
+            }
+            robots.set(id, next);
+            json(res, 200, next);
+            // A rename only: the search and the brain show the new name.
+            setTimeout(() => refreshRobotCurrent(id), 50);
+          });
         }
         return libraryRoute(robots, method, id, res, () => readBody(req));
       case "courses":
@@ -1178,7 +1213,17 @@ const server = createServer((req, res) => {
           if (!b) return json(res, 404, { message: `No body ${parts[4]} in this search.`, issues: [] });
           return void readBody(req).then((q) => {
             const name = String((q as AdoptRequest | undefined)?.name ?? "").trim();
+            const replace = (q as AdoptRequest | undefined)?.replace === true;
             if (body !== 0 && !name) return json(res, 400, { message: "Give the new robot a name.", issues: [] });
+            if (body === 0) {
+              // The design gets this brain as its one brain.
+              const lib = robots.get(s.design.id);
+              if (!lib || bodyKey(lib) !== bodyKey(s.design)) return json(res, 409, { message: "The robot is no longer the design this search started from.", issues: [] });
+              const own = brainOf(s.design.id);
+              if (own && isActive(own.detail.summary.status)) return json(res, 409, { message: `${lib.name}'s brain is training; stop it first.`, issues: [] });
+              if (own && !replace) return json(res, 409, { message: `${lib.name} already has a brain; send replace to put this one in its place.`, issues: [] });
+              if (own) runs.delete(own.detail.summary.id);
+            }
             const src = runs.get(b.runId)!;
             // For body 0 the design itself; otherwise a new library robot with this body.
             // The real server makes the id from the name: "Rover Plus" → rover-plus, then -2, -3 if taken.
@@ -1200,8 +1245,7 @@ const server = createServer((req, res) => {
         }
         if (method === "DELETE") {
           if (s.info.status !== "stopped") return json(res, 409, { message: "Stop the body search before deleting it.", issues: [] });
-          for (const b of s.bodies.values()) runs.delete(b.runId);
-          searches.delete(id);
+          dropSearch(s);
           return json(res, 204);
         }
         return json(res, 200, searchDetail(s));

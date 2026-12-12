@@ -1,4 +1,4 @@
-// A small still picture of a robot in its rest pose: in the new-brain dialog
+// A small still picture of a robot in its rest pose: in the settings dialog
 // (click a part, joint or rangefinder to lock it; locked ones are grey and
 // dashed) and in the body summary (the design as an outline under the tuned
 // body). Both robots stand on the same ground line, centred.

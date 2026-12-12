@@ -2,6 +2,7 @@
 // API (crates/model/src/protocol.rs); `LocalBackend` keeps everything in
 // localStorage so the editors work with no server at all.
 import type {
+  AdoptRequest,
   AdoptResponse,
   ApiError,
   BodySearchConfig,
@@ -37,7 +38,12 @@ export interface Backend {
   readonly kind: BackendKind;
   listRobots(): Promise<RobotSpec[]>;
   getRobot(id: string): Promise<RobotSpec>;
-  putRobot(robot: RobotSpec): Promise<RobotSpec>;
+  /**
+   * Save a robot. A change to the body of a robot that has a brain or a body
+   * search is refused (409) unless `reset`, which deletes that brain and that
+   * search first (`PUT /robots/{id}?reset=true`).
+   */
+  putRobot(robot: RobotSpec, opts?: { reset?: boolean }): Promise<RobotSpec>;
   deleteRobot(id: string): Promise<void>;
   listCourses(): Promise<CourseSpec[]>;
   getCourse(id: string): Promise<CourseSpec>;
@@ -60,8 +66,12 @@ export interface Backend {
   listSearches(): Promise<SearchInfo[]>;
   getSearch(id: string): Promise<SearchDetail>;
   deleteSearch(id: string): Promise<void>;
-  /** Adopt one body of a search (`POST /api/searches/{id}/bodies/{body}/adopt`). */
-  adoptBody(searchId: string, body: number, name: string): Promise<AdoptResponse>;
+  /**
+   * Save one body of a search (`POST /api/searches/{id}/bodies/{body}/adopt`):
+   * "Save as" a new robot, or for body 0 "Save this brain" as the design's
+   * brain (`replace` when the design already has one).
+   */
+  adoptBody(searchId: string, body: number, name: string, replace?: boolean): Promise<AdoptResponse>;
 }
 
 // ---------------------------------------------------------------------------
@@ -105,7 +115,7 @@ export class HttpBackend implements Backend {
 
   listRobots = () => this.req<RobotSpec[]>("GET", "/robots");
   getRobot = (id: string) => this.req<RobotSpec>("GET", `/robots/${encodeURIComponent(id)}`);
-  putRobot = (r: RobotSpec) => this.req<RobotSpec>("PUT", `/robots/${encodeURIComponent(r.id)}`, r);
+  putRobot = (r: RobotSpec, opts?: { reset?: boolean }) => this.req<RobotSpec>("PUT", `/robots/${encodeURIComponent(r.id)}${opts?.reset ? "?reset=true" : ""}`, r);
   deleteRobot = (id: string) => this.req<void>("DELETE", `/robots/${encodeURIComponent(id)}`);
   listCourses = () => this.req<CourseSpec[]>("GET", "/courses");
   getCourse = (id: string) => this.req<CourseSpec>("GET", `/courses/${encodeURIComponent(id)}`);
@@ -122,8 +132,8 @@ export class HttpBackend implements Backend {
   listSearches = () => this.req<SearchInfo[]>("GET", "/searches");
   getSearch = (id: string) => this.req<SearchDetail>("GET", `/searches/${encodeURIComponent(id)}`);
   deleteSearch = (id: string) => this.req<void>("DELETE", `/searches/${encodeURIComponent(id)}`);
-  adoptBody = (searchId: string, body: number, name: string) =>
-    this.req<AdoptResponse>("POST", `/searches/${encodeURIComponent(searchId)}/bodies/${body}/adopt`, { name });
+  adoptBody = (searchId: string, body: number, name: string, replace = false) =>
+    this.req<AdoptResponse>("POST", `/searches/${encodeURIComponent(searchId)}/bodies/${body}/adopt`, { name, replace } satisfies AdoptRequest);
 }
 
 // ---------------------------------------------------------------------------

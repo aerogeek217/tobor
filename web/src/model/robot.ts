@@ -117,3 +117,33 @@ export function newCourseId(): string {
 export function clone<T>(x: T): T {
   return JSON.parse(JSON.stringify(x)) as T;
 }
+
+/** A JSON value with object keys sorted and null or missing fields dropped, so two specs compare by content. */
+function canonical(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(canonical);
+  if (v && typeof v === "object") {
+    const out: Record<string, unknown> = {};
+    for (const k of Object.keys(v as object).sort()) {
+      const x = (v as Record<string, unknown>)[k];
+      if (x !== null && x !== undefined) out[k] = canonical(x);
+    }
+    return out;
+  }
+  return v;
+}
+
+/**
+ * The same body: everything but the name is equal (the id, parts, joints,
+ * sensors and core part). Mirrors `same_body` in crates/server/src/runs/mod.rs,
+ * which decides whether saving a robot changes the body its brain was trained on.
+ */
+export function sameBody(a: RobotSpec, b: RobotSpec): boolean {
+  return JSON.stringify(canonical({ ...a, name: "" })) === JSON.stringify(canonical({ ...b, name: "" }));
+}
+
+/** `base` if no name in `taken` is it, else "base 2", "base 3" … */
+export function uniqueName(base: string, taken: readonly string[]): string {
+  const used = new Set(taken.map((n) => n.trim().toLowerCase()));
+  if (!used.has(base.trim().toLowerCase())) return base;
+  for (let k = 2; ; k++) if (!used.has(`${base} ${k}`.toLowerCase())) return `${base} ${k}`;
+}

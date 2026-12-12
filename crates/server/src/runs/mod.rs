@@ -294,6 +294,71 @@ impl RunManager {
             .collect())
     }
 
+    /// The brain of robot `robot_id`: its ordinary runs (not bodies of a
+    /// search), newest first. The rules keep this to at most one; a list so
+    /// that callers clear everything if older data ever held more
+    /// (blocking).
+    pub fn brains_of(&self, robot_id: &str) -> io::Result<Vec<RunSummary>> {
+        Ok(self
+            .robot_runs(robot_id)?
+            .into_iter()
+            .filter(|s| s.search.is_none())
+            .collect())
+    }
+
+    /// True if run `id` is the active run (training or paused).
+    pub fn is_active(&self, id: &str) -> bool {
+        self.active_shared().is_some_and(|s| s.id == id)
+    }
+
+    /// Deletes stored run `id`'s folder; the caller holds the lifecycle
+    /// lock and has checked that the run is not active (blocking).
+    pub(crate) fn remove_dir(&self, id: &str) -> io::Result<()> {
+        let dir = self.dir(id);
+        if check_id(id) && dir.dir.is_dir() {
+            dir.delete()?;
+        }
+        Ok(())
+    }
+
+    /// After a change of robot `robot_id`'s name only: brings
+    /// `RunSummary::robot_name` of its brain up to date and broadcasts
+    /// `RunUpdate`. The active run gets the name in its live summary, which
+    /// its worker writes with its next update (blocking).
+    pub(crate) fn rename_brain(&self, robot_id: &str, name: &str) {
+        let brains = match self.brains_of(robot_id) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("tobor-server: cannot list runs: {e}");
+                return;
+            }
+        };
+        for b in brains.into_iter().filter(|b| b.robot_name != name) {
+            if let Some(shared) = self.active_shared().filter(|s| s.id == b.id) {
+                lock(&shared.summary).robot_name = name.to_string();
+                if let Some(run) = self.active_report() {
+                    let _ = self.broadcast.send(Broadcast::Msg(Arc::new(ServerMsg::RunUpdate { run })));
+                }
+                continue;
+            }
+            self.rename_stored(&b.id, name);
+        }
+    }
+
+    /// Sets `robot_name` in stopped run `id`'s summary and broadcasts
+    /// `RunUpdate` (blocking).
+    pub(crate) fn rename_stored(&self, id: &str, name: &str) {
+        let dir = self.dir(id);
+        match dir.read_meta() {
+            Ok(mut meta) => {
+                let mut summary = meta.summary.clone();
+                summary.robot_name = name.to_string();
+                self.publish(&dir, &mut meta, summary);
+            }
+            Err(e) => eprintln!("tobor-server: run {id}: cannot read run.json: {e}"),
+        }
+    }
+
     /// After robot `robot_id` was saved or deleted: broadcasts a `RunUpdate`
     /// for each of its runs whose `robot_current` differs from `before`
     /// (from [`Self::robot_runs`] taken before the change). Blocking.
@@ -408,7 +473,12 @@ impl RunManager {
             return Err(e);
         }
         let runs_dir = self.runs_dir.clone();
+        let me = self.clone();
         let (trainer, dir, meta) = blocking(move || {
+            // One robot, one brain.
+            if let Some(b) = me.brains_of(&robot.id)?.first() {
+                return Err(has_brain_error(&robot.name, b.generation));
+            }
             let created_at = now_unix();
             let id = storage::new_run_id(&runs_dir, &robot.id, created_at);
             let trainer = Trainer::new(&id, robot.clone(), config.clone(), library)
@@ -768,6 +838,19 @@ impl RunManager {
             None => OpError::new(format!("Run {id} has no checkpoint yet.")),
         })
     }
+}
+
+/// `TrainStart` for a robot that already has a brain.
+pub fn has_brain_error(robot_name: &str, generations: u32) -> OpError {
+    OpError::new(format!(
+        "{robot_name} already has a brain ({}). Train it more to continue it, or reset its brain first to train a new one.",
+        generations_text(generations)
+    ))
+}
+
+/// "1 generation", "12 generations".
+pub fn generations_text(n: u32) -> String {
+    if n == 1 { "1 generation".into() } else { format!("{n} generations") }
 }
 
 /// Startup: a run whose `run.json` does not say `Stopped` was interrupted.

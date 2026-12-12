@@ -8,7 +8,7 @@ import { FALLBACK_REINFORCEMENT_DEFAULTS, MAX_ATTEMPTS, MIN_ATTEMPTS, validateRe
 import { LocalBackend, type KeyValueStore } from "../../api/backend";
 import { ADVANCED_FIELDS, FALLBACK_TRAIN_DEFAULTS, fromForm, REINFORCEMENT_FIELDS, toForm, validateForm } from "./configForm";
 import { learnerTag, learnerWords } from "./learnerWords";
-import { brainRow, brainRowText, robotTraining, trainingShort, trainingText } from "./robotStatus";
+import { robotTraining, trainingShort, trainingText } from "./robotStatus";
 
 const base = (): TrainConfig => JSON.parse(JSON.stringify(FALLBACK_TRAIN_DEFAULTS)) as TrainConfig;
 const steps = (): TrainConfig => ({ ...base(), learner: { type: "reinforcement", settings: { ...FALLBACK_REINFORCEMENT_DEFAULTS, attempts: 256, value_hidden: [32] } } });
@@ -129,7 +129,6 @@ describe("words", () => {
   });
   it("calls a step-by-step brain's many robots attempts, not variations", () => {
     const w = learnerWords("reinforcement");
-    expect(w.swarmLabel).toBe("Attempts");
     expect(w.reachedOf(3, 16)).toBe("3 of 16 attempts reached the goal");
     expect(w.scoreBest).toBe("Best attempt");
     expect(w.scoreMean).toBe("Average attempt");
@@ -137,7 +136,7 @@ describe("words", () => {
   });
   it("keeps evolution's words as they were", () => {
     const w = learnerWords("evolution");
-    expect(w.swarmLabel).toBe("Variations");
+    expect(w.swarmTip).toContain("variations");
     expect(w.reachedOf(3, 16)).toBe("3 of 16 variations reached the goal");
     expect(w.scoreBest).toBe("Best variation");
     expect(w.many(1)).toBe("1 variation");
@@ -181,12 +180,6 @@ describe("brains are described with how they learned", () => {
   });
   it("but not for step by step", () => {
     expect(trainingText(robotTraining("walker", [run({})]))).toBe("Trained · 120 generations · reaches the goal in 50% of tries on new terrain");
-    expect(brainRow(run({})).learned).toBeNull();
-    expect(brainRowText(run({}))).not.toContain("step by step");
-  });
-  it("in brain rows", () => {
-    expect(brainRow(evo()).learned).toBe("evolution");
-    expect(brainRowText(evo())).toContain("120 generations · evolution · 50% new terrain");
   });
 });
 

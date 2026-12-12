@@ -6,25 +6,36 @@
 //! |---|---|
 //! | `GET /robots` | → `RobotSpec[]` |
 //! | `GET /robots/{id}` | → `RobotSpec` |
-//! | `PUT /robots/{id}` | `RobotSpec` → `RobotSpec` (create or replace; validated) |
-//! | `DELETE /robots/{id}` | → 204 |
+//! | `PUT /robots/{id}` | `RobotSpec` → `RobotSpec` (create or replace; validated). Changing the body (anything but the name) of a robot that has a brain or a body search is refused with 409 unless the query has `reset=true`, which deletes that brain and that search first. Refused with 409 while that brain trains or that search runs. |
+//! | `DELETE /robots/{id}` | → 204. Deletes the robot's brain and its body search too; refused with 409 while either is active. |
 //! | `GET /courses`, `GET/PUT/DELETE /courses/{id}` | same shape with `CourseSpec` |
 //! | `POST /generate-course` | `GenParams` → `CourseSpec` (not saved) |
 //! | `GET /train-defaults` | → `TrainConfig` |
 //! | `GET /body-defaults` | → `BodyTuning` (the starting values for `TrainConfig::body`) |
 //! | `POST /body-plan` | `BodyPlanRequest` → `BodyPlan` (what a tuning would change; nothing is saved) |
 //! | `GET /reinforcement-defaults` | → `ReinforcementConfig` (the starting values for `Learner::Reinforcement`) |
-//! | `GET /runs` | → `RunSummary[]` |
+//! | `GET /runs` | → `RunSummary[]`. A robot has at most one run that is not a body of a search: its brain (see "One robot, one brain" below). |
 //! | `GET /runs/{id}` | → `RunDetail` |
-//! | `DELETE /runs/{id}` | → 204 (refused for a run that belongs to a body search) |
+//! | `DELETE /runs/{id}` | → 204 (refused for a run that belongs to a body search). This is "Reset brain". |
 //! | `POST /runs/{id}/benchmark` | → `RunSummary` with `benchmark` set: scores the run's newest saved brain on the standard test and keeps the result in its summary (its history is not changed). 409 while the run trains: its next evaluation measures it |
 //! | `GET /search-defaults` | → `BodySearchConfig` |
-//! | `GET /searches` | → `SearchInfo[]` |
+//! | `GET /searches` | → `SearchInfo[]`. A robot has at most one. |
 //! | `GET /searches/{id}` | → `SearchDetail` |
-//! | `DELETE /searches/{id}` | → 204 (the search and the runs of all its bodies; adopted copies stay) |
+//! | `DELETE /searches/{id}` | → 204 (the search and the runs of all its bodies; adopted copies stay). This is "Discard". |
 //! | `POST /searches/{id}/bodies/{body}/adopt` | `AdoptRequest` → `AdoptResponse` |
 //!
 //! Errors are a non-2xx status with an [`ApiError`] body.
+//!
+//! # One robot, one brain
+//!
+//! A library robot has at most one brain (a run whose `RunSummary::search`
+//! is `None`) and at most one body search, and both are for the robot's
+//! current body. The server keeps this: [`ClientMsg::TrainStart`] is refused
+//! for a robot that has a brain, [`ClientMsg::SearchStart`] for a robot that
+//! has a search, and a robot's body cannot be changed under them (see
+//! `PUT /robots/{id}`). Data saved before these rules is moved under them
+//! when the server starts: every extra brain and search gets a robot of its
+//! own, with the body it was trained on; nothing trained is deleted.
 //!
 //! # WebSocket `/ws`
 //!
@@ -269,7 +280,9 @@ pub enum ClientMsg {
     PlaygroundReset,
     PlaygroundStop,
 
-    /// Start a new run for a library robot.
+    /// Start training a library robot that has no brain yet: this makes its
+    /// brain. Refused for a robot that has one (continue it with
+    /// `TrainResume`, or delete it first).
     TrainStart {
         robot_id: String,
         config: TrainConfig,
@@ -286,7 +299,8 @@ pub enum ClientMsg {
     /// Stop training; the run keeps its checkpoints and can be resumed.
     TrainStop { run_id: String },
 
-    /// Start a body search from a library robot (the design). `config` is
+    /// Start a body search from a library robot (the design). Refused for
+    /// a robot that already has a search (delete it first). `config` is
     /// the run settings every body trains with (`config.body` must be
     /// `None`); `search` the search's own settings. `rounds`: stop by
     /// itself after this many rounds; `None` = until stopped.

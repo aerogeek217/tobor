@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { CourseScore, EpisodeResult, RobotSpec, RunDetail, RunSummary } from "../../api/types";
 import { batchFor, generationOnScreen, shortOutcome, shortTileLine, tileResult, type Batch } from "./tiles";
-import { trainPickFor } from "./trainSelection";
+import { robotFor } from "./trainSelection";
 import { startingDifficulty } from "./courseChoice";
 import { thumbScales } from "../../components/thumbs";
 
@@ -133,29 +133,19 @@ describe("course thumbnails", () => {
 const run = (p: Partial<RunSummary>): RunSummary => ({ id: "x", robot_id: "rover", status: "stopped", generation: 10, created_at: 1, robot_current: true, search: null, ...p }) as RunSummary;
 const robots = [{ id: "rover" }, { id: "dog" }] as RobotSpec[];
 
-describe("the chosen brain follows the brain on screen", () => {
-  const older = run({ id: "older", created_at: 1 });
-  const newest = run({ id: "newest", created_at: 5 });
-  const dogs = run({ id: "dogs", robot_id: "dog", created_at: 3 });
-  const gone = run({ id: "gone", robot_id: "deleted-robot", created_at: 4 });
-  const runs = [older, newest, dogs, gone];
-
-  it("an older brain of its robot is remembered; the default is remembered as default", () => {
-    expect(trainPickFor(older, { robotId: "rover", brainId: null }, robots, runs)).toEqual({ robotId: "rover", brainId: "older" });
-    expect(trainPickFor(newest, { robotId: "rover", brainId: "older" }, robots, runs)).toEqual({ robotId: "rover", brainId: null });
-  });
+describe("the chosen robot follows the brain on screen", () => {
+  const rovers = run({ id: "rovers" });
+  const dogs = run({ id: "dogs", robot_id: "dog" });
+  const gone = run({ id: "gone", robot_id: "deleted-robot" });
 
   it("another library robot's brain brings its robot along", () => {
-    expect(trainPickFor(dogs, { robotId: "rover", brainId: null }, robots, runs)).toEqual({ robotId: "dog", brainId: null });
+    expect(robotFor(dogs, "rover", robots)).toBe("dog");
   });
 
-  it("a brain of a robot no longer in the library keeps the chosen robot", () => {
-    expect(trainPickFor(gone, { robotId: "rover", brainId: null }, robots, runs)).toEqual({ robotId: "rover", brainId: "gone" });
-  });
-
-  it("a body of a body search changes nothing", () => {
-    const body = run({ id: "body", search: { search: "s1", body: 2 } as RunSummary["search"] });
-    const pick = { robotId: "rover", brainId: "older" };
-    expect(trainPickFor(body, pick, robots, runs)).toBe(pick);
+  it("its own brain, a robot no longer in the library or a body of a search change nothing", () => {
+    expect(robotFor(rovers, "rover", robots)).toBeNull();
+    expect(robotFor(gone, "rover", robots)).toBeNull();
+    expect(robotFor(run({ id: "body", robot_id: "dog", search: { search: "s1", body: 2 } as RunSummary["search"] }), "rover", robots)).toBeNull();
+    expect(robotFor(undefined, "rover", robots)).toBeNull();
   });
 });

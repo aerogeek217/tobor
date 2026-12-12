@@ -7,6 +7,7 @@ import { Tip } from "./components/Tip";
 import { TrainingIndicator } from "./components/TrainingIndicator";
 import { ConnectionBadge } from "./components/ConnectionBadge";
 import { LeaveDialog } from "./components/LeaveDialog";
+import { AskDialog } from "./components/AskDialog";
 import { isTyping } from "./components/WorldCanvas";
 import { TrainWorkspace } from "./workspaces/train/TrainWorkspace";
 import { EditorScreen } from "./workspaces/editor/EditorScreen";
@@ -115,6 +116,7 @@ export function App() {
       )}
       <Toasts />
       <LeaveDialog />
+      <AskDialog />
       {howItWorks.open && <HowItWorks onClose={howItWorks.hide} />}
     </div>
   );

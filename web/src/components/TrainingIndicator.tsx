@@ -1,16 +1,15 @@
 // The app-wide answer to "is anything training right now?": shown in the top
 // bar while a brain trains (or is paused), or while a body search runs (or is
-// paused), absent otherwise. Clicking it shows that robot and brain, or that
-// search (in Lab). While that brain or search is the one on screen it is
+// paused), absent otherwise. Clicking it shows that robot on its brain, or on
+// its search (in Lab). While that brain or search is the one on screen it is
 // absent too: the screen itself says so, once.
 import { useApp } from "../state/appStore";
 import { leaveEditor } from "../state/editor";
-import { setRobot } from "../state/selections";
+import { setRobot, setSide } from "../state/selections";
 import { setView } from "../state/view";
 import { activeRun, useTrain } from "../workspaces/train/trainStore";
 import { useSearch } from "../workspaces/train/searchStore";
 import { activeSearch, bodyNameLower } from "../workspaces/train/searchModel";
-import { getSearchSync, getTrainSync } from "../workspaces/train/sync";
 import { Tip } from "./Tip";
 import { useSteadyTraining } from "../workspaces/train/SearchPanels";
 
@@ -40,8 +39,8 @@ export function TrainingIndicator() {
     const limit = search.stop_at_round !== null ? ` of ${search.stop_at_round}` : "";
     const open = async () => {
       if (!(await openOn(search.robot_id))) return;
+      setSide(search.robot_id, "search");
       setView("lab");
-      getSearchSync().select(search.id);
     };
     return (
       <Tip text={`${paused ? "Paused" : "Searching for a better body for"} ${search.robot_name} · round ${round}${limit} · ${now}. The search runs in the background on the server. Click to watch it.`}>
@@ -61,8 +60,7 @@ export function TrainingIndicator() {
   const paused = a.status === "paused";
   const open = async () => {
     if (!(await openOn(a.robot_id))) return;
-    getSearchSync().select(null);
-    getTrainSync().select(a.id);
+    setSide(a.robot_id, "brain");
   };
   return (
     <Tip text={`${paused ? "Paused" : "Training"} ${a.robot_name} · generation ${a.generation}. Training runs in the background on the server. Click to watch it.`}>

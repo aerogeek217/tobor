@@ -29,11 +29,6 @@ export function activeSearch(searches: SearchInfo[]): SearchInfo | undefined {
   return searches.find((s) => s.status === "running" || s.status === "paused");
 }
 
-/** A robot's searches, newest first. */
-export function searchesFor(robotId: string, searches: SearchInfo[]): SearchInfo[] {
-  return searches.filter((s) => s.robot_id === robotId).sort((a, b) => b.created_at - a.created_at);
-}
-
 // ---------------------------------------------------------------- words
 
 /** "Starting design" for body 0 (the design the search started from), else "Body 5". */

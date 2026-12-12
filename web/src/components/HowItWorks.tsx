@@ -30,7 +30,7 @@ export function useHowItWorks() {
 }
 
 export const STEPS: Array<{ n: number; title: string; text: string }> = [
-  { n: 1, title: "Train", text: "Pick a robot. It practises until its brain works. Every brain is saved." },
+  { n: 1, title: "Train", text: "Pick a robot and train it. Its one brain is saved as it learns." },
   { n: 2, title: "Watch", text: "Watch any saved generation on any course, even while the brain trains." },
   { n: 3, title: "Edit", text: "The pencil opens a robot or course in its editor; New makes one." },
 ];

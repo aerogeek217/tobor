@@ -92,6 +92,8 @@ function setup(runs: RunSummary[] = [summary()]) {
     getRun: () => pendingDetail.promise,
     deleteRun: async (id: string) => {
       if (id === "locked") throw new BackendError("Run is training", 409);
+      // The server's list after the delete.
+      runs = runs.filter((r) => r.id !== id);
     },
     trainDefaults: async () => FALLBACK_TRAIN_DEFAULTS,
   } as unknown as Backend;

@@ -392,16 +392,11 @@ function ArenaOverlays({ training, followCam, live, label }: { training: boolean
       <div className="overlay-top" ref={rowRef}>
         <div className="ot-left">
           <div className={`seg view-seg${iconsOnly ? " icons" : ""}`}>
-            <Tip text="Best brain: the best brain so far, alone">
-              <button className={who === "champion" ? "on" : ""} aria-label="Best brain" onClick={() => updateArena({ who: "champion" })}>
-                <BestGlyph />
-                <span className="seg-label">Best brain</span>
-              </button>
-            </Tip>
+            {/* The best brain is always on screen; this adds the others around it. */}
             <Tip text={words.swarmTip}>
-              <button className={who === "swarm" ? "on" : ""} aria-label={words.swarmLabel} onClick={() => updateArena({ who: "swarm" })}>
+              <button className={who === "swarm" ? "on" : ""} aria-pressed={who === "swarm"} aria-label="Show all" onClick={() => updateArena({ who: who === "swarm" ? "champion" : "swarm" })}>
                 <SwarmGlyph />
-                <span className="seg-label">{words.swarmLabel}</span>
+                <span className="seg-label">Show all</span>
               </button>
             </Tip>
             {who === "swarm" &&
@@ -420,7 +415,7 @@ function ArenaOverlays({ training, followCam, live, label }: { training: boolean
               }
             >
               <span className="floating arena-tag replay-tag" tabIndex={0}>
-                <span className="fixed">{label ? (who === "swarm" ? `${label} · ${words.swarmWord}` : label) : who === "swarm" ? words.swarmWord : brainWord(h.generation, newest, meta.status)}</span>
+                <span className="fixed">{label ?? brainWord(h.generation, newest, meta.status)}</span>
                 <span className="sep" />
                 <span className="mono fixed">generation {h.generation}</span>
                 {!label && (
@@ -585,15 +580,6 @@ function ShowNewest() {
         {w.text}
       </button>
     </Tip>
-  );
-}
-
-function BestGlyph() {
-  return (
-    <svg className="seg-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden>
-      <circle cx="8" cy="8" r="4.5" />
-      <circle cx="8" cy="8" r="1.5" fill="currentColor" stroke="none" />
-    </svg>
   );
 }
 
