@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { assignKeys } from "../../api/playground";
 import { isTyping } from "../../components/WorldCanvas";
-import { followDriveKeys, useDrive } from "./TestDrive";
+import { presetRobots } from "../../api/presets";
+import { ioLayout } from "../../model/layout";
+import { followDriveKeys, panelLayout, useDrive } from "./TestDrive";
 
 const held = () => [...useDrive.getState().held];
 const key = (type: "keydown" | "keyup", k: string) => Object.assign(new Event(type), { key: k, ctrlKey: false, metaKey: false, altKey: false });
@@ -67,6 +69,23 @@ describe("the drive keys", () => {
       expect(isTyping()).toBe(true);
       target.dispatchEvent(key("keydown", "e"));
       expect(held()).toEqual([]);
+    }
+  });
+});
+
+describe("the panel's list of joints and readings", () => {
+  const driven = presetRobots().find((r) => r.id === "rover")!;
+  // The robot as it is in the editor now: one joint fewer than the one that was driven.
+  const edited = { ...driven, joints: driven.joints.slice(1) };
+
+  it("is the driven robot's while a session runs", () => {
+    expect(panelLayout({ state: "running", layout: ioLayout(driven) }, edited)).toEqual(ioLayout(driven));
+  });
+
+  it("is the editor's robot once the session has ended, and before the next has started", () => {
+    expect(ioLayout(edited)).not.toEqual(ioLayout(driven));
+    for (const state of ["stopped", "error", "starting", "idle"] as const) {
+      expect(panelLayout({ state, layout: ioLayout(driven) }, edited)).toEqual(ioLayout(edited));
     }
   });
 });

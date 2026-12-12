@@ -87,6 +87,9 @@ describe("PlaygroundSession against a mock server", () => {
     expect(s.state).toBe("stopped");
     sock.frame(obs, [0, 0]);
     expect(s.frameCount).toBe(1); // frames after stop are ignored
+    // The last frame is not a live reading any more.
+    expect(s.readings()).toBeNull();
+    expect(s.sensorReadings().size).toBe(0);
     s.dispose();
   });
 

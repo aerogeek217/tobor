@@ -3,7 +3,7 @@
 // integration-tested later.
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { create } from "zustand";
-import type { CourseSpec, RobotSpec } from "../../api/types";
+import type { CourseSpec, IoLayout, RobotSpec } from "../../api/types";
 import { PlaygroundSession, assignKeys, type KeyBinding } from "../../api/playground";
 import { markErrorHandled, selectServerReady, useApp, ws } from "../../state/appStore";
 import { useRobotEditor } from "../../state/robotStore";
@@ -115,6 +115,15 @@ export function followDriveKeys(target: Pick<Window, "addEventListener" | "remov
     target.removeEventListener("blur", blur);
     blur();
   };
+}
+
+/**
+ * The joints and readings the panel lists: the driven robot's while a
+ * session runs, else the robot's as it is in the editor. A session that has
+ * ended keeps its layout, which says nothing about the robot now.
+ */
+export function panelLayout(s: Pick<PlaygroundSession, "state" | "layout">, robot: RobotSpec): IoLayout {
+  return (s.state === "running" ? s.layout : null) ?? ioLayout(robot);
 }
 
 // ---------------------------------------------------------------- canvas
@@ -243,7 +252,7 @@ export function TestDrivePanel() {
   const robotIssues = useMemo(() => validateRobot(robot, { hints: false }), [robot]);
   const course = selectedCourse(ui.courseId, library);
   const courseIssues = useMemo(() => (course ? validateCourse(course) : []), [course]);
-  const layout = s.layout ?? ioLayout(robot);
+  const layout = panelLayout(s, robot);
   const keys = useMemo(() => assignKeys(layout.outputs.length), [layout.outputs.length]);
   const running = s.state === "running";
   const canStart = ready && !!course && !hasErrors(robotIssues) && !hasErrors(courseIssues);

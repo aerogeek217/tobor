@@ -165,9 +165,12 @@ export class PlaygroundSession {
     return this.frame.movers(0, 0);
   }
 
-  /** Observation vector and applied actions from the latest frame's extra block. */
+  /**
+   * Observation vector and applied actions from the latest frame's extra
+   * block, while the session runs (its last frame is kept after it ends).
+   */
   readings(): { observations: Float32Array; actions: Float32Array } | null {
-    if (!this.frame || !this.layout) return null;
+    if (this.state !== "running" || !this.frame || !this.layout) return null;
     const extra = this.frame.extra(0, 0);
     const n = this.layout.inputs.length;
     return { observations: extra.subarray(0, n), actions: extra.subarray(n, n + this.layout.outputs.length) };
