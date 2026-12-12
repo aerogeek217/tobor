@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { create } from "zustand";
 import type { CourseSpec, RobotSpec } from "../../api/types";
-import { PlaygroundSession, assignKeys } from "../../api/playground";
+import { PlaygroundSession, assignKeys, type KeyBinding } from "../../api/playground";
 import { markErrorHandled, selectServerReady, useApp, ws } from "../../state/appStore";
 import { useRobotEditor } from "../../state/robotStore";
 import { WorldCanvas } from "../../components/WorldCanvas";
@@ -78,6 +78,43 @@ function useFrameTick(hz = 12) {
 /** The saved course to drive on: the one chosen, else Flat run, else the first. */
 function selectedCourse(courseId: string, library: CourseSpec[]): CourseSpec | undefined {
   return library.find((c) => c.id === courseId) ?? library.find((c) => c.id === "flat-run") ?? library[0];
+}
+
+/**
+ * Follow the drive keys on `target` into `useDrive`'s `held`, until the
+ * returned function is called. No key stays held after that: with nothing
+ * listening its release would be missed, and the next session would start
+ * with that joint driven and no key down.
+ */
+export function followDriveKeys(target: Pick<Window, "addEventListener" | "removeEventListener">, keys: KeyBinding[]): () => void {
+  const down = (e: KeyboardEvent) => {
+    if (isTyping() || e.ctrlKey || e.metaKey || e.altKey) return;
+    const k = e.key.toLowerCase();
+    if (keys.some((b) => b.plus === k || b.minus === k)) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!useDrive.getState().held.has(k)) useDrive.getState().set({ held: new Set([...useDrive.getState().held, k]) });
+    }
+  };
+  const up = (e: KeyboardEvent) => {
+    const k = e.key.toLowerCase();
+    const held = useDrive.getState().held;
+    if (held.has(k)) {
+      const n = new Set(held);
+      n.delete(k);
+      useDrive.getState().set({ held: n });
+    }
+  };
+  const blur = () => useDrive.getState().set({ held: new Set() });
+  target.addEventListener("keydown", down, true);
+  target.addEventListener("keyup", up, true);
+  target.addEventListener("blur", blur);
+  return () => {
+    target.removeEventListener("keydown", down, true);
+    target.removeEventListener("keyup", up, true);
+    target.removeEventListener("blur", blur);
+    blur();
+  };
 }
 
 // ---------------------------------------------------------------- canvas
@@ -212,35 +249,7 @@ export function TestDrivePanel() {
   const canStart = ready && !!course && !hasErrors(robotIssues) && !hasErrors(courseIssues);
 
   // Keyboard driving.
-  useEffect(() => {
-    const down = (e: KeyboardEvent) => {
-      if (isTyping() || e.ctrlKey || e.metaKey || e.altKey) return;
-      const k = e.key.toLowerCase();
-      if (keys.some((b) => b.plus === k || b.minus === k)) {
-        e.preventDefault();
-        e.stopPropagation();
-        if (!useDrive.getState().held.has(k)) useDrive.getState().set({ held: new Set([...useDrive.getState().held, k]) });
-      }
-    };
-    const up = (e: KeyboardEvent) => {
-      const k = e.key.toLowerCase();
-      const held = useDrive.getState().held;
-      if (held.has(k)) {
-        const n = new Set(held);
-        n.delete(k);
-        useDrive.getState().set({ held: n });
-      }
-    };
-    const blur = () => useDrive.getState().set({ held: new Set() });
-    window.addEventListener("keydown", down, true);
-    window.addEventListener("keyup", up, true);
-    window.addEventListener("blur", blur);
-    return () => {
-      window.removeEventListener("keydown", down, true);
-      window.removeEventListener("keyup", up, true);
-      window.removeEventListener("blur", blur);
-    };
-  }, [keys]);
+  useEffect(() => followDriveKeys(window, keys), [keys]);
 
   // Action loop: keys override sliders (momentary) or nudge them (latch).
   useEffect(() => {
