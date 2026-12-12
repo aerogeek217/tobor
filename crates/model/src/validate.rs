@@ -519,6 +519,17 @@ pub fn validate_train_config(c: &TrainConfig) -> Vec<Issue> {
             r.error(t, "A practice course has an empty id.");
         }
     }
+    if let Some(ids) = &c.test_courses {
+        if ids.len() > MAX_TEST_COURSES {
+            r.error(
+                t,
+                format!("At most {MAX_TEST_COURSES} saved courses can be chosen for testing."),
+            );
+        }
+        if ids.iter().any(|id| id.is_empty()) {
+            r.error(t, "A test course has an empty id.");
+        }
+    }
     if !in_range(c.max_episode_secs, 1.0, 600.0) {
         r.error(t, "Episode time limit must be between 1 and 600 seconds.");
     }

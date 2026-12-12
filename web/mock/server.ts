@@ -85,6 +85,7 @@ const DEFAULTS: TrainConfig = {
   use_library_courses: true,
   // null = the courses whose role is "train" (the client always sends a list).
   practice_courses: null,
+  test_courses: null,
   max_episode_secs: 120,
   min_avg_speed: 0.05,
   fitness: { finish_bonus: 1, speed_bonus: 0.5, effort_penalty: 0.05, fall_penalty: 0.1, posture_penalty: 4, slip_penalty: 2, smoothness_penalty: 1 },

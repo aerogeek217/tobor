@@ -44,3 +44,5 @@ pub const MAX_POPULATION: u32 = 8192;
 
 /// Most saved courses one run may practise on (`TrainConfig::practice_courses`).
 pub const MAX_PRACTICE_COURSES: usize = 64;
+/// Most saved courses one run may name for testing (`TrainConfig::test_courses`).
+pub const MAX_TEST_COURSES: usize = 256;

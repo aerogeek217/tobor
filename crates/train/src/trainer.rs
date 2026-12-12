@@ -1370,8 +1370,12 @@ impl Trainer {
     /// scored by every evaluation (`EvalStats::test`). With
     /// `practice_courses = Some(ids)`, every valid course whose id is not in
     /// `ids`; with `None`, the courses with role `test` (a course whose
-    /// blueprint cannot be built is skipped at evaluation).
+    /// blueprint cannot be built is skipped at evaluation). Of those, with
+    /// `test_courses = Some(ids)`, only the ones named there: the others
+    /// are used for nothing.
     pub fn held_out_courses(&self) -> Vec<&CourseSpec> {
+        let chosen: Option<HashSet<&str>> = self.config.test_courses.as_ref().map(|ids| ids.iter().map(String::as_str).collect());
+        let tested = |c: &&CourseSpec| chosen.as_ref().is_none_or(|ids| ids.contains(c.id.as_str()));
         match &self.config.practice_courses {
             Some(ids) => {
                 let ids: HashSet<&str> = ids.iter().map(String::as_str).collect();
@@ -1379,12 +1383,14 @@ impl Trainer {
                     .iter()
                     .filter(|c| !ids.contains(c.id.as_str()))
                     .filter(|c| !has_errors(&validate_course(c)))
+                    .filter(tested)
                     .collect()
             }
             None => self
                 .library
                 .iter()
                 .filter(|c| c.role == CourseRole::Test)
+                .filter(tested)
                 .collect(),
         }
     }

@@ -36,9 +36,10 @@ validation_trained: SetScore,
  */
 validation_bins: Array<SetScore>, 
 /**
- * The held-out library courses: those the run does not practise on (see
- * `TrainConfig::practice_courses`; for older runs, the courses with role
- * `test`). `None` if there are none.
+ * The held-out library courses the run is tested on: those it does not
+ * practise on (see `TrainConfig::practice_courses`; for older runs, the
+ * courses with role `test`), without the ones `TrainConfig::test_courses`
+ * leaves out. `None` if there are none.
  */
 test: SetScore | null, 
 /**

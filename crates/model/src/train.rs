@@ -187,12 +187,28 @@ pub struct TrainConfig {
     ///   are held out.
     /// * `Some(ids)`: exactly these courses, whatever their role. Every other
     ///   library course is held out: never trained on, and scored by each
-    ///   evaluation (`EvalStats::test`). Ids that are not in the library, or
-    ///   whose course is invalid, are skipped.
+    ///   evaluation (`EvalStats::test`) unless `test_courses` leaves it out.
+    ///   Ids that are not in the library, or whose course is invalid, are
+    ///   skipped.
     ///
     /// The course's `role` is then only the default for a new run's choice.
     #[serde(default)]
     pub practice_courses: Option<Vec<String>>,
+    /// Which of the held-out saved (library) courses each evaluation tests
+    /// the run on, by id.
+    ///
+    /// * `None` (runs created before this field existed, and
+    ///   `TrainConfig::default()`): every held-out course (see
+    ///   `practice_courses`).
+    /// * `Some(ids)`: of the held-out courses, only these. A held-out course
+    ///   that is not named is used for nothing: it is neither trained on nor
+    ///   tested. An id that is also practised on stays a practice course,
+    ///   and ids that are not in the library are skipped.
+    ///
+    /// The generated validation courses are tested whatever this says. Not a
+    /// fixed setting: it can change while the run exists.
+    #[serde(default)]
+    pub test_courses: Option<Vec<String>>,
     /// Hard cap on the time limit of an episode, seconds.
     pub max_episode_secs: f32,
     /// Each episode's time limit is the time needed to cover the course's
@@ -680,6 +696,7 @@ impl Default for TrainConfig {
             },
             use_library_courses: true,
             practice_courses: None,
+            test_courses: None,
             // Time limits scale with course length and robot size; the cap
             // only matters for very long courses.
             max_episode_secs: 120.0,
@@ -914,9 +931,10 @@ pub struct EvalStats {
     /// histories written before this field existed.
     #[serde(default)]
     pub validation_bins: Vec<SetScore>,
-    /// The held-out library courses: those the run does not practise on (see
-    /// `TrainConfig::practice_courses`; for older runs, the courses with role
-    /// `test`). `None` if there are none.
+    /// The held-out library courses the run is tested on: those it does not
+    /// practise on (see `TrainConfig::practice_courses`; for older runs, the
+    /// courses with role `test`), without the ones `TrainConfig::test_courses`
+    /// leaves out. `None` if there are none.
     pub test: Option<SetScore>,
     /// Per-course detail for the `test` set, in library order.
     pub test_courses: Vec<CourseScore>,

@@ -2450,3 +2450,76 @@ Not done: the buttons still read Train and Train more; the server's and
 the mock's error messages and the routes (`/api/searches`) still say
 "body search" for the whole; the command line's learner is still named
 `evolution`.
+
+### Train stays put, courses have roles, fewer words (December 2026)
+
+Four notes from the owner on that build:
+
+1. "Change 'train more' to just 'train'. And that button should remain as
+   play/pause, not jump somewhere else. Stop and the other data can appear
+   next to it when running."
+2. "Evolution setting should offer clearer distinction between training
+   courses and test courses. For saved courses, I feel like the UI should
+   allow us to choose whether they're used for training, testing, or
+   neither. And are they the only courses that are used for testing?
+   nothing generated?"
+3. "Too wordy. 'The bodies' should be 'Bodies'. 'What it practices on'
+   should be 'Training Courses' and 'Test Courses'. Do a sweep for other AI
+   language nonsense. I think 'new courses over training' should be
+   'courses completed in training'?"
+4. "Details in Play should have more stuff about the current robot. What
+   from Lab would make sense to show here?"
+
+The answer to the question in 2: no. Every evaluation tests the brain on
+32 generated courses with fixed seeds that it never trains on (the app
+called them "new courses"), on every saved course it does not train on,
+and, for reference, on the saved courses it does train on. The form said
+none of this, and a saved course could not be left out of both.
+
+**1. The Train button.** One button in one place, right after the robot
+and its pencil: "Train" while nothing runs or it is paused, "Pause" while
+it runs. It never moves and keeps its width. Stop, the state ("round 11 ·
+body 4 of 6"), another robot's pill and an error all come after it. The
+label is "Train" for a robot with or without a brain; "Train more" and
+"Resume" are gone.
+
+**2. Courses have roles.** The contract gets
+`TrainConfig::test_courses: Option<Vec<String>>`: `None`, as every
+existing run reads, tests every saved course that is not trained on;
+`Some(ids)` tests only those, and a saved course in neither list is used
+for nothing. It is not a fixed setting. The generated test courses are
+always tested. The form has two sections, "Training courses" (generated
+terrain and its settings) and "Test courses" (a line saying what the
+generated test is, with the tries per course and how often it runs), and
+one list of the saved courses with a three-way choice each: Training,
+Test, Neither. A new run starts each saved course at Test, as before; a
+course saved later is Neither until chosen, for a run whose list is
+named.
+
+**3. Words.** One word per thing, and the ordinary one:
+
+- "training" and "training courses", never "practise" or "practice".
+- "test courses" for what the brain is tested on, never "new courses",
+  "new terrain" or "held out". The chart "New courses over training" is
+  "Test courses completed"; "Practice courses" is "Training courses";
+  "Saved courses not practised on" is "Saved test courses".
+- A heading or a label is a short noun phrase: "Bodies", not "The
+  bodies"; "Training courses", not "What it practises on". No clause
+  that begins with what, how or which; no possessive paraphrase.
+- No sentence where a label and a number do the job, and no sentence
+  that says its label again. A tooltip says one fact, shortly.
+- The engineer's terms stay: generation, round, brain N, standard test.
+
+A sweep of every visible text applies this, and reports what it changed.
+
+**4. Details in Play.** The palette is about the robot on screen, in four
+short groups: Body (parts, hinges, sensors, mass, size; for a changed
+body, what changed and its rank in the last round), Brain (its number,
+the training time, the standard test), Test courses (the split it has
+now) and This attempt (the result with the posture, feet and motor
+notes). Charts, tables, the brain's activity and the training signals
+stay in Lab.
+
+Not planned: renaming the routes or the fields (`practice_courses`
+stays the field's name); a role stored on the course itself beyond the
+default it already has.

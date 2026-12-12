@@ -45,12 +45,29 @@ use_library_courses: boolean,
  *   are held out.
  * * `Some(ids)`: exactly these courses, whatever their role. Every other
  *   library course is held out: never trained on, and scored by each
- *   evaluation (`EvalStats::test`). Ids that are not in the library, or
- *   whose course is invalid, are skipped.
+ *   evaluation (`EvalStats::test`) unless `test_courses` leaves it out.
+ *   Ids that are not in the library, or whose course is invalid, are
+ *   skipped.
  *
  * The course's `role` is then only the default for a new run's choice.
  */
 practice_courses: Array<string> | null, 
+/**
+ * Which of the held-out saved (library) courses each evaluation tests
+ * the run on, by id.
+ *
+ * * `None` (runs created before this field existed, and
+ *   `TrainConfig::default()`): every held-out course (see
+ *   `practice_courses`).
+ * * `Some(ids)`: of the held-out courses, only these. A held-out course
+ *   that is not named is used for nothing: it is neither trained on nor
+ *   tested. An id that is also practised on stays a practice course,
+ *   and ids that are not in the library are skipped.
+ *
+ * The generated validation courses are tested whatever this says. Not a
+ * fixed setting: it can change while the run exists.
+ */
+test_courses: Array<string> | null, 
 /**
  * Hard cap on the time limit of an episode, seconds.
  */

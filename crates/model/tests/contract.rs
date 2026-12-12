@@ -881,6 +881,25 @@ fn the_standard_test_is_the_default_setup_and_old_data_reads() {
     json.as_object_mut().unwrap().remove("fixed_test_courses");
     let old: TrainConfig = serde_json::from_value(json).unwrap();
     assert!(!old.fixed_test_courses);
+
+    // Which saved courses are tested: every held-out one unless the config
+    // names them; a config from before the field reads as "every one", and
+    // naming them is a change of settings like any other.
+    assert_eq!(c.test_courses, None);
+    let mut json = serde_json::to_value(&c).unwrap();
+    assert!(json.as_object_mut().unwrap().remove("test_courses").is_some());
+    let old: TrainConfig = serde_json::from_value(json).unwrap();
+    assert_eq!(old.test_courses, None);
+    let mut named = c.clone();
+    named.test_courses = Some(vec!["ledges".into()]);
+    assert!(!has_errors(&validate_train_config(&named)));
+    assert!(!has_errors(&validate_train_config_change(&c, &named)));
+    let back: TrainConfig = serde_json::from_str(&serde_json::to_string(&named).unwrap()).unwrap();
+    assert_eq!(back.test_courses, Some(vec!["ledges".to_string()]));
+    named.test_courses = Some(vec![String::new()]);
+    assert!(has_errors(&validate_train_config(&named)));
+    named.test_courses = Some(vec!["x".to_string(); tobor_model::limits::MAX_TEST_COURSES + 1]);
+    assert!(has_errors(&validate_train_config(&named)));
     let run: RunSummary = serde_json::from_value(serde_json::json!({
         "id": "r1", "robot_id": "dog", "robot_name": "Dog", "status": "stopped", "generation": 3,
         "created_at": 1.0, "elapsed_secs": 2.0, "difficulty": 0.1, "last_checkpoint": 3,

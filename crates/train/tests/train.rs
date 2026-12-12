@@ -486,6 +486,35 @@ fn evaluate_without_test_courses_reports_none_and_set_library_applies() {
     assert_ne!(w(&e), w(&e2));
 }
 
+#[test]
+fn test_courses_names_which_held_out_courses_are_tested() {
+    let ids = |e: &EvalStats| e.test_courses.iter().map(|c| c.course_id.clone().unwrap()).collect::<Vec<_>>();
+    let lib = presets_library();
+    let all: Vec<String> = lib.iter().map(|c| c.id.clone()).collect();
+    assert!(all.len() >= 3, "the presets have several courses");
+    // Practise on the first; of the others, test only the second.
+    let mut cfg = small_config();
+    cfg.practice_courses = Some(vec![all[0].clone()]);
+    let mut t = Trainer::new("roles", robot("rover"), cfg.clone(), lib.clone()).unwrap();
+    assert_eq!(ids(&t.evaluate()), all[1..].to_vec(), "None: every held-out course is tested");
+    cfg.test_courses = Some(vec![all[1].clone(), all[0].clone(), "no-such-course".into()]);
+    t.set_config(cfg.clone()).unwrap();
+    let e = t.evaluate();
+    assert_eq!(ids(&e), vec![all[1].clone()], "a practised id stays a practice course, an unknown one is skipped");
+    assert_eq!(e.test.unwrap().n, 1);
+    assert_eq!(e.practice_courses.len(), 1);
+    // None named: no saved course is tested; the generated ones still are.
+    cfg.test_courses = Some(vec![]);
+    t.set_config(cfg.clone()).unwrap();
+    let e = t.evaluate();
+    assert!(e.test.is_none() && e.test_courses.is_empty());
+    assert_eq!(e.validation.n, VALIDATION_COURSES);
+    // And back.
+    cfg.test_courses = None;
+    t.set_config(cfg).unwrap();
+    assert_eq!(ids(&t.evaluate()), all[1..].to_vec());
+}
+
 // ---------------------------------------------------------------------------
 // Replays
 // ---------------------------------------------------------------------------
