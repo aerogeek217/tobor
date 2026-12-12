@@ -32,6 +32,17 @@ export function useBuildController() {
   const [cursor, setCursor] = useState<string>("default");
   const [status, setStatus] = useState<string | null>(null);
 
+  /**
+   * The drag in progress. Every drag holds a gesture open in the store and is
+   * over as soon as that gesture is: Escape cancels it, and undo, redo, revert
+   * and loading a document end it. What the pointer does after that is no
+   * longer part of the drag.
+   */
+  const dragging = (): Drag | null => {
+    if (drag.current && st().history.gestureBase === null) drag.current = null;
+    return drag.current;
+  };
+
   const snapP = (p: Vec2) => (st().snap ? snapV(p, st().snapStep) : tidyV(p));
 
   const handlers: CanvasHandlers = useMemo(() => {
@@ -64,6 +75,7 @@ export function useBuildController() {
             s.beginGesture();
             drag.current = { kind: "move", start: world, moved: false };
           } else {
+            s.beginGesture();
             drag.current = { kind: "marquee", start: world, cur: world, additive: shift, base: shift ? s.selection : [] };
             if (!shift) s.setSelection([]);
           }
@@ -72,12 +84,14 @@ export function useBuildController() {
         case "bone": {
           const a = snapP(world);
           const host = s.autoHinge ? topPartAt(r, world, 0) : undefined;
+          s.beginGesture();
           drag.current = { kind: "bone", a, b: a, hingeTo: host?.id ?? null };
           break;
         }
         case "wheel": {
           const c = snapP(world);
           const host = s.autoHinge ? topPartAt(r, world, 0) : undefined;
+          s.beginGesture();
           drag.current = { kind: "wheel", c, r: s.wheelRadius, startScreen: screen, hingeTo: host?.id ?? null };
           break;
         }
@@ -119,6 +133,7 @@ export function useBuildController() {
             });
           } else {
             const origin = tidyV(world);
+            s.beginGesture();
             drag.current = { kind: "rangefinder", part: part.id, origin, cur: origin };
           }
           break;
@@ -129,7 +144,7 @@ export function useBuildController() {
     const move = ({ world, event }: CanvasPointer) => {
       cursorWorld.current = world;
       const s = st();
-      const d = drag.current;
+      const d = dragging();
       if (!d) {
         if (s.tool === "select") {
           const hit = hitTest(doc(), s.selection, s.view, world);
@@ -203,20 +218,14 @@ export function useBuildController() {
 
     const up = () => {
       const s = st();
-      const d = drag.current;
+      const d = dragging();
       drag.current = null;
       if (!d) return;
       switch (d.kind) {
-        case "move":
-        case "handle":
-        case "limit":
-        case "ray":
-          s.endGesture();
-          break;
         case "bone": {
           if (dist(d.a, d.b) < 1e-3) {
             setStatus("Drag to draw a bone.");
-            return;
+            break;
           }
           s.apply((r) => {
             const res = E.addCapsule(r, d.a, d.b, s.boneRadius);
@@ -249,9 +258,14 @@ export function useBuildController() {
           });
           break;
         }
+        case "move":
+        case "handle":
+        case "limit":
+        case "ray":
         case "marquee":
           break;
       }
+      s.endGesture();
     };
 
     return {
@@ -287,7 +301,7 @@ export function useBuildController() {
       ctx.lineWidth = 1.5 * px;
       ctx.stroke();
     }
-    const d = drag.current;
+    const d = dragging();
     if (d?.kind === "bone") {
       ctx.beginPath();
       ctx.moveTo(d.a.x, d.a.y);
