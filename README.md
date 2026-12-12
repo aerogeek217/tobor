@@ -77,8 +77,11 @@ starts: every extra brain or search gets a robot of its own, named like
    of cards: the one in training is marked, the one on screen is outlined, and
    every panel shows that body. While it runs, the arena follows the body in
    training from one to the next. Click a card to hold on that body, and switch
-   Live on to follow again. The family tree under the arena is the search's
-   history: every body it has made, along the rounds, retired ones included.
+   Live on to follow again. The family tree under the arena shows who came
+   from whom: the starting design on the left, every body beside the one it
+   was made from. It draws the lines that still live; "retired" draws every
+   body the search has made. An attempt plays to its end before a newer brain
+   is shown; the skip button beside play shows the newest one at once.
 
 The Play | Lab switch in the top bar chooses the view. Play is for
 watching and deciding what to do next: a large arena, how many new courses

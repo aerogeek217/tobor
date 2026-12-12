@@ -1,8 +1,8 @@
 // The body search's own panels: one "Body search" panel (its state, its
 // controls and the living bodies as cards in one row: which one is training,
 // which one is on screen, the scores), the chosen body's attempts in the
-// usual arena, the family tree (every body the search has made, along the
-// rounds), "best body against the starting design" round by round, and the
+// usual arena, the family tree (who came from whom, the starting design on
+// the left), "best body against the starting design" round by round, and the
 // chosen body's details with "Save as" for a changed body. The starting
 // design is the robot itself and its brain the robot's brain. A body is an
 // ordinary run, so the panels of any brain show it too (TrainViews.tsx).
@@ -14,6 +14,7 @@ import { Panel } from "../../components/Panel";
 import { Icon } from "../../components/icons";
 import { InfoTip, Tip } from "../../components/Tip";
 import { selectServerReady, useApp } from "../../state/appStore";
+import { panelOpen, usePanels } from "../../state/view";
 import { setRobot } from "../../state/selections";
 import { ask } from "../../state/ask";
 import { bodyStats } from "../../model/body";
@@ -35,6 +36,7 @@ import {
   changesShort,
   coursesText,
   familyTree,
+  firstReplacementRound,
   inCourses,
   latestScore,
   lifeText,
@@ -284,127 +286,125 @@ export function BodiesStrip({ detail, s }: { detail: SearchDetail; s: SearchInfo
 
 // ---------------------------------------------------------------- family tree
 
-const LIFE_COL = 64;
-const LIFE_ROW = 26;
-const LIFE_H = 22;
-const LIFE_HEAD = 18;
+/** Remembered with the panels' open states: draw the retired lines too. */
+const TREE_ALL = "search.tree.retired";
+const TREE_ROW = 30;
+const NODE_H = 24;
+const NODE_W = 228;
+const ROOT_W = 176;
+const TREE_GAP = 30;
 
 /**
- * The search's history: every body it has made as a line along the rounds,
- * from the round it was made to the round it was retired, with a mark from
- * its parent. A new body takes the row of the one it replaced, so the tree is
- * as tall as the number of bodies alive at once and only ever scrolls
- * sideways. The body on screen is outlined, with the marks of its line of
- * parents.
+ * Who came from whom: the starting design on the left, every body beside
+ * the one it was made from. Only the lines that still live are drawn (a
+ * body counts the retired ones made from it, "+3"); "retired" draws them
+ * all. The body on screen is outlined, with its line of parents.
  */
 export function FamilyTreePanel({ detail }: { detail: SearchDetail }) {
+  const all = usePanels((p) => panelOpen(p.open, TREE_ALL, false));
+  const summary = detail.summary;
+  const grace = summary.config.grace;
+  const first = firstReplacementRound(summary);
+  const retired = summary.variants.some((v) => v.retired !== null);
   return (
     <Panel
       id="search.tree"
       title="Family tree"
-      tip="Every body the search has made, along the rounds: a line runs from the round a body was made to the round it was retired. Each new body is a copy of a better one with one change (two when a mirror pair changes together) and starts with its parent's brain; the mark at its start points to its parent. Click a body to see it and watch it."
-      meta={`${detail.info.living} living · ${detail.summary.variants.length} made`}
+      tip={`Who came from whom: the starting design on the left, every body beside the one it was made from. After each round the bodies are compared; the weaker half is retired and changed copies of the better ones take their places. A new body is a copy of its parent with one change (two when a mirror pair changes together) and starts with its parent's brain. It cannot be retired in its first ${grace === 1 ? "comparison" : `${grace} comparisons`}, and the starting design never is. "+3" on a body counts retired bodies made from it that are not drawn. Click a body to see it and watch it.`}
+      meta={`${detail.info.living} living · ${summary.variants.length} made${first !== null ? ` · new bodies after round ${first}` : ""}`}
+      right={
+        retired ? (
+          <Tip text="Draw every body the search has made, the retired ones too. Off: only the lines that still live.">
+            <button className={`chip-toggle${all ? " on" : ""}`} aria-pressed={all} onClick={() => usePanels.getState().setOpen(TREE_ALL, !all)}>
+              retired
+            </button>
+          </Tip>
+        ) : undefined
+      }
       className="tree-panel"
     >
-      <FamilyTree detail={detail} />
+      <FamilyTree detail={detail} all={all} />
     </Panel>
   );
 }
 
-function FamilyTree({ detail }: { detail: SearchDetail }) {
+function FamilyTree({ detail, all }: { detail: SearchDetail; all: boolean }) {
   const s = useLiveInfo(detail);
   const chosen = useSearch((x) => x.body);
-  const live = useSearch((x) => x.live);
   const training = useSteadyTraining(s);
   const variants = detail.summary.variants;
-  const roundsDone = detail.summary.round;
-  const layout = useMemo(() => familyTree(variants, roundsDone), [variants, roundsDone]);
+  const layout = useMemo(() => familyTree(variants, { all, keep: chosen }), [variants, all, chosen]);
   const byId = useMemo(() => new Map(variants.map((v) => [v.id, v])), [variants]);
-  const lineOf = useMemo(() => new Map(layout.lines.map((l) => [l.id, l])), [layout]);
   const ancestors = useMemo(() => new Set(chosen !== null ? lineage(variants, chosen) : []), [variants, chosen]);
   const n = searchSetSize(detail.summary);
-  const best = roundsDone > 0 ? detail.summary.best : null;
-  const w = layout.rounds * LIFE_COL;
-  const h = LIFE_HEAD + layout.rows * LIFE_ROW;
-  const top = (row: number) => LIFE_HEAD + row * LIFE_ROW;
+  const best = detail.summary.round > 0 ? detail.summary.best : null;
 
-  // It opens on the newest rounds and stays there as rounds are added, unless it was scrolled back.
+  const rootW = layout.nodes.every((t) => t.depth > 0 || t.id === 0) ? ROOT_W : NODE_W;
+  const left = (depth: number) => (depth === 0 ? 0 : rootW + TREE_GAP + (depth - 1) * (NODE_W + TREE_GAP));
+  const width = (t: { id: number; depth: number }) => (t.depth === 0 && t.id === 0 ? ROOT_W : NODE_W);
+  const top = (row: number) => row * TREE_ROW + (TREE_ROW - NODE_H) / 2;
+  const at = useMemo(() => new Map(layout.nodes.map((t) => [t.id, t])), [layout]);
+  const w = left(layout.columns - 1) + (layout.columns > 1 ? NODE_W : rootW);
+  const h = layout.rows * TREE_ROW;
+
+  // The body on screen stays in view: Live moves it from body to body, and the tree grows.
   const scroller = useRef<HTMLDivElement>(null);
-  const atEnd = useRef(true);
   useEffect(() => {
     const el = scroller.current;
-    if (el && atEnd.current) el.scrollLeft = el.scrollWidth;
-  }, [layout.rounds]);
-  // A body chosen by hand whose line is out of view is brought into view, once
-  // (Live's own moves and new rounds leave the scroll alone).
-  const latest = useRef(layout);
-  latest.current = layout;
-  useEffect(() => {
-    const el = scroller.current;
-    const line = chosen !== null && !live ? latest.current.lines.find((l) => l.id === chosen) : undefined;
-    if (!el || !line) return;
-    const x1 = line.start * LIFE_COL;
-    const x2 = line.end * LIFE_COL;
-    if (x2 >= el.scrollLeft + LIFE_COL && x1 <= el.scrollLeft + el.clientWidth - LIFE_COL) return;
-    // A living body's line ends at the newest round: back to the end, where new rounds keep it.
-    el.scrollLeft = line.end >= latest.current.rounds ? el.scrollWidth : Math.max(0, x1 - LIFE_COL);
-  }, [chosen, live]);
+    const node = el?.querySelector<HTMLElement>(".tnode.on");
+    if (!el || !node) return;
+    const pad = 14;
+    const x1 = node.offsetLeft;
+    const x2 = x1 + node.offsetWidth;
+    if (x1 < el.scrollLeft + pad) el.scrollLeft = Math.max(0, x1 - pad);
+    else if (x2 > el.scrollLeft + el.clientWidth - pad) el.scrollLeft = x2 - el.clientWidth + pad;
+    const y1 = node.offsetTop;
+    const y2 = y1 + node.offsetHeight;
+    if (y1 < el.scrollTop + pad) el.scrollTop = Math.max(0, y1 - pad);
+    else if (y2 > el.scrollTop + el.clientHeight - pad) el.scrollTop = y2 - el.clientHeight + pad;
+  }, [chosen, layout]);
 
   return (
-    <div
-      className="tree-scroll"
-      ref={scroller}
-      onScroll={(e) => {
-        const el = e.currentTarget;
-        atEnd.current = el.scrollLeft + el.clientWidth >= el.scrollWidth - 8;
-      }}
-    >
+    <div className="tree-scroll" ref={scroller}>
       <div className="tree" style={{ width: w, height: h }}>
-        {Array.from({ length: layout.rounds }, (_, i) => (
-          <span key={i} className={`tree-round${i === roundsDone && s.status !== "stopped" ? " now" : ""}`} style={{ left: i * LIFE_COL, width: LIFE_COL }}>
-            round {i + 1}
-          </span>
-        ))}
-        {layout.lines.map((l) => {
-          const v = byId.get(l.id)!;
+        <svg width={w} height={h} className="tree-lines">
+          {layout.nodes.map((t) => {
+            const p = t.parent !== null ? at.get(t.parent) : undefined;
+            if (!p) return null;
+            // From the right of the parent to the left of the child, bending midway.
+            const x1 = left(p.depth) + width(p);
+            const y1 = top(p.row) + NODE_H / 2;
+            const x2 = left(t.depth);
+            const y2 = top(t.row) + NODE_H / 2;
+            const mid = (x1 + x2) / 2;
+            const cls = ancestors.has(t.id) ? " on" : byId.get(t.id)?.retired !== null ? " retired" : "";
+            return <path key={t.id} d={`M${x1} ${y1} C${mid} ${y1} ${mid} ${y2} ${x2} ${y2}`} className={`tree-edge${cls}`} />;
+          })}
+        </svg>
+        {layout.nodes.map((t) => {
+          const v = byId.get(t.id)!;
           const score = latestScore(v);
-          const now = training === l.id && s.status !== "stopped";
-          const on = chosen === l.id;
+          const now = training === t.id && s.status !== "stopped";
+          const on = chosen === t.id;
+          const more = t.hidden > 0 ? ` ${t.hidden === 1 ? "1 retired body" : `${t.hidden} retired bodies`} made from it ${t.hidden === 1 ? "is" : "are"} not drawn.` : "";
           return (
-            <Tip key={l.id} text={bodyTip(v, n)}>
+            <Tip key={t.id} text={bodyTip(v, n) + more}>
               <button
-                className={`life${on ? " on" : ""}${v.retired !== null ? " retired" : ""}${best === l.id ? " best" : ""}`}
-                style={{ left: l.start * LIFE_COL + 2, top: top(l.row), width: (l.end - l.start) * LIFE_COL - 4, height: LIFE_H }}
+                className={`tnode${on ? " on" : ""}${v.retired !== null ? " retired" : ""}${now ? " training" : ""}`}
+                style={{ left: left(t.depth), top: top(t.row), width: width(t), height: NODE_H }}
                 aria-current={on}
-                onClick={() => getSearchSync().showBody(l.id)}
+                onClick={() => getSearchSync().showBody(t.id)}
               >
-                <span className="life-text">
-                  {now && <i className={`run-led ${s.status}`} />}
-                  <span className="life-name">{bodyName(l.id)}</span>
-                  {l.end - l.start >= 2 && score && n !== null && <span className="life-score mono">{coursesText(inCourses(score.score.completion, n))}</span>}
-                </span>
+                {now && <i className={`run-led ${s.status}`} />}
+                <span className="tn-name">{bodyName(t.id)}</span>
+                {best === t.id && <span className="bc-badge">best</span>}
+                {v.parent !== null && <span className="tn-change">{changesShort(v.changes)}</span>}
+                <span className="tn-score mono">{score && n !== null ? coursesText(inCourses(score.score.completion, n)) : v.retired === null && v.parent !== null ? "new" : ""}</span>
+                {t.hidden > 0 && <span className="tn-more mono">+{t.hidden}</span>}
               </button>
             </Tip>
           );
         })}
-        <svg width={w} height={h} className="tree-lines">
-          {layout.lines.map((l) => {
-            const p = l.parent !== null ? lineOf.get(l.parent) : undefined;
-            if (!p || p.row === l.row) return null;
-            // From the edge of the parent's line to the start of the child's.
-            const x = l.start * LIFE_COL + 2.5;
-            const down = l.row > p.row;
-            const y1 = top(p.row) + (down ? LIFE_H : 0);
-            const y2 = top(l.row) + (down ? 0 : LIFE_H);
-            const cls = ancestors.has(l.id) ? " on" : "";
-            return (
-              <g key={l.id}>
-                <line x1={x} y1={y1} x2={x} y2={y2} className={`tree-edge${cls}`} />
-                <circle cx={x} cy={y1} r={2.5} className={`tree-dot${cls}`} />
-              </g>
-            );
-          })}
-        </svg>
       </div>
     </div>
   );

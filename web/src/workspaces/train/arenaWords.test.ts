@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { brainWord, newerBrainNote, newestGeneration, showNewestWords } from "./arenaWords";
+import { brainWord, newerGeneration, newestGeneration, skipWords } from "./arenaWords";
 
 describe("newestGeneration", () => {
   it("is the generation reached while training, the final saved brain once stopped", () => {
@@ -20,41 +20,50 @@ describe("brainWord", () => {
   });
 });
 
-describe("newerBrainNote", () => {
-  it("names the newer generation and says it plays next, with both numbers in the tip", () => {
-    const n = newerBrainNote({ shown: 10, newest: 14, follow: true, status: "running" });
-    expect(n?.text).toBe("Newer: generation 14 · plays next");
-    expect(n?.tip).toContain("generation 10");
-    expect(n?.tip).toContain("generation 14");
+describe("newerGeneration", () => {
+  it("is the newest brain when another one is on screen", () => {
+    expect(newerGeneration(10, 14, "running")).toBe(14);
+    expect(newerGeneration(10, 14, "paused")).toBe(14);
+    expect(newerGeneration(14, 14, "running")).toBe(null);
+    expect(newerGeneration(null, 14, "running")).toBe(null);
+    expect(newerGeneration(10, null, "stopped")).toBe(null);
   });
 
-  it("calls it the final brain once training has stopped", () => {
-    expect(newerBrainNote({ shown: 10, newest: 14, follow: true, status: "stopped" })?.text).toBe("Final: generation 14 · plays next");
-    // An attempt recorded just before the stop can be newer than the last save.
-    expect(newerBrainNote({ shown: 15, newest: 14, follow: true, status: "stopped" })?.text).toBe("Final: generation 14 · plays next");
-  });
-
-  it("says nothing when the newest is shown, or with Live off", () => {
-    expect(newerBrainNote({ shown: 14, newest: 14, follow: true, status: "running" })).toBe(null);
-    expect(newerBrainNote({ shown: 10, newest: null, follow: true, status: "stopped" })).toBe(null);
-    expect(newerBrainNote({ shown: 10, newest: 14, follow: false, status: "running" })).toBe(null);
-  });
-
-  it("uses no dashes as punctuation", () => {
-    const all = [
-      newerBrainNote({ shown: 10, newest: 14, follow: true, status: "running" }),
-      newerBrainNote({ shown: 10, newest: 14, follow: true, status: "stopped" }),
-      showNewestWords(10, 14),
-    ];
-    for (const w of all) expect(`${w?.text} ${w?.tip}`).not.toMatch(/[–—]| - /);
+  it("is the final saved brain once training has stopped, even when the attempt on screen was recorded later", () => {
+    expect(newerGeneration(10, 14, "stopped")).toBe(14);
+    expect(newerGeneration(15, 14, "stopped")).toBe(14);
+    // While it trains, a brain older than the one on screen is not newer.
+    expect(newerGeneration(15, 14, "running")).toBe(null);
   });
 });
 
-describe("showNewestWords", () => {
-  it("shows the newest number on the button and both in the tip", () => {
-    const w = showNewestWords(10, 14);
-    expect(w.text).toBe("Show newest (14)");
-    expect(w.tip).toContain("generation 10");
-    expect(w.tip).toContain("generation 14");
+describe("skipWords", () => {
+  it("names the generation it goes to and the one playing", () => {
+    const w = skipWords({ target: { kind: "generation", generation: 14 }, shown: 10, follow: true, status: "running" });
+    expect(w.label).toBe("14");
+    expect(w.tip).toContain("newest brain, generation 14");
+    expect(w.tip).toContain("Generation 10 is playing");
+    expect(w.tip).toContain("plays by itself when this attempt ends");
+    // Holding a generation: nothing plays by itself.
+    expect(skipWords({ target: { kind: "generation", generation: 14 }, shown: 10, follow: false, status: "running" }).tip).not.toContain("by itself");
+  });
+
+  it("says final once training has stopped, and the body for a search", () => {
+    const w = skipWords({ target: { kind: "generation", generation: 14 }, shown: 10, follow: true, status: "stopped" });
+    expect(w.label).toBe("14");
+    expect(w.tip).toContain("final saved brain, generation 14");
+    expect(w.tip).not.toContain("by itself");
+    const b = skipWords({ target: { kind: "body" }, shown: 10, follow: true, status: "stopped" });
+    expect(b.label).toBe(null);
+    expect(b.tip).toContain("body the search is training now");
+  });
+
+  it("says the newest is playing when there is nothing to skip to, and uses no dashes as punctuation", () => {
+    const none = skipWords({ target: null, shown: 14, follow: true, status: "running" });
+    expect(none.label).toBe(null);
+    expect(none.tip).toContain("is the newest");
+    for (const w of [none, skipWords({ target: { kind: "generation", generation: 14 }, shown: 10, follow: true, status: "running" }), skipWords({ target: { kind: "body" }, shown: 1, follow: true, status: "running" })]) {
+      expect(w.tip).not.toMatch(/[–—]| - /);
+    }
   });
 });

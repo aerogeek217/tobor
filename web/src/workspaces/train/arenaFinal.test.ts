@@ -219,6 +219,40 @@ describe("training stops while the arena is live", () => {
   });
 });
 
+describe("Skip to newest", () => {
+  it("offers nothing while the newest brain is the one playing", () => {
+    expect(arena.skipTarget()).toBeNull();
+  });
+
+  it("plays a newer brain at once, without waiting for the attempt on screen to end", () => {
+    run.summary = { ...run.summary, generation: 8 };
+    expect(arena.skipTarget()).toEqual({ kind: "generation", generation: 8 });
+    arena.skipToNewest();
+    expect(sent).toBe(1);
+    expect(arena.useArena.getState().generation).toBeNull();
+  });
+
+  it("lets a held generation go, and follows again only when asked to", () => {
+    run.summary = { ...run.summary, generation: 8 };
+    arena.pickGeneration(5);
+    expect(arena.useArena.getState().follow).toBe(false);
+    sent = 0;
+    arena.skipToNewest();
+    expect(arena.useArena.getState()).toMatchObject({ generation: null, follow: false });
+    expect(sent).toBe(1);
+    arena.pickGeneration(5);
+    arena.skipToNewest(true);
+    expect(arena.useArena.getState()).toMatchObject({ generation: null, follow: true });
+  });
+
+  it("goes to the final saved brain once training has stopped", () => {
+    run.summary = { ...run.summary, status: "stopped", generation: 5, last_checkpoint: 4 };
+    expect(arena.skipTarget()).toEqual({ kind: "generation", generation: 4 });
+    run.summary = { ...run.summary, last_checkpoint: 5 };
+    expect(arena.skipTarget()).toBeNull();
+  });
+});
+
 describe("Live in a body search: moving on to the body in training", () => {
   let want: boolean;
   let went: number;
@@ -268,6 +302,15 @@ describe("Live in a body search: moving on to the body in training", () => {
     want = true;
     arena.onRunChanged();
     expect(went).toBe(1);
+  });
+
+  it("is where skip to newest goes, at once", () => {
+    expect(arena.skipTarget()).toBeNull();
+    want = true;
+    expect(arena.skipTarget()).toEqual({ kind: "body" });
+    arena.skipToNewest();
+    expect(went).toBe(1);
+    expect(sent).toBe(0);
   });
 
   it("goes before a newer brain of the body on screen", () => {

@@ -4,6 +4,7 @@ import {
   FALLBACK_SEARCH_DEFAULTS,
   activeSearch,
   familyTree,
+  firstReplacementRound,
   bodyName,
   bodyNameLower,
   bodyToFollow,
@@ -151,24 +152,37 @@ describe("rounds and the bodies", () => {
     expect(roundSeries({ ...summary, round: 0, variants: [variant({})] })).toEqual([]);
   });
 
-  it("lays the family tree out along the rounds, a new body in the row of the one it replaced", () => {
-    const t = familyTree(summary.variants, summary.round);
-    const at = (id: number) => t.lines.find((l) => l.id === id)!;
-    // The starting design: row 0, from the start to the round after the last one done.
-    expect(at(0)).toEqual({ id: 0, parent: null, row: 0, start: 0, end: 3 });
-    // Body 1 lived from the start to round 2; body 4, made after round 2, takes its row.
-    expect(at(1)).toMatchObject({ row: 1, start: 0, end: 2 });
-    expect(at(4)).toMatchObject({ row: 1, start: 2, end: 3, parent: 2 });
-    expect(at(2)).toMatchObject({ row: 2, start: 0, end: 3 });
-    expect(at(3)).toMatchObject({ row: 3, start: 1, end: 3 });
-    expect(at(5)).toMatchObject({ row: 4, start: 2, end: 3 });
-    expect(t.rows).toBe(5);
-    expect(t.rounds).toBe(3);
-    // No two bodies share a row at the same time.
-    for (const a of t.lines) for (const b of t.lines) if (a.id < b.id && a.row === b.row) expect(a.end <= b.start || b.end <= a.start).toBe(true);
+  it("lays the family tree out by who came from whom, the living lines only", () => {
+    const t = familyTree(summary.variants, { all: false });
+    const at = (id: number) => t.nodes.find((n) => n.id === id)!;
+    // Body 1 is retired and nothing living came from it: left out, and counted on the starting design.
+    expect(t.nodes.map((n) => n.id)).toEqual([0, 2, 3, 4, 5]);
+    expect(at(0)).toEqual({ id: 0, parent: null, depth: 0, row: 1.25, hidden: 1 });
+    // Bodies 3 and 4 were made from body 2: one column on, under each other in the order they were made.
+    expect(at(2)).toEqual({ id: 2, parent: 0, depth: 1, row: 0.5, hidden: 0 });
+    expect(at(3)).toMatchObject({ parent: 2, depth: 2, row: 0 });
+    expect(at(4)).toMatchObject({ parent: 2, depth: 2, row: 1 });
+    expect(at(5)).toMatchObject({ parent: 0, depth: 1, row: 2 });
+    expect(t.rows).toBe(3);
+    expect(t.columns).toBe(3);
+    // No two bodies in one place.
+    for (const a of t.nodes) for (const b of t.nodes) if (a.id < b.id) expect(a.depth !== b.depth || a.row !== b.row).toBe(true);
   });
 
-  it("keeps a long search as low as the number of bodies alive at once", () => {
+  it("draws the retired lines too when asked, or the one on screen", () => {
+    const all = familyTree(summary.variants, { all: true });
+    expect(all.nodes.map((n) => n.id)).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(all.nodes.every((n) => n.hidden === 0)).toBe(true);
+    expect(all.nodes.find((n) => n.id === 1)).toMatchObject({ depth: 1, row: 0 });
+    expect(all.nodes.find((n) => n.id === 0)).toMatchObject({ row: 1.5 });
+    expect(all.rows).toBe(4);
+    // A retired body on screen is drawn with its line, whatever the switch says.
+    const kept = familyTree(summary.variants, { all: false, keep: 1 });
+    expect(kept.nodes.map((n) => n.id)).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(kept.nodes.find((n) => n.id === 0)!.hidden).toBe(0);
+  });
+
+  it("keeps a long search as low as its living lines", () => {
     // Three bodies at a time; every round the newest but one is retired and a copy of the design takes its place.
     const many: Array<Pick<BodyVariant, "id" | "parent" | "born" | "retired">> = [
       { id: 0, parent: null, born: 0, retired: null },
@@ -176,10 +190,37 @@ describe("rounds and the bodies", () => {
       { id: 2, parent: 0, born: 0, retired: null },
     ];
     for (let r = 1; r <= 40; r++) many.push({ id: r + 2, parent: 0, born: r, retired: r < 40 ? r + 1 : null });
-    const t = familyTree(many, 40);
-    expect(t.lines).toHaveLength(43);
-    expect(t.rows).toBe(3);
-    expect(t.rounds).toBe(41);
+    const t = familyTree(many, { all: false });
+    expect(t.nodes.map((n) => n.id)).toEqual([0, 2, 42]);
+    expect(t.rows).toBe(2);
+    expect(t.nodes[0].hidden).toBe(40);
+    expect(familyTree(many, { all: true }).rows).toBe(42);
+  });
+
+  it("counts a whole retired line on the body it hangs from, and draws a body without a known parent as a root", () => {
+    const line: Array<Pick<BodyVariant, "id" | "parent" | "born" | "retired">> = [
+      { id: 0, parent: null, born: 0, retired: null },
+      { id: 1, parent: 0, born: 0, retired: 3 },
+      { id: 2, parent: 1, born: 1, retired: 4 },
+      { id: 3, parent: 0, born: 3, retired: null },
+      { id: 4, parent: 3, born: 4, retired: 5 },
+    ];
+    const t = familyTree(line, { all: false });
+    expect(t.nodes.map((n) => [n.id, n.hidden])).toEqual([[0, 2], [3, 1]]);
+    const lost = familyTree([...line, { id: 9, parent: 77, born: 2, retired: null }], { all: false });
+    expect(lost.nodes.find((n) => n.id === 9)).toMatchObject({ parent: null, depth: 0 });
+    expect(lost.rows).toBe(2);
+  });
+
+  it("says when the first new bodies can come", () => {
+    const start = { config: FALLBACK_SEARCH_DEFAULTS, round: 0, variants: [variant({}), variant({ id: 1, parent: 0 }), variant({ id: 2, parent: 0 })] };
+    // Safe for two comparisons: the comparison of round 3 is the first that can retire one.
+    expect(firstReplacementRound(start)).toBe(3);
+    expect(firstReplacementRound({ ...start, round: 2 })).toBe(3);
+    expect(firstReplacementRound({ ...start, round: 3 })).toBeNull();
+    expect(firstReplacementRound({ ...start, config: { ...FALLBACK_SEARCH_DEFAULTS, grace: 0 } })).toBe(1);
+    // Once the tree shows a change there is nothing to announce.
+    expect(firstReplacementRound(summary)).toBeNull();
   });
 
   it("names body 0 as where the search started, never as the user's", () => {

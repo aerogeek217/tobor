@@ -20,7 +20,7 @@ import { sensorReadingsFromActivations } from "./brainLayout";
 import { drawSwarm } from "./drawSwarm";
 import { SWARM_COUNTS, useArenaHandle } from "./arenaStore";
 import { learnerWords } from "./learnerWords";
-import { brainWord, newerBrainNote, newestGeneration, showNewestWords } from "./arenaWords";
+import { brainWord, newestGeneration, skipWords } from "./arenaWords";
 import { InfoTip, Tip } from "../../components/Tip";
 import { linearScale } from "./chartMath";
 import { gaitQuality, nearestCheckpoint } from "./runModel";
@@ -431,8 +431,6 @@ function ArenaOverlays({ training, followCam, live, label }: { training: boolean
         </div>
         <div className="ot-right">
           {loading && <LoadingTag />}
-          {!loading && h && <NewerNote shown={h.generation} newest={newest} follow={follow} status={meta.status} />}
-          {!loading && !follow && training && <ShowNewest />}
           {training && (
             <Tip text={follow ? (live?.tipOn ?? LIVE_TIP_ON) : (live?.tipOff ?? LIVE_TIP_OFF)}>
               <button
@@ -514,7 +512,7 @@ function useFitHeader() {
     });
   }, []);
   // Re-check on every render and whenever the row, the right-hand controls
-  // (e.g. "Show newest" appearing) or the course name change size.
+  // (the loading tag appearing) or the course name change size.
   useLayoutEffect(() => {
     check();
     const row = rowRef.current;
@@ -546,43 +544,6 @@ function LoadingTag() {
   );
 }
 
-/**
- * With Live on: a newer brain than the one on screen exists, and it plays
- * next, when this replay ends (see the rule in arenaStore). Clicking it is
- * the way out of a long replay: it plays that brain now.
- */
-function NewerNote(p: { shown: number; newest: number | null; follow: boolean; status: RunStatus | null }) {
-  const { pickGeneration } = useArenaHandle();
-  const note = newerBrainNote(p);
-  if (!note) return null;
-  return (
-    <Tip text={note.tip}>
-      <button className="floating arena-tag newer newer-note" onClick={() => pickGeneration(null)}>
-        {note.text}
-      </button>
-    </Tip>
-  );
-}
-
-/**
- * With Live off: a newer brain than the one shown exists. With Live on the
- * arena moves on by itself when the replay ends (NewerNote says so).
- */
-function ShowNewest() {
-  const { useArena, useRunMeta, pickGeneration } = useArenaHandle();
-  const replay = useArena((s) => s.replay);
-  const { generation: runGen } = useRunMeta();
-  if (!replay || runGen === null || runGen <= replay.header.generation) return null;
-  const w = showNewestWords(replay.header.generation, runGen);
-  return (
-    <Tip text={w.tip}>
-      <button className="floating arena-tag newer" onClick={() => pickGeneration(null)}>
-        {w.text}
-      </button>
-    </Tip>
-  );
-}
-
 function SwarmGlyph() {
   return (
     <svg className="seg-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden>
@@ -594,6 +555,38 @@ function SwarmGlyph() {
 }
 
 // ---------------------------------------------------------------- playback bar
+
+/**
+ * Skip to the newest brain: what the arena does by itself when the attempt
+ * on screen ends, at once (the way out of a long attempt), and the way back
+ * from an earlier generation. Off while the newest is the one playing.
+ */
+function SkipNewest({ simple }: { simple?: boolean }) {
+  const { useArena, useRunMeta, skipTarget, skipToNewest } = useArenaHandle();
+  const meta = useRunMeta();
+  const follow = useArena((s) => s.follow);
+  const shown = useArena((s) => s.replay?.header.generation ?? null);
+  const loading = useArena((s) => s.loading);
+  const target = loading ? null : skipTarget();
+  const w = skipWords({ target, shown, follow, status: meta.status });
+  return (
+    <Tip text={w.tip}>
+      <button type="button" className={`${simple ? "round-btn" : "icon-btn"} skip-btn`} disabled={!target} aria-label="Skip to the newest brain" onClick={() => skipToNewest(simple)}>
+        <SkipIcon />
+        {!simple && w.label && <span className="mono">{w.label}</span>}
+      </button>
+    </Tip>
+  );
+}
+
+function SkipIcon() {
+  return (
+    <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden>
+      <path d="M4.5 4.6v10.8a.6.6 0 00.93.5L13 10.5a.6.6 0 000-1L5.43 4.1a.6.6 0 00-.93.5z" />
+      <rect x="14" y="4" width="2.2" height="12" rx="1" />
+    </svg>
+  );
+}
 
 export const PlaybackBar = memo(function PlaybackBar() {
   const { useArena, clock, seekClock } = useArenaHandle();
@@ -611,6 +604,7 @@ export const PlaybackBar = memo(function PlaybackBar() {
           {clock.playing && !clock.atEnd ? <PauseIcon /> : Icon.play}
         </button>
       </Tip>
+      <SkipNewest />
       <input
         type="range"
         className="scrub"
@@ -661,6 +655,7 @@ export const SimplePlaybackBar = memo(function SimplePlaybackBar() {
       <button type="button" className="round-btn play-btn" disabled={!replay} aria-label={playing ? "Pause (K)" : "Play (K)"} title={playing ? "Pause (K)" : "Play (K)"} onClick={() => (clock.toggle(), force((n) => n + 1))}>
         {playing ? <PauseIcon /> : Icon.play}
       </button>
+      <SkipNewest simple />
       <span className="progress-line" style={{ ["--p" as string]: `${share * 100}%` }}>
         <input
           type="range"

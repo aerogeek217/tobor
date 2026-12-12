@@ -1286,6 +1286,19 @@ input[type="range"] {
 .playbar .icon-btn:disabled {
   opacity: 0.4;
 }
+/* Skip to the newest brain: lit, with its generation, while a newer one than the one playing waits. */
+.playbar .skip-btn {
+  width: auto;
+  min-width: 24px;
+  padding: 0 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+}
+.playbar .skip-btn:not(:disabled) {
+  color: var(--accent);
+}
 .timeline .label {
   width: 80px;
   flex: none;
@@ -2977,28 +2990,15 @@ input[type="range"] {
 .body-card.training .bc-progress i {
   background: var(--ok);
 }
-/* ---------- body search: the family tree, lines along the rounds ---------- */
+/* ---------- body search: the family tree, every body beside the one it was made from ---------- */
 .tree-scroll {
-  overflow-x: auto;
-  overflow-y: hidden;
-  padding: 10px 14px 12px;
+  overflow: auto;
+  /* Six rows, the bodies alive at once by default; more scroll. */
+  max-height: 204px;
+  padding: 11px 14px;
 }
 .tree {
   position: relative;
-}
-.tree-round {
-  position: absolute;
-  top: 0;
-  height: 100%;
-  padding-left: 5px;
-  border-left: 1px solid var(--line);
-  font: 10px var(--mono);
-  color: var(--muted);
-  white-space: nowrap;
-  pointer-events: none;
-}
-.tree-round.now {
-  color: var(--ok);
 }
 .tree-lines {
   position: absolute;
@@ -3006,64 +3006,72 @@ input[type="range"] {
   pointer-events: none;
 }
 .tree-edge {
+  fill: none;
   stroke: var(--muted);
-  stroke-width: 1;
+  stroke-width: 1.5;
 }
-.tree-dot {
-  fill: var(--muted);
+.tree-edge.retired {
+  stroke: var(--line-2);
 }
 .tree-edge.on {
   stroke: var(--accent);
-  stroke-width: 1.5;
 }
-.tree-dot.on {
-  fill: var(--accent);
-}
-.life {
+.tnode {
   position: absolute;
   display: flex;
   align-items: center;
+  gap: 7px;
   min-width: 0;
-  padding: 0 7px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
+  padding: 0 10px;
+  border: 1px solid var(--line-2);
+  border-radius: 12px;
   background: var(--panel-2);
   color: var(--text);
-  font-size: 11px;
+  font-size: 11.5px;
   text-align: left;
+  white-space: nowrap;
   cursor: pointer;
 }
-.life:hover {
+.tnode:hover {
   border-color: var(--muted);
 }
-.life.retired {
+.tnode.retired {
   background: var(--panel);
+  border-color: var(--line);
   color: var(--muted);
 }
-.life.best .life-name {
-  color: var(--ok);
-}
 /* The body on screen. */
-.life.on {
+.tnode.on {
   border-color: var(--accent);
   box-shadow: inset 0 0 0 1px var(--accent);
 }
-/* A long line keeps its name in view while the tree is scrolled. */
-.life-text {
-  position: sticky;
-  left: 8px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 100%;
-  overflow: hidden;
-  white-space: nowrap;
+.tn-name {
+  flex: none;
+  font-weight: 600;
 }
-.life-score {
-  font-size: 10px;
+.tn-change {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--text-2);
 }
-.life.retired .life-score {
+.tn-score {
+  flex: none;
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--text-2);
+}
+.tnode.retired .tn-change,
+.tnode.retired .tn-score {
+  color: var(--muted);
+}
+/* Retired bodies made from this one that are not drawn. */
+.tn-more {
+  flex: none;
+  padding-left: 7px;
+  border-left: 1px solid var(--line-2);
+  font-size: 10px;
   color: var(--muted);
 }
 .search-chart {

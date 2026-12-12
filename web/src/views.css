@@ -210,6 +210,16 @@
   width: 18px;
   height: 18px;
 }
+/* Skip to the newest brain: lit while a newer one than the one playing waits. */
+.simple-playbar .skip-btn {
+  width: 38px;
+  height: 38px;
+  margin-left: -6px;
+  border-color: transparent;
+}
+.simple-playbar .skip-btn:not(:disabled) {
+  color: var(--accent);
+}
 .progress-line {
   position: relative;
   flex: 1;

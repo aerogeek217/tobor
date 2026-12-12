@@ -189,48 +189,92 @@ export function lifeText(v: BodyVariant): string {
 
 // ---------------------------------------------------------------- family tree
 
-/** One body in the family tree: a line along the rounds, from when it was made to when it was retired. */
-export interface Lifeline {
+/** One body in the family tree. */
+export interface TreeNode {
   id: number;
+  /** The body it was made from (null for the starting design). */
   parent: number | null;
-  /** 0 for the starting design; a new body takes the lowest row that is free. */
+  /** Bodies between it and the starting design: 0 for the design, 1 for a body made from it, … */
+  depth: number;
+  /** Its place down the tree, in rows. A body with bodies made from it sits midway between the first and the last of them. */
   row: number;
-  /** In rounds done: made after round `start` (0: at the start). */
-  start: number;
-  /** Retired at the comparison of round `end`; for a living body, the round after the last one done. */
-  end: number;
+  /** Retired bodies made from it, and from those, that are left out: lines that left nothing living. */
+  hidden: number;
 }
 
 export interface FamilyTreeLayout {
-  lines: Lifeline[];
+  nodes: TreeNode[];
   rows: number;
-  /** Columns, one per round: the rounds done and the one after. */
-  rounds: number;
+  /** The deepest body's depth + 1. */
+  columns: number;
 }
 
 /**
- * The family tree as the search's history: every body is a line along the
- * rounds. A body made after round k starts where the body retired in round k
- * ended, so it takes that body's row, and the tree is never taller than the
- * number of bodies alive at once. The starting design is never retired and
- * keeps row 0.
+ * The family tree: the starting design on the left, every body to the right
+ * of the one it was made from, the bodies made from one body under each
+ * other in the order they were made. With `all` off only the lines that
+ * still live are drawn: the living bodies, the body on screen (`keep`) and
+ * the bodies they came from; each body then counts the retired ones made
+ * from it that are left out. So the tree is about as tall as the number of
+ * living bodies however long the search has run.
  */
-export function familyTree(variants: ReadonlyArray<Pick<BodyVariant, "id" | "parent" | "born" | "retired">>, roundsDone: number): FamilyTreeLayout {
-  const span = (v: Pick<BodyVariant, "parent" | "born" | "retired">) => {
-    const start = v.parent === null ? 0 : v.born;
-    return { start, end: Math.max(start + 1, v.retired ?? roundsDone + 1) };
+export function familyTree(variants: ReadonlyArray<Pick<BodyVariant, "id" | "parent" | "retired">>, opts: { all: boolean; keep?: number | null }): FamilyTreeLayout {
+  const byId = new Map(variants.map((v) => [v.id, v]));
+  // A body whose parent is unknown hangs from nothing: it is drawn as a root.
+  const parentOf = (id: number): number | null => {
+    const p = byId.get(id)?.parent ?? null;
+    return p !== null && p !== id && byId.has(p) ? p : null;
   };
-  const order = variants.slice().sort((a, b) => Number(a.parent !== null) - Number(b.parent !== null) || span(a).start - span(b).start || a.id - b.id);
-  const freeAt: number[] = [];
-  const lines: Lifeline[] = [];
-  for (const v of order) {
-    const { start, end } = span(v);
-    let row = freeAt.findIndex((e) => e <= start);
-    if (row < 0) row = freeAt.length;
-    freeAt[row] = end;
-    lines.push({ id: v.id, parent: v.parent, row, start, end });
+  const shown = new Set<number>();
+  if (opts.all) for (const v of variants) shown.add(v.id);
+  else {
+    const ends = variants.filter((v) => v.retired === null || v.id === opts.keep).map((v) => v.id);
+    for (const end of ends) for (let cur: number | null = end; cur !== null && !shown.has(cur); cur = parentOf(cur)) shown.add(cur);
   }
-  return { lines, rows: freeAt.length, rounds: Math.max(roundsDone + 1, ...lines.map((l) => l.end)) };
+  // What is left out counts on the nearest body above it that is drawn.
+  const hidden = new Map<number, number>();
+  for (const v of variants) {
+    if (shown.has(v.id)) continue;
+    const seen = new Set<number>([v.id]);
+    let cur = parentOf(v.id);
+    while (cur !== null && !shown.has(cur) && !seen.has(cur)) {
+      seen.add(cur);
+      cur = parentOf(cur);
+    }
+    if (cur !== null && shown.has(cur)) hidden.set(cur, (hidden.get(cur) ?? 0) + 1);
+  }
+  const kids = new Map<number | null, number[]>();
+  for (const id of [...shown].sort((a, b) => a - b)) {
+    const p = parentOf(id);
+    kids.set(p, [...(kids.get(p) ?? []), id]);
+  }
+  const nodes: TreeNode[] = [];
+  const placed = new Set<number>();
+  let rows = 0;
+  let columns = 0;
+  const place = (id: number, depth: number): number => {
+    placed.add(id);
+    const below = (kids.get(id) ?? []).filter((k) => !placed.has(k)).map((k) => place(k, depth + 1));
+    const row = below.length ? (below[0] + below[below.length - 1]) / 2 : rows++;
+    columns = Math.max(columns, depth + 1);
+    nodes.push({ id, parent: parentOf(id), depth, row, hidden: hidden.get(id) ?? 0 });
+    return row;
+  };
+  for (const root of kids.get(null) ?? []) place(root, 0);
+  nodes.sort((a, b) => a.id - b.id);
+  return { nodes, rows, columns };
+}
+
+/**
+ * When the first changed bodies can be replaced: a new body is safe for its
+ * first `grace` comparisons, so until the comparison of round `grace + 1`
+ * the search trains the bodies it began with. Null once a body has been
+ * retired or made after the start (the tree shows it then).
+ */
+export function firstReplacementRound(summary: Pick<BodySearchSummary, "config" | "round" | "variants">): number | null {
+  if (summary.variants.some((v) => v.retired !== null || v.born > 0)) return null;
+  const round = summary.config.grace + 1;
+  return summary.round < round ? round : null;
 }
 
 // ---------------------------------------------------------------- the round, the line of parents

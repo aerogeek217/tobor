@@ -707,7 +707,8 @@ one seed and late on the other.
     number of bodies alive at once and scrolls only sideways. It opens on
     the newest rounds. The body on screen is outlined, with the marks of
     its line of parents; clicking a line watches that body, retired ones
-    included. The arena's height leaves room for it.
+    included. The arena's height leaves room for it. (Redrawn since: see
+    "The family tree and the newest brain" under "One training".)
   - Words: "starting design" for body 0; "Save as" for adopting a body
     ("Save this brain" for the starting design); the brain picker lists a
     robot's searches without "No brains yet" above them and says each body
@@ -1915,3 +1916,38 @@ Built as planned, with these choices made on the way:
   restart uses, but no test makes the thread fail. Renaming a robot while
   its search runs leaves the bodies' runs with the old name until the next
   rename, as before.
+
+### The family tree and the newest brain (December 2026)
+
+The owner, watching a search: "I see 6 bodies when searching. Does it ever
+mutate from existing bodies? ... I'd expect to see a family tree. Also, I
+should have a way to fast forward to the latest generation when it's
+playing a robot." With the default settings no body can be replaced before
+the comparison of round 3, and the tree was drawn as lifetimes along the
+rounds, so for the first rounds it was six parallel bars.
+
+- **The family tree is drawn as one.** The starting design on the left,
+  every body to the right of the one it was made from, joined by a line;
+  the bodies made from one body sit under each other in the order they
+  were made. A body says its name, what changed, its latest score, and
+  whether it is the best or in training. It no longer shows the rounds;
+  the round a body was made and retired is in its tooltip and in the body
+  panel.
+- **Only the lines that still live are drawn**: the living bodies, the body
+  on screen, and the bodies they came from. A body counts the retired ones
+  made from it that are left out ("+3"). A "retired" switch in the panel's
+  header draws every body; it is remembered. So the tree stays about as
+  tall as the bodies alive at once, and scrolls when "retired" makes it
+  taller.
+- **Until the first body can be replaced the header says when**: "new
+  bodies after round 3" (the comparisons a new body is safe for, plus one).
+- **Skip to newest.** A button beside play / pause in both playback bars.
+  It shows at once what the arena would show when the attempt on screen
+  ends: a newer generation (in Lab the button carries its number), the
+  final saved brain once training has stopped, or, in a search with Live
+  on, the body in training. From a held generation it goes back to the
+  newest; in Play it also follows again. It is off while the newest brain
+  is the one playing. The arena's "Newer: generation N · plays next" and
+  "Show newest (N)" tags are gone: the button says it once.
+- Not done: the tree is still below the arena, so a window less than about
+  930 px tall has to be scrolled to see it.

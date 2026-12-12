@@ -21,33 +21,33 @@ export function brainWord(shown: number, newest: number | null, status: RunStatu
   return status === "stopped" ? "final brain" : "newest brain";
 }
 
+/** What "skip to newest" would show now: a generation of the brain on screen, or (a body search) the body in training. */
+export type SkipTarget = { kind: "generation"; generation: number } | { kind: "body" };
+
 /**
- * A note shown with Live on when the brain on screen is not the newest: the
- * newest plays next, when this replay ends. Once training has stopped that is
- * its final saved brain (which can be a little older than an attempt recorded
- * just before the stop). Null when the newest is shown or Live is off (the
- * "Show newest" button says it then, see `showNewestWords`).
+ * The newest brain when it is not the one on screen, for "skip to newest":
+ * the generation training has reached while it trains; once training has
+ * stopped its final saved brain (which can be a little older than an attempt
+ * recorded just before the stop). Null when the newest is on screen, or
+ * nothing is.
  */
-export function newerBrainNote(p: { shown: number; newest: number | null; follow: boolean; status: RunStatus | null }): { text: string; tip: string } | null {
-  const { shown, newest, follow, status } = p;
-  if (!follow || newest === null || newest === shown) return null;
-  if (status === "stopped") {
-    return {
-      text: `Final: generation ${newest} · plays next`,
-      tip: `You are watching generation ${shown} to the end. Training has stopped, and its final saved brain, generation ${newest}, plays as soon as this attempt ends. Click to play it now.`,
-    };
-  }
-  if (newest < shown) return null;
-  return {
-    text: `Newer: generation ${newest} · plays next`,
-    tip: `You are watching generation ${shown} to the end. Training has made a newer brain since then, generation ${newest}. With Live on, the newest brain plays as soon as this attempt ends. Click to play it now.`,
-  };
+export function newerGeneration(shown: number | null, newest: number | null, status: RunStatus | null): number | null {
+  if (shown === null || newest === null || newest === shown) return null;
+  if (status !== "stopped" && newest < shown) return null;
+  return newest;
 }
 
-/** The "Show newest" button (Live off, a newer brain exists while training). */
-export function showNewestWords(shown: number, newest: number): { text: string; tip: string } {
-  return {
-    text: `Show newest (${newest})`,
-    tip: `You are watching generation ${shown}. Show the newest brain, generation ${newest}, now, without turning Live on.`,
-  };
+/**
+ * The "skip to newest" button of the playback bar: its label (the generation
+ * it goes to) and its tooltip. `follow`: the arena moves on by itself when
+ * the attempt on screen ends, so the button is the way out of a long attempt.
+ */
+export function skipWords(p: { target: SkipTarget | null; shown: number | null; follow: boolean; status: RunStatus | null }): { label: string | null; tip: string } {
+  const { target, shown, follow, status } = p;
+  if (!target) return { label: null, tip: "Skip to the newest brain. The one playing is the newest." };
+  if (target.kind === "body") return { label: null, tip: "Skip to the body the search is training now. It is shown by itself when this attempt ends." };
+  const playing = shown !== null ? ` Generation ${shown} is playing.` : "";
+  const label = String(target.generation);
+  if (status === "stopped") return { label, tip: `Skip to the final saved brain, generation ${target.generation}.${playing}` };
+  return { label, tip: `Skip to the newest brain, generation ${target.generation}.${playing}${follow ? " It plays by itself when this attempt ends." : ""}` };
 }

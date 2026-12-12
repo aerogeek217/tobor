@@ -10,6 +10,7 @@ import { createContext, useContext } from "react";
 import { create, type StoreApi, type UseBoundStore } from "zustand";
 import type { CourseRef, LearnerKind, ReplayWho, RunDetail, RunStatus } from "../../api/types";
 import { useApp, ws } from "../../state/appStore";
+import { newerGeneration, newestGeneration, type SkipTarget } from "./arenaWords";
 import { PlaybackClock, replayDuration } from "./playback";
 import { ReplayClient, type Replay } from "./replay";
 import { trainStore, useTrain } from "./trainStore";
@@ -110,6 +111,19 @@ export interface ArenaHandle {
   onRunChanged(): void;
   updateArena(p: Partial<ArenaState>, debounced?: boolean): void;
   pickGeneration(g: number | null, debounced?: boolean): void;
+  /**
+   * What "skip to newest" would show now: the body a search trains (Live,
+   * another body than the one shown), else the newest generation when it is
+   * not the one on screen. Null when the newest is on screen, or nothing is.
+   */
+  skipTarget(): SkipTarget | null;
+  /**
+   * The user asks for the newest now: what would wait for the end of the
+   * attempt on screen happens at once, and a held generation is let go.
+   * `follow`: keep following the newest from here on (Play, which has no
+   * Live switch of its own).
+   */
+  skipToNewest(follow?: boolean): void;
   seekClock(t: number): void;
   /** A brain was opened: show its newest replay on `course` (default: keep the current choice). */
   resetArenaForRun(run: RunDetail, course?: CourseChoice): void;
@@ -211,7 +225,7 @@ export function createArena(opts: ArenaOptions): ArenaHandle {
   // before it has played to its end. Live moving on to a newer brain, the
   // final brain once training stops, and a rolled-back brain all wait for the
   // end (or happen at once when it has already ended or nothing is showing).
-  // What the user does (course, generation, view, "Show newest", Run, Live
+  // What the user does (course, generation, view, "skip to newest", Run, Live
   // on, retry) goes through requestReplay directly and acts at once.
   const autoChangePending = (): boolean => {
     const a = useArena.getState();
@@ -290,6 +304,21 @@ export function createArena(opts: ArenaOptions): ArenaHandle {
     updateArena({ generation: g, follow: g === null ? useArena.getState().follow : false }, debounced);
   };
 
+  const skipTarget = (): SkipTarget | null => {
+    const a = useArena.getState();
+    const run = opts.getRun();
+    if (!run || !a.course) return null;
+    if (opts.next?.pending()) return { kind: "body" };
+    const s = run.summary;
+    const newest = newerGeneration(a.replay?.header.generation ?? null, newestGeneration(s.status, s.generation, s.last_checkpoint), s.status);
+    return newest === null ? null : { kind: "generation", generation: newest };
+  };
+
+  const skipToNewest = (follow = false) => {
+    if (opts.next?.pending()) return opts.next.go();
+    updateArena(follow ? { generation: null, follow: true } : { generation: null });
+  };
+
   const resetArenaForRun = (run: RunDetail, explicit?: CourseChoice) => {
     const a = useArena.getState();
     replayClient().cancel();
@@ -313,6 +342,8 @@ export function createArena(opts: ArenaOptions): ArenaHandle {
     onRunChanged,
     updateArena,
     pickGeneration,
+    skipTarget,
+    skipToNewest,
     seekClock,
     resetArenaForRun,
   };
