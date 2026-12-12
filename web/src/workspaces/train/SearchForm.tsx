@@ -100,7 +100,7 @@ export function SearchSettings({
   return (
     <div className="body-tune">
       <div className="adv-grid">
-        {num("Bodies at once", "How many bodies the search keeps alive, your design included. Each has its own brain, so more bodies take longer per round.", "variants", 2, MAX_SEARCH_VARIANTS)}
+        {num("Bodies at once", "How many bodies the search keeps alive, the starting design included. Each has its own brain, so more bodies take longer per round.", "variants", 2, MAX_SEARCH_VARIANTS)}
         {num("Generations per round", "How much every living body trains in a round before the bodies are compared.", "stage_generations", 1, MAX_STAGE_GENERATIONS, "gens")}
         {num("Protection for a new body", "For this many comparisons a new body cannot be retired, so its brain has time to get used to the changed body.", "grace", 0, MAX_SEARCH_GRACE, "rounds")}
         {num("Tries per course when compared", "When the bodies are compared, every test course is tried this many times: once exactly as it is and the other times with slightly different motor strength, grip and sensor noise. More tries make the comparison fairer.", "tries", 1, MAX_EVAL_TRIES)}
@@ -158,7 +158,7 @@ export function SearchSettings({
       <div className="field" style={{ marginTop: 10 }}>
         <span className="label">
           limits on every body
-          <InfoTip text="Each limit is a multiple of your design's. A change that would break one is not made." />
+          <InfoTip text="Each limit is a multiple of the starting design's. A change that would break one is not made." />
         </span>
         <div className="budget-grid">
           <BudgetRow
@@ -186,7 +186,7 @@ export function SearchSettings({
       </div>
 
       <div className="adv-grid" style={{ marginTop: 10 }}>
-        {num("Extra parts", `How many more parts than your design a body may have (${robot.parts.length} now; never more than ${LIMITS.MAX_PARTS}). 0 = never more parts than the design.`, "max_new_parts", 0, LIMITS.MAX_PARTS)}
+        {num("Extra parts", `How many more parts than the starting design a body may have (${robot.parts.length} now; never more than ${LIMITS.MAX_PARTS}). 0 = never more parts than the design.`, "max_new_parts", 0, LIMITS.MAX_PARTS)}
         <div className="adv-field">
           <label className="field">
             <span className="label">

@@ -56,7 +56,7 @@ export const BODY_CHOICES: Array<{ mode: BodyMode; label: string; line: string; 
     mode: "search",
     label: "Search for a better body",
     line: "Try changed bodies side by side, each with its own brain, and keep the best.",
-    tip: "A body search keeps a few bodies alive, each with its own brain, your design among them. Every round each body trains a little, all are compared on the same test, the worst are retired and changed copies of the better ones take their places: a new bone, a part removed or split, a copied limb, a sensor added or removed, a part resized. To change only its proportions, choose “Proportions only” under what may change. Your design is never changed or retired, so you can always compare against it.",
+    tip: "A body search keeps a few bodies alive, each with its own brain, the design as it is now among them. Every round each body trains a little, all are compared on the same test, the worst are retired and changed copies of the better ones take their places: a new bone, a part removed or split, a copied limb, a sensor added or removed, a part resized. To change only its proportions, choose “Proportions only” under what may change. That starting design is never changed or retired, so you can always compare against it.",
   },
 ];
 

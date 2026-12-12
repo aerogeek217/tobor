@@ -49,9 +49,10 @@ its brains, and a course. The choices are remembered between visits.
    Each test course is tried several times (5 by default, set in the form),
    and the score is the share of tries that reach the goal.
    Choose "Search for a better body" to train several changed copies of the
-   robot side by side, your design among them, and compare them round by round.
-   "Proportions only" limits the search to resizing parts.
-   A body you like can be adopted as a new robot that arrives with its brain.
+   robot in turns, each with its own brain, the starting design among them,
+   and compare them round by round. "Proportions only" limits the search to
+   resizing parts. "Save as" on a body you like makes it a new robot that
+   arrives with its brain.
 2. **Watch** — the arena always shows the chosen brain on the chosen course:
    a saved course from the tiles in the course picker, or random terrain. It
    plays as soon as you change a choice. While a brain trains, the arena
@@ -59,9 +60,12 @@ its brains, and a course. The choices are remembered between visits.
    chip in Play, the timeline in Lab) to hold and watch that one while
    training carries on, and "Newest" to follow again. "Try them all" in the
    course picker runs the brain on every saved course and writes each result
-   onto its tile. A body search trains one body at a time; while it runs, the
-   arena follows the body in training from one to the next. Choose a body in
-   the family tree to hold on it, and switch Live on to follow again.
+   onto its tile. A body search shows the bodies it is testing as a row of
+   cards: the one in training is marked, the one on screen is outlined. While
+   it runs, the arena follows the body in training from one to the next. Click
+   a card to hold on that body, and switch Live on to follow again. The family
+   tree under the arena is the search's history: every body it has made, along
+   the rounds, retired ones included.
 
 The Play | Lab switch in the top bar chooses the view. Play is for
 watching and deciding what to do next: a large arena, how many new courses

@@ -2955,24 +2955,6 @@ input[type="range"] {
 }
 
 /* body search: family tree, bottom panel, watch line */
-.charts.search-bottom {
-  grid-template-columns: minmax(240px, 1fr) 2fr;
-  height: 300px;
-}
-.search-watch {
-  margin: 0;
-  padding: 4px 12px;
-  border-bottom: 1px solid var(--line);
-  background: var(--panel);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 34px;
-}
-.search-watch .btn {
-  flex: none;
-  white-space: nowrap;
-}
 .rh-rounds {
   display: inline-flex;
   align-items: center;
@@ -2984,14 +2966,131 @@ input[type="range"] {
   width: 46px;
   padding: 2px 5px;
 }
+/* ---------- body search: one status, the bodies in a row ---------- */
+.search-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.search-err {
+  margin: 0;
+  padding: 8px 14px 0;
+  color: var(--danger);
+}
+.bodies-strip {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  padding: 10px 14px 12px;
+  overflow-x: auto;
+}
+.body-card {
+  position: relative;
+  flex: none;
+  width: 126px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 1px;
+  padding: 5px 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel-2);
+  color: var(--text-2);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+}
+.body-card:hover {
+  border-color: var(--muted);
+}
+/* The body on screen. */
+.body-card.on {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.body-card.retired {
+  opacity: 0.5;
+}
+.body-card .body-pic {
+  pointer-events: none;
+}
+.bc-name {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.bc-line,
+.bc-score {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* The body in training. */
+.bc-line.now {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ok);
+}
+.bc-line.now.paused {
+  color: var(--warn);
+}
+.bc-score {
+  font-size: 10px;
+}
+.bc-badge {
+  font: 9px var(--mono);
+  text-transform: uppercase;
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px solid rgba(107, 212, 154, 0.4);
+  color: var(--ok);
+}
+/* How far the body is through the round. */
+.bc-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: var(--panel-3);
+}
+.bc-progress i {
+  display: block;
+  height: 100%;
+  background: var(--muted);
+}
+.body-card.training .bc-progress i {
+  background: var(--ok);
+}
+/* ---------- body search: the family tree, lines along the rounds ---------- */
 .tree-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  margin-top: 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 10px 14px 12px;
 }
 .tree {
   position: relative;
+}
+.tree-round {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  padding-left: 5px;
+  border-left: 1px solid var(--line);
+  font: 10px var(--mono);
+  color: var(--muted);
+  white-space: nowrap;
+  pointer-events: none;
+}
+.tree-round.now {
+  color: var(--ok);
 }
 .tree-lines {
   position: absolute;
@@ -2999,80 +3098,75 @@ input[type="range"] {
   pointer-events: none;
 }
 .tree-edge {
-  fill: none;
-  stroke: var(--line-2);
+  stroke: var(--muted);
+  stroke-width: 1;
+}
+.tree-dot {
+  fill: var(--muted);
+}
+.tree-edge.on {
+  stroke: var(--accent);
   stroke-width: 1.5;
 }
-.tree-edge.retired {
-  stroke-dasharray: 3 3;
-  opacity: 0.6;
+.tree-dot.on {
+  fill: var(--accent);
 }
-.tree-col-title {
-  position: absolute;
-  top: 0;
-  font: 10px var(--mono);
-  color: var(--muted);
-  text-align: center;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.tree-card {
+.life {
   position: absolute;
   display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 1px;
-  padding: 4px 5px;
+  align-items: center;
+  min-width: 0;
+  padding: 0 7px;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: 7px;
   background: var(--panel-2);
-  color: var(--text-2);
+  color: var(--text);
   font-size: 11px;
   text-align: left;
   cursor: pointer;
 }
-.tree-card:hover {
+.life:hover {
   border-color: var(--muted);
 }
-.tree-card.on {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
+.life.retired {
+  background: var(--panel);
+  color: var(--muted);
 }
-.tree-card.retired {
-  opacity: 0.5;
-}
-.tree-card .body-pic {
-  pointer-events: none;
-}
-.tree-name {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--text);
-  font-weight: 600;
-}
-.tree-change,
-.tree-score {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.tree-score {
-  font-size: 10px;
-}
-.tree-badge {
-  font: 9px var(--mono);
-  text-transform: uppercase;
-  padding: 0 4px;
-  border-radius: 3px;
-  border: 1px solid var(--line-2);
-}
-.tree-badge.lead {
+.life.best .life-name {
   color: var(--ok);
-  border-color: rgba(107, 212, 154, 0.4);
 }
-.tree-badge.now {
-  color: var(--accent);
+/* The body on screen. */
+.life.on {
   border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+/* A long line keeps its name in view while the tree is scrolled. */
+.life-text {
+  position: sticky;
+  left: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.life-score {
+  font-size: 10px;
+  color: var(--text-2);
+}
+.life.retired .life-score {
+  color: var(--muted);
+}
+.search-chart {
+  padding: 0;
+  border-right: 0;
+  overflow: visible;
+}
+.search-chart .chart-legend {
+  margin-top: 0;
+}
+.search-chart .chart-plot {
+  flex: none;
+  height: 150px;
 }

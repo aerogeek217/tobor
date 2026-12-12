@@ -135,13 +135,13 @@ function SearchRowItem({ s, on, showRobot, onPick }: { s: SearchInfo; on: boolea
             {active && <span className={`state-chip ${s.status}`}>{s.status === "running" ? "Searching now" : "Paused"}</span>}
           </span>
           <span className="pk-row-sub">
-            {roundText(s)} · {s.living} of {s.bodies} bodies living
+            {roundText(s)} · {s.living} bodies, each {active ? "training" : "with"} its own brain
           </span>
         </span>
       </button>
       <span className="pk-side">
         {!active && (
-          <button type="button" className="icon-btn danger" aria-label="Delete this body search" title="Delete this body search with the brains of all its bodies. Bodies you adopted stay." onClick={() => setConfirm(true)}>
+          <button type="button" className="icon-btn danger" aria-label="Delete this body search" title="Delete this body search with the brains of all its bodies. Bodies you saved stay." onClick={() => setConfirm(true)}>
             {Icon.trash}
           </button>
         )}
@@ -206,7 +206,8 @@ export function BrainPicker({
                 }}
               />
             ))}
-            {brains.length === 0 && <p className="pk-empty">No brains yet.</p>}
+            {/* A robot whose only brains are inside its searches: no "No brains yet" over them. */}
+            {brains.length === 0 && own.length === 0 && <p className="pk-empty">No brains yet.</p>}
             {own.length > 0 && <div className="pk-divider">body searches</div>}
             {own.map((s) => (
               <SearchRowItem

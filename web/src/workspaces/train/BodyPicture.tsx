@@ -46,7 +46,7 @@ export function BodyPicture({
   rays = false,
   look = "precise",
 }: {
-  /** "friendly" for small pictures beside the arena (the family tree); the forms keep the precise look. */
+  /** "friendly" for small pictures beside the arena (the bodies of a search); the forms keep the precise look. */
   look?: Look;
   robot: RobotSpec;
   /** Drawn first, as an outline (the design under a tuned body). */

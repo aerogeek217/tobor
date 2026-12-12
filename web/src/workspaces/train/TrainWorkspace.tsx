@@ -14,7 +14,6 @@ import { resolveRobotId, setBrain, setRobot, useSelections } from "../../state/s
 import { setView, useView } from "../../state/view";
 import { editRobot, newBlankRobot } from "../../state/editor";
 import { EditButton, PlusGlyph } from "../../components/Picker";
-import { Panel } from "../../components/Panel";
 import { RobotPicker } from "../pickers/RobotPicker";
 import { BrainPicker } from "../pickers/BrainPicker";
 import { Icon } from "../../components/icons";
@@ -22,7 +21,7 @@ import { isTyping } from "../../components/WorldCanvas";
 import { trainStore, useTrain } from "./trainStore";
 import { getSearchSync, getTrainSync } from "./sync";
 import { searchStore, useSearch } from "./searchStore";
-import { SearchBodySection, SearchStage } from "./SearchPanels";
+import { FamilyTreePanel, SearchArenaPanel, SearchBodySection, SearchChartPanel, SearchPanel } from "./SearchPanels";
 import { searchesFor } from "./searchModel";
 import { nearestCheckpoint } from "./runModel";
 import { clock, pickGeneration, replayClient, trainArena, useArena } from "./arenaStore";
@@ -282,7 +281,7 @@ export function TrainWorkspace() {
   );
 }
 
-/** A body search, in Lab: the search view, the chosen body, its arena course and brain. */
+/** A body search, in Lab: the search and its living bodies, the arena, the family tree; then the chosen body, the scores, its arena course and brain. */
 function SearchLab({ detail }: { detail: SearchDetail }) {
   const runData = useTrain((s) => s.run);
   const run = runData?.detail ?? null;
@@ -290,12 +289,13 @@ function SearchLab({ detail }: { detail: SearchDetail }) {
   return (
     <div className="lab-body">
       <div className="lab-col main">
-        <Panel id="search.view" title="Body search" meta={detail.info.robot_name} grow className="arena-panel search-panel">
-          <SearchStage detail={detail} />
-        </Panel>
+        <SearchPanel detail={detail} />
+        <SearchArenaPanel detail={detail} />
+        <FamilyTreePanel detail={detail} />
       </div>
       <div className="lab-col side">
         {chosenBody !== null && <SearchBodySection detail={detail} id={chosenBody} />}
+        <SearchChartPanel detail={detail} />
         {run && run.summary.search && (
           <>
             <RandomTerrainControls className="side-random" />

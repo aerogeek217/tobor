@@ -1,7 +1,8 @@
 // Body searches in plain words, and the pure parts of the search screens:
-// which runs are ordinary brains, the lead of the best body over the design
-// in courses, the round by round series, the family tree's layout, the words
-// for each change, and the search settings' defaults and checks. The contract
+// which runs are ordinary brains, the lead of the best body over the
+// starting design in courses, the round by round series, the family tree's
+// layout, a body's progress through the round, the words for each change,
+// and the search settings' defaults and checks. The contract
 // is crates/model/src/search.rs.
 import type { BodySearchConfig, BodySearchSummary, BodyVariant, RunSummary, SearchInfo, StructureChange, StructureChanges } from "../../api/types";
 import { LIMITS } from "../../api/types";
@@ -35,11 +36,11 @@ export function searchesFor(robotId: string, searches: SearchInfo[]): SearchInfo
 
 // ---------------------------------------------------------------- words
 
-/** "Your design" for body 0, else "Body 5". */
-export const bodyName = (id: number): string => (id === 0 ? "Your design" : `Body ${id}`);
+/** "Starting design" for body 0 (the design the search started from), else "Body 5". */
+export const bodyName = (id: number): string => (id === 0 ? "Starting design" : `Body ${id}`);
 
-/** The same in the middle of a sentence: "your design" / "body 5". */
-export const bodyNameLower = (id: number): string => (id === 0 ? "your design" : `body ${id}`);
+/** The same in the middle of a sentence: "the starting design" / "body 5". */
+export const bodyNameLower = (id: number): string => (id === 0 ? "the starting design" : `body ${id}`);
 
 const factorWords = (f: number, up: string, down: string): string | null => {
   if (Math.abs(f - 1) <= 1e-4) return null;
@@ -73,7 +74,7 @@ export function changeWords(c: StructureChange): string {
 
 /** What made a body from its parent, as one sentence: "Grew a new bone … ; removed …". */
 export function changesSentence(changes: StructureChange[]): string {
-  if (!changes.length) return "The design you built.";
+  if (!changes.length) return "The design the search started from.";
   const s = changes.map(changeWords).join("; and ");
   return `${s.charAt(0).toUpperCase()}${s.slice(1)}.`;
 }
@@ -91,7 +92,7 @@ const SHORT: Record<StructureChange["type"], string> = {
 
 /** A few words for a small card: "new bone", "part removed, a pair". */
 export function changesShort(changes: StructureChange[]): string {
-  if (!changes.length) return "the design";
+  if (!changes.length) return "unchanged";
   const first = changes[0];
   let w = SHORT[first.type];
   if (first.type === "resize") {
@@ -103,40 +104,17 @@ export function changesShort(changes: StructureChange[]): string {
   return w;
 }
 
-/** Where a search stands, in a few words: "Training body 5", "Comparing the bodies", "Paused", "Not searching". */
-export function searchStatusText(s: Pick<SearchInfo, "status" | "training">): string {
-  if (s.status === "stopped") return "Not searching";
-  if (s.status === "paused") return s.training !== null ? `Paused while training ${bodyNameLower(s.training)}` : "Paused";
-  return s.training !== null ? `Training ${bodyNameLower(s.training)}` : "Comparing the bodies";
-}
-
 /**
  * Live in a search: the body to move on to, when the search trains another
  * body than the one on screen. Null when there is nothing to move on to
- * (Live off, not searching, between two bodies, or that body is not in the
- * loaded family tree yet).
+ * (Live off, not searching, between two bodies, or that body is not among
+ * the bodies loaded yet).
  */
 export function bodyToFollow(p: { live: boolean; shown: number | null; info: Pick<SearchInfo, "status" | "training"> | null | undefined; known: readonly number[] }): number | null {
   if (!p.live || !p.info || p.info.status === "stopped") return null;
   const t = p.info.training;
   if (t === null || t === p.shown || !p.known.includes(t)) return null;
   return t;
-}
-
-/** The line above a search's arena: which body is on screen, and why that one. */
-export function watchLine(p: { chosen: number | null; status: SearchInfo["status"]; training: number | null; live: boolean }): string {
-  if (p.chosen === null) return "Choose a body in the family tree to watch it.";
-  const name = bodyNameLower(p.chosen);
-  if (p.status === "stopped") return `Watching ${name}: attempts by its own brain, as for any brain.`;
-  const paused = p.status === "paused";
-  const doing = paused ? "paused in its training" : "which is training now";
-  if (p.training === p.chosen) return p.live ? `Watching ${name}, ${doing}: attempts by its newest brain.` : `Holding on ${name}, ${doing}. Turn Live on to follow its newest brain.`;
-  if (p.live) {
-    if (p.training === null) return `Watching ${name} while the bodies are compared. The next body to train plays here.`;
-    return `Watching ${name} to the end of this attempt, then ${bodyNameLower(p.training)}, ${doing}.`;
-  }
-  if (p.training === null) return `Holding on ${name}. Turn Live on to follow the training.`;
-  return `Holding on ${name}. ${bodyName(p.training)} ${paused ? "is paused in its training" : "is training now"}: turn Live on to follow it.`;
 }
 
 /** The round being worked on (rounds completed + 1) while it runs; rounds completed when stopped. */
@@ -169,26 +147,6 @@ export function searchSetSize(summary: BodySearchSummary): number | null {
   return null;
 }
 
-/**
- * The best body's lead over the design at the latest comparison, in courses:
- * null before the first comparison or without the set's size. Never negative:
- * the best is ranked first.
- */
-export function leadCourses(info: Pick<SearchInfo, "best_completion" | "design_completion">, n: number | null): number | null {
-  if (info.best_completion === null || info.design_completion === null || n === null || !(n > 0)) return null;
-  return Math.max(0, (info.best_completion - info.design_completion) * n);
-}
-
-/** The lead in words, for a list entry: "body 5 leads your design by 2.1 courses". */
-export function leadWords(info: Pick<SearchInfo, "best" | "best_completion" | "design_completion">, n: number | null): string {
-  if (info.best === null || info.best_completion === null) return "no comparison yet";
-  if (info.best === 0) return "your design leads";
-  const lead = leadCourses(info, n);
-  if (lead === null) return `${bodyNameLower(info.best)} leads`;
-  if (lead < 0.05) return `${bodyNameLower(info.best)} is level with your design`;
-  return `${bodyNameLower(info.best)} leads by ${coursesText(lead)} course${coursesText(lead) === "1" ? "" : "s"}`;
-}
-
 export interface RoundPoint {
   round: number;
   /** Training age of the design at this comparison. */
@@ -200,7 +158,7 @@ export interface RoundPoint {
   designCourses: number;
 }
 
-/** "Best body against your design", round by round, from the comparisons. */
+/** The best body against the starting design, round by round, from the comparisons. */
 export function roundSeries(summary: BodySearchSummary): RoundPoint[] {
   const design = summary.variants.find((v) => v.id === 0);
   const out: RoundPoint[] = [];
@@ -237,54 +195,60 @@ export function lifeText(v: BodyVariant): string {
 
 // ---------------------------------------------------------------- family tree
 
-export interface TreeNode {
+/** One body in the family tree: a line along the rounds, from when it was made to when it was retired. */
+export interface Lifeline {
   id: number;
-  col: number;
+  parent: number | null;
+  /** 0 for the starting design; a new body takes the lowest row that is free. */
   row: number;
+  /** In rounds done: made after round `start` (0: at the start). */
+  start: number;
+  /** Retired at the comparison of round `end`; for a living body, the round after the last one done. */
+  end: number;
 }
 
-export interface TreeLayout {
-  nodes: TreeNode[];
-  edges: Array<{ from: number; to: number }>;
-  cols: number;
+export interface FamilyTreeLayout {
+  lines: Lifeline[];
   rows: number;
+  /** Columns, one per round: the rounds done and the one after. */
+  rounds: number;
 }
 
 /**
- * The family tree laid out in columns by when a body was made: the design in
- * column 0, bodies made before the first round in column 1, bodies made after
- * round k in column k + 1. Within a column, bodies sit in the order of their
- * parents' rows (then by id), so a family stays together and lines cross
- * little. Parents are always in an earlier column.
+ * The family tree as the search's history: every body is a line along the
+ * rounds. A body made after round k starts where the body retired in round k
+ * ended, so it takes that body's row, and the tree is never taller than the
+ * number of bodies alive at once. The starting design is never retired and
+ * keeps row 0.
  */
-export function treeLayout(variants: Array<Pick<BodyVariant, "id" | "parent" | "born">>): TreeLayout {
-  const byCol = new Map<number, Array<Pick<BodyVariant, "id" | "parent" | "born">>>();
-  const colOf = (v: Pick<BodyVariant, "id" | "parent" | "born">) => (v.parent === null ? 0 : v.born + 1);
-  for (const v of variants) {
-    const c = colOf(v);
-    if (!byCol.has(c)) byCol.set(c, []);
-    byCol.get(c)!.push(v);
+export function familyTree(variants: ReadonlyArray<Pick<BodyVariant, "id" | "parent" | "born" | "retired">>, roundsDone: number): FamilyTreeLayout {
+  const span = (v: Pick<BodyVariant, "parent" | "born" | "retired">) => {
+    const start = v.parent === null ? 0 : v.born;
+    return { start, end: Math.max(start + 1, v.retired ?? roundsDone + 1) };
+  };
+  const order = variants.slice().sort((a, b) => Number(a.parent !== null) - Number(b.parent !== null) || span(a).start - span(b).start || a.id - b.id);
+  const freeAt: number[] = [];
+  const lines: Lifeline[] = [];
+  for (const v of order) {
+    const { start, end } = span(v);
+    let row = freeAt.findIndex((e) => e <= start);
+    if (row < 0) row = freeAt.length;
+    freeAt[row] = end;
+    lines.push({ id: v.id, parent: v.parent, row, start, end });
   }
-  const rowOf = new Map<number, number>();
-  const colIndex = new Map<number, number>();
-  const nodes: TreeNode[] = [];
-  // Columns that hold nobody are skipped, so the tree has no empty gaps.
-  const cols = [...byCol.keys()].sort((a, b) => a - b);
-  cols.forEach((c, ci) => {
-    const list = byCol.get(c)!.slice();
-    list.sort((a, b) => {
-      const pa = a.parent === null ? -1 : (rowOf.get(a.parent) ?? 1e6);
-      const pb = b.parent === null ? -1 : (rowOf.get(b.parent) ?? 1e6);
-      return pa - pb || a.id - b.id;
-    });
-    list.forEach((v, row) => {
-      rowOf.set(v.id, row);
-      colIndex.set(v.id, ci);
-      nodes.push({ id: v.id, col: ci, row });
-    });
-  });
-  const edges = variants.filter((v) => v.parent !== null && rowOf.has(v.parent)).map((v) => ({ from: v.parent as number, to: v.id }));
-  return { nodes, edges, cols: cols.length, rows: Math.max(0, ...nodes.map((n) => n.row + 1)) };
+  return { lines, rows: freeAt.length, rounds: Math.max(roundsDone + 1, ...lines.map((l) => l.end)) };
+}
+
+// ---------------------------------------------------------------- the round, the line of parents
+
+/**
+ * How far a living body is through the round being trained, 0 to 1. Every
+ * body starts a round at (rounds done × generations per round): a new body
+ * starts with its parent's brain, at its parent's generation.
+ */
+export function roundProgress(generation: number | null, roundsDone: number, stage: number): number | null {
+  if (generation === null || !(stage > 0)) return null;
+  return Math.max(0, Math.min(1, (generation - roundsDone * stage) / stage));
 }
 
 /** The bodies from the design down to `id`, design first (for "made from …"). */

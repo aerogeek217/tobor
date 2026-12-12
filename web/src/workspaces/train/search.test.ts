@@ -3,27 +3,26 @@ import type { BodySearchSummary, BodyVariant, RunSummary, SearchInfo, SetScore, 
 import {
   FALLBACK_SEARCH_DEFAULTS,
   activeSearch,
+  familyTree,
+  bodyName,
+  bodyNameLower,
   bodyToFollow,
   changeWords,
   changesSentence,
   changesShort,
   copySearch,
   isProportionsOnly,
-  leadCourses,
-  leadWords,
   lineage,
   ordinaryRuns,
   proportionsOnly,
+  roundProgress,
   protectedFor,
   roundSeries,
   roundText,
   searchSetSize,
-  searchStatusText,
   searchesFor,
   stopAtText,
-  treeLayout,
   validateSearch,
-  watchLine,
 } from "./searchModel";
 import { defaultBrain, pickBrainFor, robotTraining, sessionsFor } from "./robotStatus";
 import { activeRun } from "./trainStore";
@@ -114,24 +113,7 @@ describe("searches", () => {
     expect(activeSearch([info({})])).toBeUndefined();
   });
 
-  it("states the best body's lead over the design in courses", () => {
-    expect(leadCourses(info({}), 32)).toBeCloseTo(2);
-    expect(leadWords(info({}), 32)).toBe("body 5 leads by 2 courses");
-    expect(leadWords(info({ best_completion: 0.7, design_completion: 0.6 }), 32)).toBe("body 5 leads by 3.2 courses");
-    expect(leadWords(info({ best: 0, best_completion: 0.7, design_completion: 0.7 }), 32)).toBe("your design leads");
-    expect(leadWords(info({ best_completion: 0.6875 }), 32)).toBe("body 5 is level with your design");
-    expect(leadWords(info({ best: null, best_completion: null, design_completion: null }), 32)).toBe("no comparison yet");
-    // Without the set's size there is no number, but no NaN either.
-    expect(leadCourses(info({}), null)).toBeNull();
-    expect(leadWords(info({}), null)).toBe("body 5 leads");
-  });
-
   it("says where a search stands", () => {
-    expect(searchStatusText(info({ status: "running", training: 4 }))).toBe("Training body 4");
-    expect(searchStatusText(info({ status: "running", training: 0 }))).toBe("Training your design");
-    expect(searchStatusText(info({ status: "running", training: null }))).toBe("Comparing the bodies");
-    expect(searchStatusText(info({ status: "paused", training: 2 }))).toBe("Paused while training body 2");
-    expect(searchStatusText(info({}))).toBe("Not searching");
     expect(roundText(info({ status: "running", round: 2 }))).toBe("round 3");
     expect(roundText(info({ round: 1 }))).toBe("1 round done");
     expect(roundText(info({ round: 0 }))).toBe("no round finished yet");
@@ -142,7 +124,7 @@ describe("searches", () => {
   });
 });
 
-describe("rounds and the family tree", () => {
+describe("rounds and the bodies", () => {
   const summary: BodySearchSummary = {
     config: FALLBACK_SEARCH_DEFAULTS,
     round: 2,
@@ -167,28 +149,54 @@ describe("rounds and the family tree", () => {
     expect(roundSeries({ ...summary, round: 0, variants: [variant({})] })).toEqual([]);
   });
 
-  it("lays the tree out by when bodies were made, parents always to the left", () => {
-    const t = treeLayout(summary.variants);
-    const at = (id: number) => t.nodes.find((n) => n.id === id)!;
-    expect(at(0)).toEqual({ id: 0, col: 0, row: 0 });
-    expect([at(1).col, at(2).col]).toEqual([1, 1]);
-    expect(at(3).col).toBe(2);
-    expect([at(4).col, at(5).col]).toEqual([3, 3]);
-    for (const e of t.edges) expect(at(e.from).col).toBeLessThan(at(e.to).col);
-    // Children of the design come before children of body 2 in the same column.
-    expect(at(5).row).toBeLessThan(at(4).row);
-    expect(t.cols).toBe(4);
-    expect(t.rows).toBe(2);
-    expect(t.edges).toHaveLength(5);
+  it("lays the family tree out along the rounds, a new body in the row of the one it replaced", () => {
+    const t = familyTree(summary.variants, summary.round);
+    const at = (id: number) => t.lines.find((l) => l.id === id)!;
+    // The starting design: row 0, from the start to the round after the last one done.
+    expect(at(0)).toEqual({ id: 0, parent: null, row: 0, start: 0, end: 3 });
+    // Body 1 lived from the start to round 2; body 4, made after round 2, takes its row.
+    expect(at(1)).toMatchObject({ row: 1, start: 0, end: 2 });
+    expect(at(4)).toMatchObject({ row: 1, start: 2, end: 3, parent: 2 });
+    expect(at(2)).toMatchObject({ row: 2, start: 0, end: 3 });
+    expect(at(3)).toMatchObject({ row: 3, start: 1, end: 3 });
+    expect(at(5)).toMatchObject({ row: 4, start: 2, end: 3 });
+    expect(t.rows).toBe(5);
+    expect(t.rounds).toBe(3);
+    // No two bodies share a row at the same time.
+    for (const a of t.lines) for (const b of t.lines) if (a.id < b.id && a.row === b.row) expect(a.end <= b.start || b.end <= a.start).toBe(true);
   });
 
-  it("stays compact with 20 bodies", () => {
-    const many: Array<Pick<BodyVariant, "id" | "parent" | "born">> = [{ id: 0, parent: null, born: 0 }];
-    for (let i = 1; i < 20; i++) many.push({ id: i, parent: Math.floor((i - 1) / 2), born: Math.ceil(i / 4) });
-    const t = treeLayout(many);
-    expect(t.nodes).toHaveLength(20);
-    expect(t.rows).toBeLessThanOrEqual(5);
-    expect(new Set(t.nodes.map((n) => `${n.col}:${n.row}`)).size).toBe(20);
+  it("keeps a long search as low as the number of bodies alive at once", () => {
+    // Three bodies at a time; every round the newest but one is retired and a copy of the design takes its place.
+    const many: Array<Pick<BodyVariant, "id" | "parent" | "born" | "retired">> = [
+      { id: 0, parent: null, born: 0, retired: null },
+      { id: 1, parent: 0, born: 0, retired: 1 },
+      { id: 2, parent: 0, born: 0, retired: null },
+    ];
+    for (let r = 1; r <= 40; r++) many.push({ id: r + 2, parent: 0, born: r, retired: r < 40 ? r + 1 : null });
+    const t = familyTree(many, 40);
+    expect(t.lines).toHaveLength(43);
+    expect(t.rows).toBe(3);
+    expect(t.rounds).toBe(41);
+  });
+
+  it("names body 0 as where the search started, never as the user's", () => {
+    expect(bodyName(0)).toBe("Starting design");
+    expect(bodyNameLower(0)).toBe("the starting design");
+    expect(bodyName(5)).toBe("Body 5");
+    expect(bodyNameLower(5)).toBe("body 5");
+  });
+
+  it("says how far a body is through the round", () => {
+    // Round 3 of a search with 50 generations per round: every body starts it at generation 100.
+    expect(roundProgress(100, 2, 50)).toBe(0);
+    expect(roundProgress(125, 2, 50)).toBe(0.5);
+    expect(roundProgress(150, 2, 50)).toBe(1);
+    // Never outside 0..1, and nothing without a generation.
+    expect(roundProgress(90, 2, 50)).toBe(0);
+    expect(roundProgress(175, 2, 50)).toBe(1);
+    expect(roundProgress(null, 2, 50)).toBeNull();
+    expect(roundProgress(10, 0, 0)).toBeNull();
   });
 
   it("knows a body's line and its protection", () => {
@@ -214,9 +222,9 @@ describe("changes in plain words", () => {
   });
 
   it("makes a sentence and a short card label", () => {
-    expect(changesSentence([])).toBe("The design you built.");
+    expect(changesSentence([])).toBe("The design the search started from.");
     expect(changesSentence([{ type: "remove", part: 6 }])).toBe("Removed part 6 with its hinge and its sensors.");
-    expect(changesShort([])).toBe("the design");
+    expect(changesShort([])).toBe("unchanged");
     expect(changesShort([{ type: "grow", part: 9, onto: 3, joint: 8 }, { type: "grow", part: 10, onto: 5, joint: 9 }])).toBe("new bone, a pair");
     expect(changesShort([{ type: "resize", part: 3, length: 0.8, radius: 1 }])).toBe("part 3 shorter");
   });
@@ -224,7 +232,8 @@ describe("changes in plain words", () => {
   it("uses no dashes as punctuation in what it shows", () => {
     const all = [
       changesSentence([{ type: "split", part: 2, new_part: 11, joint: 10 }, { type: "copy_limb", from: 4, part: 12 }]),
-      leadWords(info({}), 32),
+      changesSentence([]),
+      bodyName(0),
       ...BODY_CHOICES.flatMap((c) => [c.label, c.line, c.tip]),
     ];
     for (const s of all) expect(s).not.toMatch(/[–—]| - /);
@@ -282,19 +291,7 @@ describe("search settings", () => {
   });
 });
 
-describe("the line above a search's arena", () => {
-  it("says which body is on screen and why", () => {
-    expect(watchLine({ chosen: null, status: "running", training: 2, live: true })).toMatch(/Choose a body/);
-    expect(watchLine({ chosen: 0, status: "stopped", training: null, live: false })).toBe("Watching your design: attempts by its own brain, as for any brain.");
-    expect(watchLine({ chosen: 3, status: "running", training: 3, live: true })).toBe("Watching body 3, which is training now: attempts by its newest brain.");
-    expect(watchLine({ chosen: 3, status: "paused", training: 3, live: true })).toMatch(/paused in its training/);
-    expect(watchLine({ chosen: 2, status: "running", training: 3, live: true })).toBe("Watching body 2 to the end of this attempt, then body 3, which is training now.");
-    expect(watchLine({ chosen: 2, status: "running", training: null, live: true })).toMatch(/while the bodies are compared/);
-    expect(watchLine({ chosen: 0, status: "running", training: 3, live: false })).toBe("Holding on your design. Body 3 is training now: turn Live on to follow it.");
-    expect(watchLine({ chosen: 3, status: "running", training: 3, live: false })).toMatch(/^Holding on body 3, which is training now/);
-    expect(watchLine({ chosen: 0, status: "running", training: null, live: false })).toMatch(/^Holding on your design\. Turn Live on/);
-  });
-
+describe("Live in a search", () => {
   it("moves on only with Live on, while searching, to a known body that is not on screen", () => {
     const p = { live: true, shown: 0, info: { status: "running" as const, training: 2 }, known: [0, 1, 2] };
     expect(bodyToFollow(p)).toBe(2);

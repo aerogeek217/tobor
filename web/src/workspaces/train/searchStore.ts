@@ -1,4 +1,4 @@
-// Body searches: the list, the selected search's detail (family tree and
+// Body searches: the list, the selected search's detail (its bodies and
 // comparisons), the chosen body, starting one, and the live sync that applies
 // SearchUpdate / Hello. Like trainStore, the sync is framework-free and takes
 // its transport and backend as arguments so it can be tested with a fake
@@ -193,7 +193,7 @@ export function connectSearchSync(store: SearchStore, t: SyncTransport, getBacke
     // Resumed: follow the training again.
     if (prev && prev.status === "stopped" && info.status !== "stopped") set({ live: true });
     const d = get().detail;
-    // A finished comparison (new family tree), new bodies, or a status change: fetch the detail again.
+    // A finished comparison (new scores, new bodies) or a status change: fetch the detail again.
     if (!d || !prev || prev.round !== info.round || prev.bodies !== info.bodies || prev.status !== info.status || d.info.round !== info.round) scheduleReload(info.id);
     else set({ detail: { ...d, info } });
   };

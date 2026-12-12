@@ -1,7 +1,8 @@
-// The single app-wide answer to "is anything training right now?": shown in
-// the top bar while a brain trains (or is paused), or while a
-// body search runs (or is paused), absent otherwise. Clicking it shows that
-// robot and brain, or that search (in Lab).
+// The app-wide answer to "is anything training right now?": shown in the top
+// bar while a brain trains (or is paused), or while a body search runs (or is
+// paused), absent otherwise. Clicking it shows that robot and brain, or that
+// search (in Lab). While that brain or search is the one on screen it is
+// absent too: the screen itself says so, once.
 import { useApp } from "../state/appStore";
 import { leaveEditor } from "../state/editor";
 import { setRobot } from "../state/selections";
@@ -23,12 +24,16 @@ async function openOn(robotId: string): Promise<boolean> {
 export function TrainingIndicator() {
   const runs = useTrain((s) => s.runs);
   const searches = useSearch((s) => s.searches);
+  const editing = useApp((s) => s.editor) !== null;
+  const shownSearch = useSearch((s) => s.selected);
+  const shownRun = useTrain((s) => s.selectedId);
   const search = activeSearch(searches);
   const a = activeRun(runs);
   const training = useSteadyTraining(search);
   // The body in training is an ordinary run with `search` set; its generation counts up live.
   const bodyGen = useTrain((s) => (search ? (s.runs.find((r) => r.search?.search === search.id && r.search.body === training)?.generation ?? null) : null));
   if (search) {
+    if (!editing && shownSearch === search.id) return null;
     const paused = search.status === "paused";
     const round = search.round + 1;
     const now = training !== null ? `${bodyNameLower(training)}${bodyGen !== null ? `, generation ${bodyGen}` : ""}` : "comparing the bodies";
@@ -52,7 +57,7 @@ export function TrainingIndicator() {
       </Tip>
     );
   }
-  if (!a) return null;
+  if (!a || (!editing && shownSearch === null && shownRun === a.id)) return null;
   const paused = a.status === "paused";
   const open = async () => {
     if (!(await openOn(a.robot_id))) return;

@@ -76,7 +76,22 @@ export interface LiveControl {
  * `simple` (Play): no view switch, arena tag, Live switch or gait notes;
  * the end card keeps its title, one line and Play again.
  */
-export const ArenaCanvas = memo(function ArenaCanvas({ robot, runId, status, simple = false, live }: { robot: RobotSpec; runId: string; status: RunStatus; simple?: boolean; live?: LiveControl }) {
+export const ArenaCanvas = memo(function ArenaCanvas({
+  robot,
+  runId,
+  status,
+  simple = false,
+  live,
+  label,
+}: {
+  robot: RobotSpec;
+  runId: string;
+  status: RunStatus;
+  simple?: boolean;
+  live?: LiveControl;
+  /** Whose attempt it is, in place of "best brain" and the course name (a body of a search: "Body 5"). */
+  label?: string;
+}) {
   const { useArena, clock, liveFrame, onPlaybackEnd, autoChangePending } = useArenaHandle();
   const replay = useArena((s) => s.replay);
   const followCam = useArena((s) => s.followCam);
@@ -237,7 +252,7 @@ export const ArenaCanvas = memo(function ArenaCanvas({ robot, runId, status, sim
       draw={draw}
       continuous
     >
-      {simple ? <SimpleOverlays followCam={followCam} /> : <ArenaOverlays training={live ? live.offered : status !== "stopped"} followCam={followCam} live={live} />}
+      {simple ? <SimpleOverlays followCam={followCam} /> : <ArenaOverlays training={live ? live.offered : status !== "stopped"} followCam={followCam} live={live} label={label} />}
     </WorldCanvas>
   );
 });
@@ -253,7 +268,7 @@ export function useAtEnd(): boolean {
   return !!replay && clock.atEnd;
 }
 
-function OutcomeBadge({ simple = false }: { simple?: boolean }) {
+function OutcomeBadge({ simple = false, label }: { simple?: boolean; label?: string }) {
   const { useArena, clock, seekClock, useRunMeta } = useArenaHandle();
   const words = learnerWords(useRunMeta().learner);
   const replay = useArena((s) => s.replay);
@@ -274,7 +289,7 @@ function OutcomeBadge({ simple = false }: { simple?: boolean }) {
             ? `in ${res.secs.toFixed(1)} s`
             : `${(res.progress * 100).toFixed(0)}% of the way in ${res.secs.toFixed(1)} s`
           : res.reached
-            ? "best brain"
+            ? (label ?? "best brain")
             : `got ${(res.progress * 100).toFixed(0)}% of the way in ${res.secs.toFixed(1)} s`}
         {!simple && n > 1 && ` · ${words.reachedOf(reached, n)}`}
       </span>
@@ -356,7 +371,7 @@ function SimpleOverlays({ followCam }: { followCam: boolean }) {
 const LIVE_TIP_ON = "Live: show the newest brain. Each attempt plays to its end, then the newest brain plays next. Click to stay on the generation shown.";
 const LIVE_TIP_OFF = "Live: show the newest brain. Each attempt plays to its end, then the newest brain plays next.";
 
-function ArenaOverlays({ training, followCam, live }: { training: boolean; followCam: boolean; live?: LiveControl }) {
+function ArenaOverlays({ training, followCam, live, label }: { training: boolean; followCam: boolean; live?: LiveControl; label?: string }) {
   const { useArena, updateArena, pickGeneration, useRunMeta, onRunChanged } = useArenaHandle();
   const meta = useRunMeta();
   const words = learnerWords(meta.learner);
@@ -405,11 +420,15 @@ function ArenaOverlays({ training, followCam, live }: { training: boolean; follo
               }
             >
               <span className="floating arena-tag replay-tag" tabIndex={0}>
-                <span className="fixed">{who === "swarm" ? words.swarmWord : brainWord(h.generation, newest, meta.status)}</span>
+                <span className="fixed">{label ? (who === "swarm" ? `${label} · ${words.swarmWord}` : label) : who === "swarm" ? words.swarmWord : brainWord(h.generation, newest, meta.status)}</span>
                 <span className="sep" />
                 <span className="mono fixed">generation {h.generation}</span>
-                <span className="sep" />
-                <span className="mono name">{h.course.name}</span>
+                {!label && (
+                  <>
+                    <span className="sep" />
+                    <span className="mono name">{h.course.name}</span>
+                  </>
+                )}
                 {h.mirrored && <span className="role-chip fixed">mirrored</span>}
               </span>
             </Tip>
@@ -451,7 +470,7 @@ function ArenaOverlays({ training, followCam, live }: { training: boolean; follo
           </button>
         </div>
       )}
-      <OutcomeBadge />
+      <OutcomeBadge label={label} />
       {!followCam && replay && (
         <button className="btn small recenter" onClick={() => useArena.getState().set({ followCam: true })}>
           Follow robot

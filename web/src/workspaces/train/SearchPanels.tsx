@@ -1,8 +1,10 @@
-// The body search screens on the Train tab: its entry in the brains list, the
-// search view (header with controls, the chosen body's replays in the usual
-// arena, "best body against your design" round by round, the family tree) and
-// the chosen body's details with "Adopt this body". A body is an ordinary
-// run, so watching it reuses the arena of any brain.
+// The body search screens: one "Body search" panel (its status, its controls
+// and the living bodies as cards in one row: which one is training, which one
+// is on screen, the scores), the chosen body's attempts in the usual arena,
+// the family tree (every body the search has made, along the rounds), "best
+// body against the starting design" round by round, and the chosen body's
+// details with "Save as". A body is an ordinary run, so watching it reuses
+// the arena of any brain.
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { BodyVariant, SearchDetail, SearchInfo } from "../../api/types";
 import { Panel } from "../../components/Panel";
@@ -14,10 +16,10 @@ import { bodyStats } from "../../model/body";
 import { formatAmount, statLines } from "../../model/bodyCompare";
 import { BodyPicture } from "./BodyPicture";
 import { BudgetMeter, limitText } from "./BodySummary";
-import { LearnerTag, PauseGlyph, Stat } from "./TrainPanels";
+import { LearnerTag, PauseGlyph } from "./TrainPanels";
 import { activeRun, trainStore, useTrain } from "./trainStore";
 import { upsertSummary } from "./runModel";
-import { nextBody, useSearch } from "./searchStore";
+import { useSearch } from "./searchStore";
 import { getSearchSync, getTrainSync } from "./sync";
 import { ArenaCanvas, PlaybackBar, type LiveControl } from "./Arena";
 import {
@@ -27,19 +29,19 @@ import {
   changesSentence,
   changesShort,
   coursesText,
+  familyTree,
   inCourses,
   latestScore,
-  leadCourses,
   lifeText,
   lineage,
   protectedFor,
+  roundProgress,
   roundSeries,
+  roundText,
   stopAtText,
   searchSetSize,
-  searchStatusText,
-  treeLayout,
-  watchLine,
 } from "./searchModel";
+
 
 /**
  * The body in training, held steady across the moment between two bodies:
@@ -64,8 +66,6 @@ export function useSteadyTraining(s: Pick<SearchInfo, "id" | "status" | "trainin
 /** Rounds listed under a body; older ones are in the chart. */
 const MAX_SCORE_ROWS = 8;
 
-const SEARCH_STATUS: Record<SearchInfo["status"], string> = { running: "Searching now", paused: "Paused", stopped: "Not searching" };
-
 
 /** "1st", "2nd", "3rd", "4th" … */
 export function ordinal(n: number): string {
@@ -73,115 +73,336 @@ export function ordinal(n: number): string {
   return `${n}${s}`;
 }
 
-// ---------------------------------------------------------------- header
+// ---------------------------------------------------------------- status and controls
 
-export function SearchHeader({ detail }: { detail: SearchDetail }) {
-  const live = useSearch((x) => x.searches.find((s) => s.id === detail.info.id)) ?? detail.info;
+const SEARCH_STATUS: Record<SearchInfo["status"], string> = { running: "Searching", paused: "Paused", stopped: "Not searching" };
+
+/** A search's live entry in the list (the detail's own copy is as old as its last fetch). */
+function useLiveInfo(detail: SearchDetail): SearchInfo {
+  return useSearch((x) => x.searches.find((s) => s.id === detail.info.id)) ?? detail.info;
+}
+
+/** The one status of a search: a chip, then the round. */
+function SearchStatus({ detail, s }: { detail: SearchDetail; s: SearchInfo }) {
+  const training = useSteadyTraining(s);
+  const stopAt = stopAtText(s);
+  const comparing = s.status === "running" && training === null;
+  return (
+    <span className="search-status">
+      <span className={`status-chip ${s.status}`}>
+        <i />
+        {comparing ? "Comparing" : SEARCH_STATUS[s.status]}
+      </span>
+      <Tip text={`Rounds done: ${s.round}${stopAt ? `; it ${stopAt}` : "; it runs until you stop it"}. In a round every living body trains ${detail.summary.config.stage_generations} generations, one body at a time, then all are compared on the same test.`}>
+        <span tabIndex={0}>
+          {roundText(s)}
+          {s.stop_at_round !== null && s.status !== "stopped" ? ` of ${s.stop_at_round}` : ""}
+        </span>
+      </Tip>
+      <LearnerTag kind={s.learner} />
+      {!s.robot_current && (
+        <Tip text="The robot in the library was edited or deleted after this search started. The search carries on with its own copy of the design as it was.">
+          <span className="earlier-tag" tabIndex={0}>
+            design edited since
+          </span>
+        </Tip>
+      )}
+    </span>
+  );
+}
+
+/** Pause, stop and resume. */
+function SearchControls({ s, onError }: { s: SearchInfo; onError(e: string | null): void }) {
   const searches = useSearch((x) => x.searches);
   const runs = useTrain((x) => x.runs);
   const ready = useApp(selectServerReady);
   const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
   const [rounds, setRounds] = useState("");
-  const s = live;
   const sync = getSearchSync();
   const otherRun = activeRun(runs) ?? null;
   const otherSearch = activeSearch(searches.filter((x) => x.id !== s.id)) ?? null;
-  const n = searchSetSize(detail.summary);
-  const lead = leadCourses(s, n);
-  const cfg = detail.summary.config;
-  const training = useSteadyTraining(s);
-  const trainingRun = training !== null ? detail.bodies.find((b) => b.variant === training)?.run_id : undefined;
-  const stopAt = stopAtText(s);
-  const trainingGen = useTrain((x) => (trainingRun ? (x.runs.find((r) => r.id === trainingRun)?.generation ?? null) : null));
   const roundsValue = rounds.trim() === "" ? null : Number(rounds);
   const roundsBad = roundsValue !== null && !(Number.isInteger(roundsValue) && roundsValue >= 1);
 
   const resume = async () => {
     setBusy(true);
-    setErr(null);
+    onError(null);
     // One thing trains at a time: stop a training brain or another search first.
     let e: string | null = null;
     if (otherRun) e = await getTrainSync().stopAndWait(otherRun.id);
     if (!e && otherSearch) e = await sync.stopAndWait(otherSearch.id);
     if (!e && !sync.resume(s.id, roundsValue)) e = "Not connected to the server.";
     setBusy(false);
-    if (e) setErr(e);
+    if (e) onError(e);
   };
   const blocker = otherSearch ? `${otherSearch.robot_name}'s body search` : otherRun ? `${otherRun.robot_name}'s brain` : null;
 
-  return (
-    <div className="run-header">
-      <div className="rh-title">
-        <span className={`status-chip ${s.status}`}>
-          <i />
-          {SEARCH_STATUS[s.status]}
-        </span>
-        <Tip text="A body search: several bodies, each with its own brain, trained side by side and compared every round. Your design is one of them.">
-          <span className="tuned-tag" tabIndex={0}>
-            body search
-          </span>
-        </Tip>
-        <LearnerTag kind={s.learner} />
-        {!s.robot_current && (
-          <Tip text="The robot in the library was edited or deleted after this search started. The search carries on with its own copy of the design as it was.">
-            <span className="earlier-tag" tabIndex={0}>
-              design edited since
-            </span>
-          </Tip>
-        )}
-      </div>
-      <div className="rh-controls">
-        {s.status === "running" && (
+  if (s.status !== "stopped") {
+    return (
+      <>
+        {s.status === "running" ? (
           <Tip text="Pause the search; Resume carries on exactly where it was">
             <button className="btn small" disabled={!ready} onClick={() => sync.pause(s.id)}>
               <PauseGlyph /> Pause
             </button>
           </Tip>
-        )}
-        {s.status === "paused" && (
+        ) : (
           <button className="btn small primary" disabled={!ready} onClick={() => sync.unpause(s.id)}>
             {Icon.play} Resume
           </button>
         )}
-        {s.status !== "stopped" && (
-          <Tip text="Stop the search. Everything is kept, the middle of a round included, and it can be resumed later as if it had never stopped.">
-            <button className="btn small ghost" disabled={!ready} onClick={() => sync.stop(s.id)}>
-              {Icon.stop} Stop the search
+        <Tip text="Stop the search. Everything is kept, the middle of a round included, and it can be resumed later as if it had never stopped.">
+          <button className="btn small ghost" disabled={!ready} onClick={() => sync.stop(s.id)}>
+            {Icon.stop} Stop
+          </button>
+        </Tip>
+      </>
+    );
+  }
+  return (
+    <>
+      <Tip text={blocker ? `Only one thing trains at a time: this stops ${blocker} first` : "Carry on with the search exactly where it stopped"}>
+        <button className="btn small primary" disabled={!ready || busy || roundsBad} onClick={() => void resume()}>
+          {Icon.play} {busy ? "Stopping…" : blocker ? "Stop it and resume" : "Resume"}
+        </button>
+      </Tip>
+      <Tip text="Stop by itself after this many more rounds. Leave it empty to keep going until you stop it.">
+        <label className="rh-rounds">
+          for
+          <input className={`text-input mono${roundsBad ? " invalid" : ""}`} value={rounds} onChange={(e) => setRounds(e.target.value)} placeholder="any" inputMode="numeric" aria-label="Rounds before it stops" />
+          more rounds
+        </label>
+      </Tip>
+    </>
+  );
+}
+
+/** The search in one panel: its status, its controls, and every body in a row. */
+export function SearchPanel({ detail }: { detail: SearchDetail }) {
+  const s = useLiveInfo(detail);
+  const [err, setErr] = useState<string | null>(null);
+  return (
+    <Panel
+      id="search.view"
+      title="Body search"
+      tip="Several bodies, each with its own brain. Every round each living body trains in turn, then all are compared on the same test; weaker bodies are retired and changed copies of better ones take their places, starting with the parent's brain. The starting design is one of them and is never retired. Click a body to watch it."
+      meta={<SearchStatus detail={detail} s={s} />}
+      right={<SearchControls s={s} onError={setErr} />}
+      className="search-panel"
+    >
+      {err && <p className="note search-err">{err}</p>}
+      <BodiesStrip detail={detail} s={s} />
+    </Panel>
+  );
+}
+
+// ---------------------------------------------------------------- the bodies
+
+/** What a body is, for its tooltip: its change, where it came from, its latest score, its life. */
+function bodyTip(v: BodyVariant, n: number | null): string {
+  const made = v.parent === null ? "" : ` Made from ${bodyNameLower(v.parent)} ${v.born === 0 ? "at the start" : `after round ${v.born}`}.`;
+  const score = latestScore(v);
+  return `${bodyName(v.id)}: ${changesSentence(v.changes)}${made} ${score && n !== null ? `Latest score ${coursesText(inCourses(score.score.completion, n))} of ${n}, ${ordinal(score.rank)} in round ${score.round}.` : "Not compared yet."} ${lifeText(v)}.`;
+}
+
+/**
+ * The bodies being tested now as cards in one row: the starting design, then
+ * the other living bodies (a retired body on screen is added at the end). The
+ * card outlined is the body on screen; the one with the green line is the
+ * body in training, with its generation. The line along the bottom of a card
+ * is how far that body is through the round.
+ */
+export function BodiesStrip({ detail, s }: { detail: SearchDetail; s: SearchInfo }) {
+  const chosen = useSearch((x) => x.body);
+  const training = useSteadyTraining(s);
+  const runs = useTrain((x) => x.runs);
+  const variants = detail.summary.variants;
+  const bodies = useMemo(() => new Map(detail.bodies.map((b) => [b.variant, b])), [detail.bodies]);
+  const n = searchSetSize(detail.summary);
+  const best = detail.summary.round > 0 ? detail.summary.best : null;
+  const stage = detail.summary.config.stage_generations;
+  // The retired bodies are in the family tree; one that is on screen is shown here too, after the living.
+  const shown = [...variants.filter((v) => v.retired === null), ...variants.filter((v) => v.retired !== null && v.id === chosen)];
+  const generation = (id: number): number | null => {
+    const runId = bodies.get(id)?.run_id;
+    return runId ? (runs.find((r) => r.id === runId)?.generation ?? null) : null;
+  };
+
+  // The body on screen stays in view: Live moves it from card to card.
+  const scroller = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = scroller.current;
+    const card = el?.querySelector<HTMLElement>(".body-card.on");
+    if (!el || !card) return;
+    const left = card.offsetLeft;
+    const right = left + card.offsetWidth;
+    if (left < el.scrollLeft) el.scrollLeft = Math.max(0, left - 14);
+    else if (right > el.scrollLeft + el.clientWidth) el.scrollLeft = right - el.clientWidth + 14;
+  }, [chosen, shown.length]);
+
+  return (
+    <div className="bodies-strip" ref={scroller}>
+      {shown.map((v) => {
+        const robot = bodies.get(v.id)?.robot;
+        const score = latestScore(v);
+        const on = chosen === v.id;
+        const now = training === v.id && s.status !== "stopped";
+        const gen = generation(v.id);
+        const progress = v.retired === null ? roundProgress(gen, s.round, stage) : null;
+        return (
+          <Tip key={v.id} text={bodyTip(v, n)}>
+            <button className={`body-card${on ? " on" : ""}${now ? " training" : ""}${v.retired !== null ? " retired" : ""}`} aria-current={on} onClick={() => getSearchSync().showBody(v.id)}>
+              {robot ? <BodyPicture robot={robot} height={44} look="friendly" /> : <span className="body-pic" style={{ height: 44 }} />}
+              <span className="bc-name">
+                {bodyName(v.id)}
+                {best === v.id && <span className="bc-badge">best</span>}
+              </span>
+              {now ? (
+                <span className={`bc-line now${s.status === "paused" ? " paused" : ""}`}>
+                  <i className={`run-led ${s.status}`} />
+                  {s.status === "paused" ? "paused" : "training"}
+                  {gen !== null ? ` · gen ${gen}` : ""}
+                </span>
+              ) : (
+                <span className="bc-line">{v.retired !== null ? `retired, round ${v.retired}` : changesShort(v.changes)}</span>
+              )}
+              <span className="bc-score mono">{score && n !== null ? `${coursesText(inCourses(score.score.completion, n))} of ${n}` : "not compared yet"}</span>
+              {progress !== null && (
+                <span className="bc-progress">
+                  <i style={{ width: `${Math.round(progress * 100)}%` }} />
+                </span>
+              )}
             </button>
           </Tip>
-        )}
-        {s.status === "stopped" && (
-          <>
-            <Tip text={blocker ? `Only one thing trains at a time: this stops ${blocker} first` : "Carry on with the search exactly where it stopped"}>
-              <button className="btn small primary" disabled={!ready || busy || roundsBad} onClick={() => void resume()}>
-                {Icon.play} {busy ? "Stopping…" : blocker ? "Stop it and resume this search" : "Resume the search"}
+        );
+      })}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- family tree
+
+const LIFE_COL = 64;
+const LIFE_ROW = 26;
+const LIFE_H = 22;
+const LIFE_HEAD = 18;
+
+/**
+ * The search's history: every body it has made as a line along the rounds,
+ * from the round it was made to the round it was retired, with a mark from
+ * its parent. A new body takes the row of the one it replaced, so the tree is
+ * as tall as the number of bodies alive at once and only ever scrolls
+ * sideways. The body on screen is outlined, with the marks of its line of
+ * parents.
+ */
+export function FamilyTreePanel({ detail }: { detail: SearchDetail }) {
+  return (
+    <Panel
+      id="search.tree"
+      title="Family tree"
+      tip="Every body the search has made, along the rounds: a line runs from the round a body was made to the round it was retired. Each new body is a copy of a better one with one change (two when a mirror pair changes together) and starts with its parent's brain; the mark at its start points to its parent. Click a body to see it and watch it."
+      meta={`${detail.info.living} living · ${detail.summary.variants.length} made`}
+      className="tree-panel"
+    >
+      <FamilyTree detail={detail} />
+    </Panel>
+  );
+}
+
+function FamilyTree({ detail }: { detail: SearchDetail }) {
+  const s = useLiveInfo(detail);
+  const chosen = useSearch((x) => x.body);
+  const live = useSearch((x) => x.live);
+  const training = useSteadyTraining(s);
+  const variants = detail.summary.variants;
+  const roundsDone = detail.summary.round;
+  const layout = useMemo(() => familyTree(variants, roundsDone), [variants, roundsDone]);
+  const byId = useMemo(() => new Map(variants.map((v) => [v.id, v])), [variants]);
+  const lineOf = useMemo(() => new Map(layout.lines.map((l) => [l.id, l])), [layout]);
+  const ancestors = useMemo(() => new Set(chosen !== null ? lineage(variants, chosen) : []), [variants, chosen]);
+  const n = searchSetSize(detail.summary);
+  const best = roundsDone > 0 ? detail.summary.best : null;
+  const w = layout.rounds * LIFE_COL;
+  const h = LIFE_HEAD + layout.rows * LIFE_ROW;
+  const top = (row: number) => LIFE_HEAD + row * LIFE_ROW;
+
+  // It opens on the newest rounds and stays there as rounds are added, unless it was scrolled back.
+  const scroller = useRef<HTMLDivElement>(null);
+  const atEnd = useRef(true);
+  useEffect(() => {
+    const el = scroller.current;
+    if (el && atEnd.current) el.scrollLeft = el.scrollWidth;
+  }, [layout.rounds]);
+  // A body chosen by hand whose line is out of view is brought into view, once
+  // (Live's own moves and new rounds leave the scroll alone).
+  const latest = useRef(layout);
+  latest.current = layout;
+  useEffect(() => {
+    const el = scroller.current;
+    const line = chosen !== null && !live ? latest.current.lines.find((l) => l.id === chosen) : undefined;
+    if (!el || !line) return;
+    const x1 = line.start * LIFE_COL;
+    const x2 = line.end * LIFE_COL;
+    if (x2 >= el.scrollLeft + LIFE_COL && x1 <= el.scrollLeft + el.clientWidth - LIFE_COL) return;
+    // A living body's line ends at the newest round: back to the end, where new rounds keep it.
+    el.scrollLeft = line.end >= latest.current.rounds ? el.scrollWidth : Math.max(0, x1 - LIFE_COL);
+  }, [chosen, live]);
+
+  return (
+    <div
+      className="tree-scroll"
+      ref={scroller}
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        atEnd.current = el.scrollLeft + el.clientWidth >= el.scrollWidth - 8;
+      }}
+    >
+      <div className="tree" style={{ width: w, height: h }}>
+        {Array.from({ length: layout.rounds }, (_, i) => (
+          <span key={i} className={`tree-round${i === roundsDone && s.status !== "stopped" ? " now" : ""}`} style={{ left: i * LIFE_COL, width: LIFE_COL }}>
+            round {i + 1}
+          </span>
+        ))}
+        {layout.lines.map((l) => {
+          const v = byId.get(l.id)!;
+          const score = latestScore(v);
+          const now = training === l.id && s.status !== "stopped";
+          const on = chosen === l.id;
+          return (
+            <Tip key={l.id} text={bodyTip(v, n)}>
+              <button
+                className={`life${on ? " on" : ""}${v.retired !== null ? " retired" : ""}${best === l.id ? " best" : ""}`}
+                style={{ left: l.start * LIFE_COL + 2, top: top(l.row), width: (l.end - l.start) * LIFE_COL - 4, height: LIFE_H }}
+                aria-current={on}
+                onClick={() => getSearchSync().showBody(l.id)}
+              >
+                <span className="life-text">
+                  {now && <i className={`run-led ${s.status}`} />}
+                  <span className="life-name">{bodyName(l.id)}</span>
+                  {l.end - l.start >= 2 && score && n !== null && <span className="life-score mono">{coursesText(inCourses(score.score.completion, n))}</span>}
+                </span>
               </button>
             </Tip>
-            <Tip text="Stop by itself after this many more rounds. Leave it empty to keep going until you stop it.">
-              <label className="rh-rounds">
-                for
-                <input className={`text-input mono${roundsBad ? " invalid" : ""}`} value={rounds} onChange={(e) => setRounds(e.target.value)} placeholder="any" inputMode="numeric" aria-label="Rounds before it stops" />
-                more rounds
-              </label>
-            </Tip>
-          </>
-        )}
-      </div>
-      {err && <p className="note" style={{ color: "var(--danger)", margin: 0, width: "100%" }}>{err}</p>}
-      <div className="rh-stats">
-        <Stat
-          label="round"
-          value={`${s.status === "stopped" ? s.round : s.round + 1}${s.stop_at_round !== null ? ` of ${s.stop_at_round}` : ""}`}
-          tip={`Rounds done: ${s.round}${stopAt ? `; it ${stopAt}` : "; it runs until you stop it"}. In a round every living body trains ${cfg.stage_generations} generations, then all are compared on the same test.`}
-        />
-        <Stat label="now" value={s.status === "stopped" ? "nothing" : training !== null ? `${bodyNameLower(training)}${trainingGen !== null ? ` · gen ${trainingGen}` : ""}` : "comparing"} tip={searchStatusText({ status: s.status, training })} />
-        <Stat label="bodies" value={`${s.living} living of ${s.bodies}`} tip={`Bodies kept alive at once: ${cfg.variants}, your design included. Retired bodies stay in the family tree.`} />
-        <Stat
-          label="best against design"
-          value={s.best === null ? "no comparison yet" : s.best === 0 ? "design leads" : lead === null ? bodyNameLower(s.best) : `${bodyNameLower(s.best)} +${coursesText(lead)}`}
-          tip={n !== null ? `In courses out of ${n}: the share of tries that reached the goal, times the number of courses, at the latest comparison.` : "The best body at the latest comparison."}
-        />
+          );
+        })}
+        <svg width={w} height={h} className="tree-lines">
+          {layout.lines.map((l) => {
+            const p = l.parent !== null ? lineOf.get(l.parent) : undefined;
+            if (!p || p.row === l.row) return null;
+            // From the edge of the parent's line to the start of the child's.
+            const x = l.start * LIFE_COL + 2.5;
+            const down = l.row > p.row;
+            const y1 = top(p.row) + (down ? LIFE_H : 0);
+            const y2 = top(l.row) + (down ? 0 : LIFE_H);
+            const cls = ancestors.has(l.id) ? " on" : "";
+            return (
+              <g key={l.id}>
+                <line x1={x} y1={y1} x2={x} y2={y2} className={`tree-edge${cls}`} />
+                <circle cx={x} cy={y1} r={2.5} className={`tree-dot${cls}`} />
+              </g>
+            );
+          })}
+        </svg>
       </div>
     </div>
   );
@@ -193,8 +414,8 @@ const PADC = { l: 30, r: 10, t: 8, b: 18 };
 const BEST_COLOR = "#62c6e3";
 const DESIGN_COLOR = "#f2c14e";
 
-/** "Best body against your design", round by round, in courses out of the set's size. */
-export function SearchChart({ detail }: { detail: SearchDetail }) {
+/** The best body against the starting design, round by round, in courses out of the set's size. */
+function SearchChart({ detail }: { detail: SearchDetail }) {
   const pts = useMemo(() => roundSeries(detail.summary), [detail.summary]);
   const wrap = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 300, h: 160 });
@@ -221,13 +442,7 @@ export function SearchChart({ detail }: { detail: SearchDetail }) {
   const hp = hover !== null ? pts.find((p) => p.round === hover) : undefined;
   const last = pts[pts.length - 1];
   return (
-    <div className="chart">
-      <div className="chart-head">
-        <div className="chart-title">
-          Best body against your design
-          <InfoTip text={`After every round all living bodies are compared on the same new courses, each tried ${detail.summary.config.tries} times. Scores are in courses out of ${n}: the share of tries that reached the goal, times the number of courses. The design trains like every other body, so the gap is what a different body is worth at the same training.`} />
-        </div>
-      </div>
+    <div className="chart search-chart">
       <div className="chart-legend">
         <span className="leg">
           <svg width="18" height="8">
@@ -240,7 +455,7 @@ export function SearchChart({ detail }: { detail: SearchDetail }) {
           <svg width="18" height="8">
             <line x1="1" y1="4" x2="17" y2="4" stroke={DESIGN_COLOR} strokeWidth="2" strokeDasharray="4 3" />
           </svg>
-          your design
+          starting design
           <b>{last ? `${coursesText(last.designCourses)} of ${n}` : "—"}</b>
         </span>
       </div>
@@ -298,7 +513,7 @@ export function SearchChart({ detail }: { detail: SearchDetail }) {
             </div>
             <div className="tip-row">
               <i style={{ background: DESIGN_COLOR }} />
-              <span>your design</span>
+              <span>starting design</span>
               <b>
                 {coursesText(hp.designCourses)} of {hp.n}
               </b>
@@ -310,102 +525,16 @@ export function SearchChart({ detail }: { detail: SearchDetail }) {
   );
 }
 
-// ---------------------------------------------------------------- family tree
-
-const CARD_W = 116;
-const CARD_H = 118;
-const COL_W = 140;
-const ROW_H = 128;
-const HEAD_H = 18;
-
-function colTitle(key: number): string {
-  if (key === 0) return "the design";
-  if (key === 1) return "made at the start";
-  return `made after round ${key - 1}`;
-}
-
-/** Every body drawn small, in columns by when it was made, with lines from parent to child. */
-export function FamilyTree({ detail, chosen, training = null, onChoose }: { detail: SearchDetail; chosen: number | null; training?: number | null; onChoose(id: number): void }) {
-  const variants = detail.summary.variants;
-  const layout = useMemo(() => treeLayout(variants), [variants]);
-  // The chosen body stays in view: Live moves it from body to body.
-  const scroller = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const el = scroller.current;
-    const node = chosen !== null ? layout.nodes.find((x) => x.id === chosen) : undefined;
-    if (!el || !node) return;
-    const x = node.col * COL_W;
-    const y = HEAD_H + node.row * ROW_H;
-    if (y - HEAD_H < el.scrollTop) el.scrollTop = y - HEAD_H;
-    else if (y + CARD_H > el.scrollTop + el.clientHeight) el.scrollTop = y + CARD_H - el.clientHeight;
-    if (x < el.scrollLeft) el.scrollLeft = x;
-    else if (x + CARD_W > el.scrollLeft + el.clientWidth) el.scrollLeft = x + CARD_W - el.clientWidth;
-  }, [chosen, layout]);
-  const byId = useMemo(() => new Map(variants.map((v) => [v.id, v])), [variants]);
-  const robots = useMemo(() => new Map(detail.bodies.map((b) => [b.variant, b.robot])), [detail.bodies]);
-  const n = searchSetSize(detail.summary);
-  const best = detail.summary.round > 0 ? detail.summary.best : null;
-  const pos = (id: number) => {
-    const node = layout.nodes.find((x) => x.id === id)!;
-    return { x: node.col * COL_W, y: HEAD_H + node.row * ROW_H };
-  };
-  const colKeys = useMemo(() => [...new Set(variants.map((v) => (v.parent === null ? 0 : v.born + 1)))].sort((a, b) => a - b), [variants]);
-  const w = Math.max(1, layout.cols) * COL_W;
-  const h = HEAD_H + Math.max(1, layout.rows) * ROW_H;
+export function SearchChartPanel({ detail }: { detail: SearchDetail }) {
+  const n = searchSetSize(detail.summary) ?? 32;
   return (
-    <div className="chart">
-      <div className="chart-head">
-        <div className="chart-title">
-          Family tree
-          <InfoTip text="Every body the search has made. Each new body is a copy of a better one with one change (two when a mirror pair changes together), and starts with its parent's brain. Faded bodies were retired at a comparison. Click a body to see it and watch it." />
-        </div>
-        <span className="chart-aside">
-          {detail.info.living} living · {variants.length} made
-        </span>
-      </div>
-      <div className="tree-scroll" ref={scroller}>
-        <div className="tree" style={{ width: w, height: h }}>
-          <svg width={w} height={h} className="tree-lines">
-            {layout.edges.map((e) => {
-              const a = pos(e.from);
-              const b = pos(e.to);
-              const x1 = a.x + CARD_W;
-              const y1 = a.y + CARD_H / 2;
-              const x2 = b.x;
-              const y2 = b.y + CARD_H / 2;
-              const mid = (x1 + x2) / 2;
-              const retired = byId.get(e.to)?.retired !== null;
-              return <path key={`${e.from}-${e.to}`} d={`M${x1},${y1} C${mid},${y1} ${mid},${y2} ${x2},${y2}`} className={`tree-edge${retired ? " retired" : ""}`} />;
-            })}
-          </svg>
-          {colKeys.map((k, i) => (
-            <span key={k} className="tree-col-title" style={{ left: i * COL_W, width: CARD_W }}>
-              {colTitle(k)}
-            </span>
-          ))}
-          {layout.nodes.map((node) => {
-            const v = byId.get(node.id)!;
-            const robot = robots.get(v.id);
-            const s = latestScore(v);
-            const p = pos(v.id);
-            return (
-              <Tip key={v.id} text={`${bodyName(v.id)}: ${changesSentence(v.changes)} ${s && n !== null ? `Latest score ${coursesText(inCourses(s.score.completion, n))} of ${n}, ${ordinal(s.rank)} in round ${s.round}.` : "Not compared yet."} ${lifeText(v)}.`}>
-                <button className={`tree-card${chosen === v.id ? " on" : ""}${v.retired !== null ? " retired" : ""}`} style={{ left: p.x, top: p.y, width: CARD_W, height: CARD_H }} onClick={() => onChoose(v.id)}>
-                  {robot ? <BodyPicture robot={robot} height={52} look="friendly" /> : <span className="body-pic" style={{ height: 52 }} />}
-                  <span className="tree-name">
-                    {v.id === 0 ? "Your design" : `Body ${v.id}`}
-                    {best === v.id && <span className="tree-badge lead">best</span>}
-                    {training === v.id && <span className="tree-badge now">training</span>}
-                  </span>
-                  <span className="tree-change">{changesShort(v.changes)}</span>
-                  <span className="tree-score mono">{s && n !== null ? `${coursesText(inCourses(s.score.completion, n))} of ${n}` : "not compared yet"}</span>
-                </button>
-              </Tip>
-            );
-          })}
-        </div>
-      </div>
-    </div>
+    <Panel
+      id="search.chart"
+      title="Best body vs start"
+      tip={`After every round all living bodies are compared on the same new courses, each tried ${detail.summary.config.tries} times. Scores are in courses out of ${n}: the share of tries that reached the goal, times the number of courses. The starting design trains like every other body, so the gap is what a different body is worth at the same training.`}
+    >
+      <SearchChart detail={detail} />
+    </Panel>
   );
 }
 
@@ -418,7 +547,7 @@ function BodyStatsBlock({ v, design, detail }: { v: BodyVariant; design: BodyVar
   return (
     <div className="body-stats">
       {lines.map((l) => (
-        <Tip key={l.key} text={`Design ${formatAmount(l.design)} ${l.unit}; the limit is ${limitText(l)}`}>
+        <Tip key={l.key} text={`Starting design ${formatAmount(l.design)} ${l.unit}; the limit is ${limitText(l)}`}>
           <div className="body-stat" tabIndex={0}>
             <span className="label">{l.label}</span>
             <span className="mono">
@@ -445,14 +574,14 @@ export function SearchBodySection({ detail, id }: { detail: SearchDetail; id: nu
     <Panel
       id="search.body"
       title={bodyName(id)}
-      tip={id === 0 ? "The design you built. It trains like every other body and is never retired, so every round shows the best body against it." : "A body the search made: a copy of its parent with one change, trained with its parent's brain as a start."}
+      tip={id === 0 ? "The design the search started from. It trains like every other body and is never retired, so every round shows the best body against it." : "A body the search made: a copy of its parent with one change, trained with its parent's brain as a start."}
       meta={lifeText(v)}
     >
-      <BodyPicture robot={body.robot} under={id === 0 ? undefined : detail.design} height={140} rays label={`${bodyName(id)} drawn over the design`} />
+      <BodyPicture robot={body.robot} under={id === 0 ? undefined : detail.design} height={140} rays label={`${bodyName(id)} drawn over the starting design`} />
       {id !== 0 && (
         <div className="body-legend">
           <span>
-            <i className="sw design" /> your design
+            <i className="sw design" /> starting design
           </span>
           <span>
             <i className="sw tuned" /> {bodyNameLower(id)}
@@ -460,7 +589,7 @@ export function SearchBodySection({ detail, id }: { detail: SearchDetail; id: nu
         </div>
       )}
       <p className="note" style={{ margin: "6px 0 0" }}>
-        {id === 0 ? "The design you built." : `Made from ${bodyNameLower(v.parent ?? 0)} ${v.born === 0 ? "at the start" : `after round ${v.born}`}. ${changesSentence(v.changes)}`}
+        {id === 0 ? "The design the search started from." : `Made from ${bodyNameLower(v.parent ?? 0)} ${v.born === 0 ? "at the start" : `after round ${v.born}`}. ${changesSentence(v.changes)}`}
       </p>
       {line.length > 2 && (
         <p className="note" style={{ margin: "2px 0 0" }}>
@@ -510,13 +639,13 @@ export function SearchBodySection({ detail, id }: { detail: SearchDetail; id: nu
           </p>
         )}
       </div>
-      <AdoptBody detail={detail} id={id} />
+      <SaveBody detail={detail} id={id} />
     </Panel>
   );
 }
 
-/** "Adopt this body" (a new library robot with its brain), or for the design "Keep this brain for your design". */
-function AdoptBody({ detail, id }: { detail: SearchDetail; id: number }) {
+/** "Save as" (a new library robot with this body and its brain), or for the starting design "Save this brain". */
+function SaveBody({ detail, id }: { detail: SearchDetail; id: number }) {
   const ready = useApp(selectServerReady);
   const toast = useApp((x) => x.toast);
   const [asking, setAsking] = useState(false);
@@ -524,7 +653,7 @@ function AdoptBody({ detail, id }: { detail: SearchDetail; id: number }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const live = useSearch((x) => x.searches.find((s) => s.id === detail.info.id)) ?? detail.info;
-  // Adopting a body in training takes its newest saved brain.
+  // Saving a body in training takes its newest saved brain.
   const behind = live.status !== "stopped" && live.training === id ? " It is training right now, so you get its newest saved brain, which can be a few generations behind the one training." : "";
   useEffect(() => {
     setAsking(false);
@@ -542,7 +671,7 @@ function AdoptBody({ detail, id }: { detail: SearchDetail; id: number }) {
       getSearchSync().select(null);
       if (id !== 0) setRobot(res.robot.id);
       getTrainSync().select(res.run.id);
-      toast(id === 0 ? `Your design now has this brain in its list.` : `“${res.robot.name}” is in the library with its brain.`, "info");
+      toast(id === 0 ? `${detail.design.name} now has this brain in its list.` : `“${res.robot.name}” is in the library with its brain.`, "info");
       setAsking(false);
     } catch (e) {
       setErr((e as Error).message);
@@ -552,9 +681,9 @@ function AdoptBody({ detail, id }: { detail: SearchDetail; id: number }) {
   if (id === 0) {
     return (
       <div style={{ marginTop: 10 }}>
-        <Tip text={`Makes an ordinary brain of your design from this one, with all its training in the search, and lists it with the design's brains. No new robot is made.${behind}`}>
+        <Tip text={`Saves this brain as an ordinary brain of ${detail.design.name}, with all its training in the search. No new robot is made.${behind}`}>
           <button className="btn small block" disabled={!ready || busy} onClick={() => void adopt()}>
-            {busy ? "Keeping…" : "Keep this brain for your design"}
+            {busy ? "Saving…" : "Save this brain"}
           </button>
         </Tip>
         {err && <p className="note" style={{ color: "var(--danger)", margin: "4px 0 0" }}>{err}</p>}
@@ -564,9 +693,9 @@ function AdoptBody({ detail, id }: { detail: SearchDetail; id: number }) {
   return (
     <div style={{ marginTop: 10 }}>
       {!asking ? (
-        <Tip text={`Makes a new robot in the library with this body, and gives it this body's brain with all its training so far, so it arrives trained. Your design is not changed.${behind}`}>
+        <Tip text={`Saves this body as a new robot in the library, with its brain and all its training so far. The starting design is not changed.${behind}`}>
           <button className="btn small primary block" disabled={!ready} onClick={() => setAsking(true)}>
-            Adopt this body
+            Save as…
           </button>
         </Tip>
       ) : (
@@ -575,7 +704,7 @@ function AdoptBody({ detail, id }: { detail: SearchDetail; id: number }) {
           <input className="text-input" value={name} autoFocus onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && name.trim() && void adopt()} aria-label="Name of the new robot" />
           <div className="btn-row" style={{ marginTop: 6 }}>
             <button className="btn small primary" disabled={!ready || busy || !name.trim()} onClick={() => void adopt()}>
-              {busy ? "Adopting…" : "Adopt"}
+              {busy ? "Saving…" : "Save"}
             </button>
             <button className="btn small ghost" disabled={busy} onClick={() => setAsking(false)}>
               Cancel
@@ -588,7 +717,7 @@ function AdoptBody({ detail, id }: { detail: SearchDetail; id: number }) {
   );
 }
 
-// ---------------------------------------------------------------- the stage
+// ---------------------------------------------------------------- the arena
 
 /** A search's Live: it follows the search from body to body. */
 const SEARCH_LIVE: LiveControl = {
@@ -599,36 +728,27 @@ const SEARCH_LIVE: LiveControl = {
 };
 const SEARCH_NOT_LIVE: LiveControl = { ...SEARCH_LIVE, offered: false };
 
-/** The Train tab's main area while a search is selected. */
-export function SearchStage({ detail }: { detail: SearchDetail }) {
+/** The chosen body's attempts, by its own brain, as for any brain. */
+export function SearchArenaPanel({ detail }: { detail: SearchDetail }) {
+  const s = useLiveInfo(detail);
   const chosen = useSearch((x) => x.body);
-  const live = useSearch((x) => x.live);
-  const info = useSearch((x) => x.searches.find((s) => s.id === detail.info.id)) ?? detail.info;
-  const training = useSteadyTraining(info);
-  const next = useSearch(nextBody);
   const runData = useTrain((x) => x.run);
   const body = chosen !== null ? detail.bodies.find((b) => b.variant === chosen) : undefined;
-  const run = runData && body && runData.detail.summary.id === body.run_id ? runData.detail : null;
+  const loaded = runData && body && runData.detail.summary.id === body.run_id ? runData.detail : null;
+  // While the next body loads, the one before stays on screen.
+  const last = useRef(loaded);
+  if (loaded) last.current = loaded;
+  const run = loaded ?? (chosen !== null && last.current?.summary.search?.search === detail.info.id ? last.current : null);
   return (
-    <>
-      <SearchHeader detail={detail} />
-      <div className="search-watch note">
-        <span>{watchLine({ chosen, status: info.status, training, live })}</span>
-        {/* Live waits for the attempt on screen to end: the way out of a long one. */}
-        {next !== null && (
-          <button type="button" className="btn small ghost" onClick={() => getSearchSync().followTraining()}>
-            Show {bodyNameLower(next)} now
-          </button>
+    <Panel id="search.arena" title="Arena" grow className="arena-panel search-arena">
+      <div className="arena">
+        {run && chosen !== null ? (
+          <ArenaCanvas robot={run.robot} runId={run.summary.id} status={run.summary.status} live={s.status === "stopped" ? SEARCH_NOT_LIVE : SEARCH_LIVE} label={bodyName(chosen)} />
+        ) : (
+          <div className="chart-empty">Loading the body…</div>
         )}
       </div>
-      <div className="arena">
-        {run ? <ArenaCanvas robot={run.robot} runId={run.summary.id} status={run.summary.status} live={info.status === "stopped" ? SEARCH_NOT_LIVE : SEARCH_LIVE} /> : <div className="chart-empty">Loading the body…</div>}
-      </div>
       <PlaybackBar />
-      <div className="charts search-bottom">
-        <SearchChart detail={detail} />
-        <FamilyTree detail={detail} chosen={chosen} training={training} onChoose={(id) => getSearchSync().showBody(id)} />
-      </div>
-    </>
+    </Panel>
   );
 }

@@ -686,6 +686,33 @@ one seed and late on the other.
   family tree holds on it; the arena's Live switch goes back to the
   training. Opening a running search shows the body in training; a stopped
   one, its best body.
+- The search view, reworked after use (built). What was wrong: the same
+  status in five places (top bar, pick bar, panel title, header chips and
+  stats, a sentence above the arena), a family tree that needed vertical
+  scrolling, a highlighted body that was not the one named as training,
+  "No brains yet" over a robot whose searches hold brains, and "your
+  design" for what is only where the search started. Now:
+  - One "Body search" panel: one status chip with the round, Pause / Stop /
+    Resume, and the bodies being tested now as cards in a single row: the
+    starting design first, then the other living bodies. A card shows the
+    body, its change, its latest score and how far it is through the round.
+    The body in training carries a green mark and its generation; the body
+    on screen is outlined. Clicking a card watches it.
+  - The arena sits below in its own panel and names the body on screen. The
+    round-by-round chart is a side panel.
+  - The family tree is the search's history, in its own panel under the
+    arena: every body is a line along the rounds, from the round it was made
+    to the round it was retired, with a mark from its parent. A new body
+    takes the row of the one it replaced, so the tree is as tall as the
+    number of bodies alive at once and scrolls only sideways. It opens on
+    the newest rounds. The body on screen is outlined, with the marks of
+    its line of parents; clicking a line watches that body, retired ones
+    included. The arena's height leaves room for it.
+  - Words: "starting design" for body 0; "Save as" for adopting a body
+    ("Save this brain" for the starting design); the brain picker lists a
+    robot's searches without "No brains yet" above them and says each body
+    has its own brain; the top-bar status hides while what it names is on
+    screen.
 - Not built: racing bodies of different structure in one replay (a
   trajectory has one part count), and combining a search with body tuning.
 
