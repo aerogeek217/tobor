@@ -1982,3 +1982,103 @@ reset) with movable divider between it and the arena."
   is five rows, less on a low window so the arena keeps 260 px.
 - Not done: the tree has no zoom buttons (wheel or pinch only), and Play
   still shows a search as the one robot, without the tree.
+
+### Revert to a body (December 2026)
+
+The owner: "from the family tree, give me a way to revert back to a given
+body. this would remove descendents. could be right click on a button that
+appears when clicking on the body, whatever fits best with the current UI.
+likewise I want a way to reset the brain, but I think the app already has
+this."
+
+**What a revert is** (the contract is the module documentation of
+`tobor_model::search`, "Reverting to a body"). On a stopped search, for a
+body X that is retired or has bodies made from it:
+
+- Every body made from X, directly or through others, is removed for good,
+  with its brain and its run. A body's id is its place in the list, so a
+  removed body keeps its place and is marked (`BodyVariant::removed`);
+  everything that counts, draws or charts bodies leaves it out.
+- X lives again if it was retired, from the last saved state of its own
+  run (the checkpoint written when its last round's training ended). It
+  trains to the end of the round like the others, so it first makes up the
+  generations it missed.
+- X is protected from retirement as a new body is, counting only its
+  comparisons from then on (`BodyVariant::restored`), and it is never
+  retired at the first of them, even with no protection set: it has to be
+  living when its changed copy is made.
+- The next new bodies are made from X: the breed step of the first round
+  completed after the revert takes its parents from the bodies reverted
+  to, and from no others, and each of them gets at least one changed copy
+  even when no place is free (the living bodies are then one more than the
+  setting for a while; retirement brings them back). Without this a body
+  that had been out-competed would mostly be retired again before it had a
+  child, and the revert would do nothing. That is what the first build did
+  on real data: a 99-round search reverted to a body retired 30 rounds
+  earlier, which then ranked first twice, found no free place in its one
+  breed step and was retired again without a child. The place of its own
+  was added after that.
+- The round count, the other bodies and their brains stay as they are.
+
+Decided, and why:
+
+- **Only a stopped search**, as Discard and Reset brain. A running search
+  owns its bodies in its own thread.
+- **New bodies come at the end of the round, not at once.** Children made
+  at the moment of the revert would inherit X's old brain and each make up
+  the missed generations themselves; made at the round's end they inherit
+  the X that has caught up, and "new bodies appear when a round ends"
+  stays true.
+- **The button is in the body's own panel**, beside "Save as": clicking a
+  body in the tree already puts its actions there. No right-click menu:
+  the app has none anywhere else.
+- **The word is "Revert"**, the owner's, and already used in the editor.
+
+The pieces:
+
+1. Contract (mine, done first): the rules above in `tobor_model::search`,
+   `BodyVariant::removed` and `BodyVariant::restored`, the web types
+   regenerated.
+2. Engine and server (one agent): `Search::revert` and the changed retire
+   and breed rules in `crates/train`; `POST
+   /api/searches/{id}/bodies/{body}/revert` in the server, which reads the
+   stopped search, brings a retired body back from its run's last
+   checkpoint, deletes the removed bodies' runs and answers with the
+   search as it now is; start-up must leave a search that opens whatever
+   point a crash cut the revert at. Tests for each.
+3. Web and mock (one agent): removed bodies left out everywhere, "Revert
+   to this body" with its question in the body's panel, the mock server's
+   own revert, tests.
+4. Mine: review, the whole test suite, a browser check on a real server
+   with a real search, this file and the README.
+
+**Reset brain** needs nothing new: the Run panel in Lab and the buttons in
+Play have "Reset brain", which on a robot with a search deletes the brain
+and the search built on it after a question.
+
+**Built.** `Search::revert` and the changed retire and breed steps in
+`crates/train`; `SearchRegistry::revert` and the route in the server, with
+`clear_removed` at start-up, which deletes a run only when its own
+`run.json` names a removed body of that search; "Revert to this body" in
+the body's panel in Lab, shown for a retired body and for a living one
+with bodies made from it, disabled with its reason while the search runs
+or is paused; the question names what is deleted; after it the tree, the
+counts and step 3 ("next from body 6") follow; the mock server does the
+same.
+
+Checked: the Rust suite (510 passed, 1 ignored) and the web suite (432
+passed), the mock in the browser, and a release server on a copy of real
+data in the browser: a 3-round search reverted to a retired body with two
+living bodies made from it (both gone with their runs, the body living
+again, its child born at the next round's end); a 110-round search
+reverted to a retired body when no place was free (it got its one child,
+five living for a while); the refusals (409 running, 404 unknown search or
+body, 400 a living body with nothing made from it); the server restarted
+on the reverted data with every search and run as left.
+
+Not checked or not done: no right-click menu; the mock's revert has no
+unit tests, and the button no component test; on the server no test for a
+revert in the middle of a round or for a retired body whose saved state is
+missing (the engine tests cover both refusals); "Save as" does not wait
+for a revert in progress; Play shows a search as the one robot and has no
+revert.

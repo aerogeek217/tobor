@@ -34,6 +34,45 @@
 //! `start_generation + r × stage_generations`. While a robot has a search,
 //! its brain trains only as part of it.
 //!
+//! # Reverting to a body
+//!
+//! The user can take a stopped search back to one of its bodies, X: any
+//! body that is not removed and that is retired or has bodies made from it
+//! (for a living body with nothing made from it there is nothing to take
+//! back). Then:
+//!
+//! - **Every body made from X, directly or through other bodies, is
+//!   removed** ([`BodyVariant::removed`]). It leaves the search for good,
+//!   with its brain and its run. It keeps its place in
+//!   [`BodySearchSummary::variants`], because a body's id is its place, and
+//!   is otherwise left out: it is not living, not counted, not drawn.
+//! - **X lives again** if it was retired, with the brain, the learner's
+//!   state and the training age it had when it was retired. It then trains
+//!   to the end of the round like every living body, so it first makes up
+//!   the generations it missed.
+//! - **X is protected from retirement as a new body is**: only its
+//!   comparisons after this moment count toward `grace`
+//!   ([`BodyVariant::restored`]). And it is never retired at the first of
+//!   them, even when `grace` is 0: it must still be living when its changed
+//!   copy is made.
+//! - **The next new bodies are made from X.** In the breed step of the
+//!   first round completed after the revert, the parents are the living
+//!   bodies reverted to since the round before and no others. **Each of
+//!   them gets at least one changed copy, even when no place is free**: the
+//!   step fills as many places as there are free ones or bodies reverted
+//!   to, whichever is more; the first places go to those bodies one each
+//!   (best-ranked first), and any further ones are drawn among them by rank
+//!   as usual. So the living bodies can be more than `variants` for a
+//!   while; retirement brings them back. Later breed steps are as always.
+//!   (Without the place of its own, a body reverted to would often be
+//!   retired again before a place came free, and the revert would do
+//!   nothing.)
+//! - [`BodySearchSummary::best`] becomes the best-ranked body of the latest
+//!   comparison that is still part of the search and living; 0 when there
+//!   is none.
+//!
+//! The round count, the other bodies and their brains are untouched.
+//!
 //! Rules that keep the comparison honest:
 //!
 //! - **Terrain is pinned to the design.** Obstacle sizes, time limits and
@@ -224,7 +263,21 @@ pub struct BodyVariant {
     /// changed together. Empty for the design.
     pub changes: Vec<BodyChange>,
     /// The round at whose comparison it was retired; `None` while it lives.
+    /// A removed body that was living is retired at the round count of its
+    /// removal.
     pub retired: Option<u32>,
+    /// Removed when the search was reverted to a body it was made from (see
+    /// the module docs). It keeps its place in the list and is otherwise no
+    /// longer part of the search: it has no run, and counts, pictures and
+    /// charts leave it out.
+    #[serde(default)]
+    pub removed: bool,
+    /// The number of rounds completed when the search was last reverted to
+    /// this body; `None` for a body never reverted to. Only its comparisons
+    /// of later rounds count toward `grace` (which counts as at least 1 for
+    /// it), and the breed step of the next round completed breeds from it.
+    #[serde(default)]
+    pub restored: Option<u32>,
     /// Training age in generations, its ancestors' training included.
     pub generations: u32,
     /// Its size (`BodyStats::change` is 0: it measures tuning, not
@@ -244,9 +297,12 @@ pub struct BodySearchSummary {
     pub config: BodySearchConfig,
     /// Rounds completed.
     pub round: u32,
-    /// Every body ever made, by id.
+    /// Every body ever made, by id: `variants[i].id == i`. Removed bodies
+    /// stay in their places ([`BodyVariant::removed`]).
     pub variants: Vec<BodyVariant>,
     /// The best-ranked body of the latest comparison (0 before the first).
+    /// After a revert: the best-ranked of that comparison that is still
+    /// part of the search and living, 0 when there is none.
     pub best: u32,
     /// The design's training age (generations) when the search began: 0
     /// when the search made the robot's brain, the brain's generation when

@@ -92,6 +92,7 @@ pub fn router() -> Router<AppState> {
         .route("/searches", get(list_searches))
         .route("/searches/{id}", get(get_search).delete(delete_search))
         .route("/searches/{id}/bodies/{body}/adopt", axum::routing::post(adopt_body))
+        .route("/searches/{id}/bodies/{body}/revert", axum::routing::post(revert_body))
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
 }
@@ -572,5 +573,23 @@ async fn adopt_body(
         Err(e) if e.message.starts_with("No body search") => Err(ApiErr::new(StatusCode::NOT_FOUND, e.message)),
         Err(e) if !e.issues.is_empty() => Err(ApiErr::invalid(e.message, e.issues)),
         Err(e) => Err(ApiErr::new(StatusCode::BAD_REQUEST, e.message)),
+    }
+}
+
+/// Reverts a stopped search to one of its bodies (see "Reverting to a body"
+/// in `tobor_model::search`): no request body, answers with the search as
+/// it now is. 404 unknown search or body, 409 while the search is running
+/// or paused, 400 for a body that cannot be reverted to.
+async fn revert_body(
+    State(state): State<AppState>,
+    Path((id, body)): Path<(String, u32)>,
+) -> ApiResult<Json<tobor_model::SearchDetail>> {
+    use crate::searches::RevertError;
+    checked_id(&id)?;
+    match state.searches.revert(&id, body).await {
+        Ok(d) => Ok(Json(d)),
+        Err(RevertError::Unknown(e)) => Err(ApiErr::new(StatusCode::NOT_FOUND, e.message)),
+        Err(RevertError::Active(e)) => Err(ApiErr::new(StatusCode::CONFLICT, e.message)),
+        Err(RevertError::Refused(e)) => Err(ApiErr::new(StatusCode::BAD_REQUEST, e.message)),
     }
 }

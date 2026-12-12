@@ -11,11 +11,14 @@ export type BodySearchSummary = { config: BodySearchConfig,
  */
 round: number, 
 /**
- * Every body ever made, by id.
+ * Every body ever made, by id: `variants[i].id == i`. Removed bodies
+ * stay in their places ([`BodyVariant::removed`]).
  */
 variants: Array<BodyVariant>, 
 /**
  * The best-ranked body of the latest comparison (0 before the first).
+ * After a revert: the best-ranked of that comparison that is still
+ * part of the search and living, 0 when there is none.
  */
 best: number, 
 /**

@@ -17,7 +17,9 @@
 //!    id.
 //! 3. **Retire.** Every body ranked below the best `ceil(variants / 2)` is
 //!    retired, except body 0 (the design) and a body that has had `grace`
-//!    comparisons or fewer (this one included). So at most
+//!    comparisons or fewer (this one included; for a body the search was
+//!    reverted to, only its comparisons of rounds after
+//!    [`BodyVariant::restored`] count). So at most
 //!    `ceil(variants / 2)` live, plus any protected bodies ranked below
 //!    that line; a body ranked within it is never retired, even when
 //!    protected bodies below it keep more alive (retiring "upward" past
@@ -27,7 +29,13 @@
 //!    after step 3 (the design included; bodies bred in this same round are
 //!    not parents), weighted by rank: with `n` candidates the best has weight
 //!    `n`, the next `n − 1`, … the worst 1 (before the first comparison,
-//!    by id). The draw and the change use seeds derived from the run's seed,
+//!    by id). In the first breed step after a revert (round `r` where a
+//!    living body has `restored == Some(r - 1)`), the candidates are those
+//!    `k` bodies only, in rank order, and the step fills
+//!    `max(free places, k)` places: place `p < k` has parent `reverted[p]`
+//!    for every attempt (no draw), later places are drawn among them as
+//!    usual. So the living bodies can be more than `variants` until the
+//!    retire step brings them back. The draw and the change use seeds derived from the run's seed,
 //!    the round, `p` and `a` ([`breed_seed`], [`mutate_seed`]). If the
 //!    change function returns `None`, or the changed body cannot be trained
 //!    (its trainer refuses it), the next attempt draws again, up to
@@ -56,11 +64,31 @@
 //! from a brain keeps the brain's run as it was (unpinned, its scale is the
 //! design's own).
 //!
+//! # Reverting to a body ([`Search::revert`])
+//!
+//! The contract's rules, with these details: the bodies made from X are
+//! found by following `parent` links (bodies already removed are skipped);
+//! a removed body loses its trainer and keeps its entry and its robot, so
+//! ids stay places. A retired X needs the saved state of its own run at the
+//! generation it was retired at (the caller reads it from wherever it keeps
+//! it); X then trains like any living body whose generation is below the
+//! round's target, so it makes up the generations it missed with no special
+//! case. `restored` is the round count at the revert, and
+//! [`BodySearchSummary::best`] is recomputed among the living bodies that
+//! have a score of the latest round. Nothing else changes: a search can be
+//! reverted in the middle of a round, and the bodies already part-way
+//! through it go on from where they are. The breed step that follows gives
+//! each body reverted to a place of its own (step 4 above); if a body's
+//! [`BREED_ATTEMPTS`] attempts all fail, its place stays empty as any
+//! place does.
+//!
 //! # Saving and resuming
 //!
 //! [`Search::checkpoint`] is the whole search at a round boundary: the
 //! summary, every body's robot, and every living body's [`Checkpoint`].
-//! [`Search::restore`] continues exactly as an uninterrupted search.
+//! [`Search::restore`] continues exactly as an uninterrupted search; a
+//! search that was reverted saves and resumes the same way (`removed` and
+//! `restored` are part of the summary).
 
 use crate::{Checkpoint, TrainError, Trainer};
 use serde::{Deserialize, Serialize};
@@ -186,6 +214,8 @@ fn variant_of(id: u32, parent: Option<u32>, born: u32, robot: &RobotSpec, genera
         born,
         changes: Vec::new(),
         retired: None,
+        removed: false,
+        restored: None,
         generations,
         stats,
         parts: robot.parts.len() as u32,
@@ -280,7 +310,7 @@ impl Search {
             library,
             mutate,
         };
-        s.breed(0, &[0]);
+        s.breed(0, &[0], 0);
         s
     }
 
@@ -403,25 +433,42 @@ impl Search {
         }
         self.summary.best = ranked.first().map_or(0, |r| r.0);
         // 3. Retire: every body ranked below the best ceil(variants / 2)
-        // that is not protected.
+        // that is not protected. A body reverted to counts only its
+        // comparisons since, and gets through the first of them whatever
+        // `grace` is, so it is living when its child is made.
         let keep = cfg.variants.div_ceil(2) as usize;
         let mut retired = Vec::new();
         for (id, _) in ranked.iter().skip(keep).rev() {
             let v = &self.summary.variants[*id as usize];
-            if *id == 0 || v.scores.len() as u32 <= cfg.grace {
+            let since = v.restored.unwrap_or(0);
+            let counted = v.scores.iter().filter(|s| s.round > since).count() as u32;
+            let grace = if v.restored.is_some() { cfg.grace.max(1) } else { cfg.grace };
+            if *id == 0 || counted <= grace {
                 continue;
             }
             self.summary.variants[*id as usize].retired = Some(round);
             self.trainers.remove(id);
             retired.push(*id);
         }
-        // 4. Breed from the survivors, best first.
-        let parents: Vec<u32> = ranked
+        // 4. Breed from the survivors, best first; right after a revert,
+        // from the bodies reverted to only.
+        let survivors: Vec<u32> = ranked
             .iter()
             .map(|r| r.0)
             .filter(|id| self.trainers.contains_key(id))
             .collect();
-        let born = self.breed(round, &parents);
+        let reverted: Vec<u32> = survivors
+            .iter()
+            .copied()
+            .filter(|id| self.summary.variants[*id as usize].restored == Some(round - 1))
+            .collect();
+        let born = if reverted.is_empty() {
+            self.breed(round, &survivors, 0)
+        } else {
+            // Each body reverted to gets a child of its own, place or not.
+            let k = reverted.len();
+            self.breed(round, &reverted, k)
+        };
         self.summary.round = round;
         RoundReport {
             round,
@@ -432,11 +479,14 @@ impl Search {
     }
 
     /// Fills the places up to `variants` with children of `parents` (best
-    /// first). Returns the new bodies' ids.
-    fn breed(&mut self, round: u32, parents: &[u32]) -> Vec<u32> {
+    /// first), and at least `own` places: place `p < own` has parent
+    /// `parents[p]` for every attempt (the first breed step after a revert,
+    /// see the module docs); other places draw a parent by rank. Returns
+    /// the new bodies' ids.
+    fn breed(&mut self, round: u32, parents: &[u32], own: usize) -> Vec<u32> {
         let cfg = self.summary.config.clone();
         let seed = self.train.seed;
-        let places = (cfg.variants as usize).saturating_sub(self.trainers.len());
+        let places = (cfg.variants as usize).saturating_sub(self.trainers.len()).max(own);
         let mut born = Vec::new();
         if parents.is_empty() {
             return born;
@@ -445,16 +495,21 @@ impl Search {
         let total = n * (n + 1) / 2;
         for place in 0..places as u32 {
             for attempt in 0..BREED_ATTEMPTS {
-                // Rank-weighted draw: weight n for the best, … 1 for the worst.
-                let mut pick = derive_key(&[breed_seed(seed, round, place, attempt)]) % total;
+                // A place of its own, else a rank-weighted draw: weight n for
+                // the best, … 1 for the worst.
                 let mut parent = parents[0];
-                for (i, &p) in parents.iter().enumerate() {
-                    let w = n - i as u64;
-                    if pick < w {
-                        parent = p;
-                        break;
+                if (place as usize) < own {
+                    parent = parents[place as usize];
+                } else {
+                    let mut pick = derive_key(&[breed_seed(seed, round, place, attempt)]) % total;
+                    for (i, &p) in parents.iter().enumerate() {
+                        let w = n - i as u64;
+                        if pick < w {
+                            parent = p;
+                            break;
+                        }
+                        pick -= w;
                     }
-                    pick -= w;
                 }
                 let Some(m) = (self.mutate)(&self.design, &self.robots[&parent], &cfg, mutate_seed(seed, round, place, attempt))
                 else {
@@ -475,6 +530,92 @@ impl Search {
             }
         }
         born
+    }
+
+    /// Takes the search back to body `id` (see the module docs and the
+    /// contract): every body made from it is removed, and it lives again if
+    /// it was retired. `revived` is the saved state of a retired body's own
+    /// run at the generation it was retired at, and must be `None` for a
+    /// living body. Returns the removed bodies' ids, ascending. Refused,
+    /// with nothing changed, for an unknown or removed body, for a living
+    /// body with nothing made from it, and when `revived` is missing, not
+    /// wanted or not that body's state.
+    pub fn revert(&mut self, id: u32, revived: Option<Checkpoint>) -> Result<Vec<u32>, TrainError> {
+        let Some(x) = self.summary.variants.get(id as usize) else {
+            return Err(config_error(format!("The search has no body {id}.")));
+        };
+        if x.removed {
+            return Err(config_error(format!(
+                "Body {id} was removed from the search, so the search cannot go back to it."
+            )));
+        }
+        let was_retired = x.retired.is_some();
+        let generations = x.generations;
+        let removed = self.made_from(id);
+        if !was_retired && removed.is_empty() {
+            return Err(config_error(format!(
+                "Body {id} is living and nothing was made from it, so there is nothing to take back."
+            )));
+        }
+        let trainer = match (was_retired, revived) {
+            (false, None) => None,
+            (false, Some(_)) => {
+                return Err(config_error(format!(
+                    "Body {id} is living, so it needs no saved brain to come back."
+                )));
+            }
+            (true, None) => {
+                return Err(config_error(format!(
+                    "Body {id} was retired, so its saved brain is needed to bring it back."
+                )));
+            }
+            (true, Some(cp)) => {
+                if cp.run_id() != body_run_id(&self.run_id, id) || cp.generation() != generations {
+                    return Err(config_error(format!(
+                        "That saved brain is not body {id}'s brain from when it was retired."
+                    )));
+                }
+                Some(Trainer::restore(cp, self.library.clone())?)
+            }
+        };
+        let round = self.summary.round;
+        for &r in &removed {
+            let v = &mut self.summary.variants[r as usize];
+            v.removed = true;
+            if v.retired.is_none() {
+                v.retired = Some(round);
+            }
+            self.trainers.remove(&r);
+        }
+        if let Some(t) = trainer {
+            self.trainers.insert(id, t);
+            self.summary.variants[id as usize].retired = None;
+        }
+        self.summary.variants[id as usize].restored = Some(round);
+        self.summary.best = self
+            .summary
+            .variants
+            .iter()
+            .filter(|v| !v.removed && v.retired.is_none())
+            .filter_map(|v| v.scores.iter().find(|s| s.round == round).map(|s| (s.rank, v.id)))
+            .min()
+            .map_or(0, |(_, v)| v);
+        Ok(removed)
+    }
+
+    /// Every body made from `id`, directly or through other bodies, that is
+    /// not removed yet, ascending. A body's parent always has a smaller id.
+    fn made_from(&self, id: u32) -> Vec<u32> {
+        let mut inside = vec![false; self.summary.variants.len()];
+        inside[id as usize] = true;
+        let mut out = Vec::new();
+        for v in &self.summary.variants[id as usize + 1..] {
+            if !v.removed && v.parent.is_some_and(|p| inside[p as usize]) {
+                inside[v.id as usize] = true;
+                out.push(v.id);
+            }
+        }
+        out
     }
 
     /// The whole search, for saving at a round boundary.
@@ -504,7 +645,7 @@ impl Search {
         }
         let mut trainers = BTreeMap::new();
         for (id, c) in cp.bodies {
-            if cp.summary.variants.get(id as usize).is_none_or(|v| v.retired.is_some()) {
+            if cp.summary.variants.get(id as usize).is_none_or(|v| v.retired.is_some() || v.removed) {
                 return Err(TrainError::BadCheckpoint(format!("body {id} is not a living body")));
             }
             trainers.insert(id, Trainer::restore(c, library.clone())?);

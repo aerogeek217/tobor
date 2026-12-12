@@ -26,8 +26,24 @@ born: number,
 changes: Array<BodyChange>, 
 /**
  * The round at whose comparison it was retired; `None` while it lives.
+ * A removed body that was living is retired at the round count of its
+ * removal.
  */
 retired: number | null, 
+/**
+ * Removed when the search was reverted to a body it was made from (see
+ * the module docs). It keeps its place in the list and is otherwise no
+ * longer part of the search: it has no run, and counts, pictures and
+ * charts leave it out.
+ */
+removed: boolean, 
+/**
+ * The number of rounds completed when the search was last reverted to
+ * this body; `None` for a body never reverted to. Only its comparisons
+ * of later rounds count toward `grace`, and the breed step of the next
+ * round completed breeds from it.
+ */
+restored: number | null, 
 /**
  * Training age in generations, its ancestors' training included.
  */

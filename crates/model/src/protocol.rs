@@ -23,6 +23,7 @@
 //! | `GET /searches/{id}` | → `SearchDetail` |
 //! | `DELETE /searches/{id}` | → 204. This is "Discard": the search and the runs of its changed bodies are deleted; body 0's run stays as the robot's brain, an ordinary run again. Adopted copies stay. Refused while the search is active. |
 //! | `POST /searches/{id}/bodies/{body}/adopt` | `AdoptRequest` → `AdoptResponse` (a changed body only; body 0 is refused) |
+//! | `POST /searches/{id}/bodies/{body}/revert` | no body → `SearchDetail` as it now is (a stopped search only; see "Reverting to a body" in [`crate::search`]). 404 unknown search or body, 409 while it runs or is paused, 400 for a body that cannot be reverted to |
 //!
 //! Errors are a non-2xx status with an [`ApiError`] body.
 //!

@@ -24,6 +24,14 @@ import {
   searchSetSize,
   stopAtText,
   validateSearch,
+  inSearch,
+  madeFrom,
+  nextParents,
+  nextParentsText,
+  revertOffer,
+  revertQuestion,
+  revertTip,
+  revertedText,
 } from "./searchModel";
 import { defaultBrain, robotTraining, sessionsFor } from "./robotStatus";
 import { brainOf } from "./oneBrain";
@@ -79,6 +87,8 @@ const variant = (p: Partial<BodyVariant>): BodyVariant => ({
   born: 0,
   changes: [],
   retired: null,
+  removed: false,
+  restored: null,
   generations: 0,
   stats: { mass: 18, width: 1, height: 0.6, power: 4000, change: 0 },
   parts: 9,
@@ -259,6 +269,154 @@ describe("rounds and the bodies", () => {
     expect(protectedFor(summary.variants[4], 2)).toBe(2);
     expect(protectedFor(summary.variants[0], 2)).toBe(0);
     expect(protectedFor(summary.variants[1], 5)).toBe(0);
+  });
+
+  it("finds the bodies made from a body, directly and through others", () => {
+    expect(madeFrom(summary.variants, 2)).toEqual([3, 4]);
+    expect(madeFrom(summary.variants, 0)).toEqual([1, 2, 3, 4, 5]);
+    expect(madeFrom(summary.variants, 4)).toEqual([]);
+    // In any order, and without the removed ones.
+    expect(madeFrom([...summary.variants].reverse(), 2)).toEqual([3, 4]);
+    expect(madeFrom(summary.variants.map((v) => (v.id === 3 ? { ...v, removed: true } : v)), 2)).toEqual([4]);
+  });
+
+  it("offers Revert for a retired body or one with bodies made from it, usable only once the search is stopped", () => {
+    const vs = summary.variants;
+    expect(revertOffer(vs[2], vs, "stopped")).toEqual({ shown: true, why: null });
+    expect(revertOffer(vs[0], vs, "stopped")).toEqual({ shown: true, why: null });
+    // Retired, nothing made from it: it can live again.
+    expect(revertOffer(vs[1], vs, "stopped")).toEqual({ shown: true, why: null });
+    // Running or paused: shown, not usable, and the tooltip says to stop first.
+    expect(revertOffer(vs[2], vs, "running")).toEqual({ shown: true, why: "Stop the body search first: then it can revert to body 2." });
+    expect(revertOffer(vs[1], vs, "paused").why).toMatch(/^Stop the body search first/);
+    // A living body with nothing made from it: nothing to take back, no button.
+    expect(revertOffer(vs[4], vs, "stopped").shown).toBe(false);
+    expect(revertOffer(vs[4], vs, "running").shown).toBe(false);
+    // Bodies made from it that were removed do not count.
+    const gone = vs.map((v) => (v.id === 3 || v.id === 4 ? { ...v, removed: true } : v));
+    expect(revertOffer(gone[2], gone, "stopped").shown).toBe(false);
+    expect(revertOffer(gone[3], gone, "stopped").shown).toBe(false);
+  });
+
+  it("asks before reverting: names the body, the bodies deleted, a retired body's brain, and that it cannot be undone", () => {
+    const vs = summary.variants;
+    // Two bodies made from it, named; it lives, so nothing about living again.
+    expect(revertQuestion(vs[2], vs)).toEqual({
+      title: "Revert to Body 2?",
+      lines: ["The 2 bodies made from it are deleted with their brains: Body 3 and Body 4.", "The next new bodies are made from it. This cannot be undone."],
+      choices: [{ key: "revert", label: "Revert", tone: "danger" }],
+    });
+    // Retired with nothing made from it: it lives again.
+    expect(revertQuestion(vs[1], vs).lines).toEqual(["Body 1 lives again with the brain it had when it was retired in round 2.", "The next new bodies are made from it. This cannot be undone."]);
+    // The starting design, with five bodies made from it: still named.
+    const d = revertQuestion(vs[0], vs);
+    expect(d.title).toBe("Revert to the starting design?");
+    expect(d.lines![0]).toBe("The 5 bodies made from it are deleted with their brains: Body 1, Body 2, Body 3, Body 4 and Body 5.");
+    // One body: named in the singular; retired, so it lives again.
+    const one = [variant({}), variant({ id: 1, parent: 0, retired: 6 }), variant({ id: 2, parent: 1, born: 3, retired: 5 })];
+    expect(revertQuestion(one[1], one).lines).toEqual([
+      "Body 2, made from it, is deleted with its brain.",
+      "Body 1 lives again with the brain it had when it was retired in round 6.",
+      "The next new bodies are made from it. This cannot be undone.",
+    ]);
+    // Many: only counted.
+    const many = [variant({}), ...Array.from({ length: 8 }, (_, i) => variant({ id: i + 1, parent: i }))];
+    expect(revertQuestion(many[1], many).lines![0]).toBe("The 7 bodies made from it are deleted with their brains.");
+  });
+
+  it("uses no dashes and never says adopt in what Revert shows", () => {
+    const vs = summary.variants;
+    const texts = [
+      ...[vs[0], vs[1], vs[2]].flatMap((v) => {
+        const q = revertQuestion(v, vs);
+        return [q.title, ...(q.lines ?? []), ...q.choices.map((c) => c.label), revertTip(v, vs), revertOffer(v, vs, "running").why ?? ""];
+      }),
+      nextParentsText({ round: 2, variants: [variant({}), variant({ id: 6, parent: 0, restored: 2 })] })!.short,
+      nextParentsText({ round: 2, variants: [variant({}), variant({ id: 6, parent: 0, restored: 2 })] })!.tip,
+      revertedText({ restored: 4 })!,
+    ];
+    for (const s of texts) {
+      expect(s).not.toMatch(/[–—]| - /);
+      expect(s).not.toMatch(/adopt|your /i);
+    }
+  });
+
+  it("says what Revert does in its tooltip", () => {
+    const vs = summary.variants;
+    expect(revertTip(vs[2], vs)).toBe("Take the search back to body 2. The 2 bodies made from it are deleted with their brains. The next new bodies are made from it.");
+    expect(revertTip(vs[1], vs)).toBe("Take the search back to body 1. It lives again with the brain it had when it was retired. The next new bodies are made from it.");
+  });
+});
+
+describe("a search reverted to a body", () => {
+  // Reverted to body 2 after round 3: bodies 3 and 4, made from it, are removed. Body 3 was the best of rounds 2 and 3.
+  const summary: BodySearchSummary = {
+    config: FALLBACK_SEARCH_DEFAULTS,
+    round: 3,
+    best: 2,
+    start_generation: 0,
+    variants: [
+      variant({ id: 0, scores: [score(1, 0.5, 2), score(2, 0.5, 3), score(3, 0.5, 3)] }),
+      variant({ id: 1, parent: 0, retired: 2, scores: [score(1, 0.3, 3), score(2, 0.2, 4)] }),
+      variant({ id: 2, parent: 0, restored: 3, scores: [score(1, 0.6, 1), score(2, 0.55, 2), score(3, 0.6, 2)] }),
+      variant({ id: 3, parent: 2, born: 1, removed: true, retired: 3, scores: [score(2, 0.7, 1), score(3, 0.8, 1)] }),
+      variant({ id: 4, parent: 3, born: 2, removed: true, retired: 3, scores: [score(3, 0.4, 4)] }),
+      variant({ id: 5, parent: 0, born: 2, scores: [score(3, 0.3, 5)] }),
+    ],
+  };
+
+  it("leaves the removed bodies out of the tree, drawn or counted", () => {
+    expect(inSearch(summary.variants).map((v) => v.id)).toEqual([0, 1, 2, 5]);
+    const t = familyTree(summary.variants, { all: false });
+    expect(t.nodes.map((n) => n.id)).toEqual([0, 2, 5]);
+    // "+1" on the design is body 1; the removed bodies are not counted anywhere.
+    expect(t.nodes.map((n) => n.hidden)).toEqual([1, 0, 0]);
+    expect(familyTree(summary.variants, { all: true }).nodes.map((n) => n.id)).toEqual([0, 1, 2, 5]);
+    // Even asked to keep a removed body, it is not drawn.
+    expect(familyTree(summary.variants, { all: false, keep: 3 }).nodes.map((n) => n.id)).toEqual([0, 2, 5]);
+  });
+
+  it("charts the best body still in the search, round by round", () => {
+    const s = roundSeries(summary);
+    expect(s.map((p) => p.best)).toEqual([2, 2, 2]);
+    expect(s[2].bestCourses).toBeCloseTo(19.2);
+  });
+
+  it("protects the body reverted to as a new body, counting only its later comparisons", () => {
+    const v = summary.variants[2];
+    expect(protectedFor(v, 2)).toBe(2);
+    expect(protectedFor({ ...v, scores: [...v.scores, score(4, 0.6, 1)] }, 2)).toBe(1);
+    expect(protectedFor({ ...v, scores: [...v.scores, score(4, 0.6, 1), score(5, 0.6, 1)] }, 2)).toBe(0);
+    expect(protectedFor({ ...v, restored: null }, 2)).toBe(0);
+    // With no protection set, it still gets through its first comparison (its changed copy is made then).
+    expect(protectedFor(v, 0)).toBe(1);
+    expect(protectedFor({ ...v, scores: [...v.scores, score(4, 0.6, 1)] }, 0)).toBe(0);
+  });
+
+  it("says where the next new bodies come from until the next round is done", () => {
+    expect(nextParents(summary)).toEqual([2]);
+    expect(nextParentsText(summary)).toEqual({
+      short: "next from body 2",
+      tip: "The search was reverted to body 2: the next round makes at least one changed copy of it, and no new body from any other. After that, round by round, the weaker half is retired and changed copies of the better bodies take their places, as usual.",
+    });
+    expect(nextParents({ ...summary, round: 4 })).toEqual([]);
+    expect(nextParentsText({ ...summary, round: 4 })).toBeNull();
+    // Two bodies reverted to since the last round, the design one of them.
+    const two = summary.variants.map((v) => (v.id === 0 ? { ...v, restored: 3 } : v));
+    expect(nextParentsText({ round: 3, variants: two })!.short).toBe("next from the starting design and body 2");
+    expect(revertedText(summary.variants[2])).toBe("The search was reverted to it after round 3.");
+    expect(revertedText({ restored: 0 })).toBe("The search was reverted to it before the first round was done.");
+    expect(revertedText(summary.variants[5])).toBeNull();
+  });
+
+  it("does not count removed bodies when announcing the first replacements", () => {
+    // Reverted to the design before any round: the bodies it began with are all removed, none retired, none made later.
+    const back = {
+      config: FALLBACK_SEARCH_DEFAULTS,
+      round: 0,
+      variants: [variant({ restored: 0 }), variant({ id: 1, parent: 0, removed: true, retired: 0 }), variant({ id: 2, parent: 0 })],
+    };
+    expect(firstReplacementRound(back)).toBe(3);
   });
 });
 

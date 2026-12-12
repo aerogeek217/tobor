@@ -59,6 +59,8 @@ const detail = (i: SearchInfo, n = 32): SearchDetail => ({
       born: 0,
       changes: id === 0 ? [] : [{ type: "remove" as const, part: 3 }],
       retired: null,
+      removed: false,
+      restored: null,
       generations: 50 * i.round,
       stats: { mass: 1, width: 1, height: 1, power: 1, change: 0 },
       parts: 9,
@@ -90,12 +92,19 @@ function setup(list: SearchInfo[] = []) {
     deleteSearch: async (id: string) => {
       list = list.filter((s) => s.id !== id);
     },
+    revertBody: async (id: string, body: number) => {
+      reverts.push([id, body]);
+      if (refuse) throw new Error(refuse);
+      return details.get(id)!;
+    },
   } as unknown as Backend;
+  const reverts: Array<[string, number]> = [];
+  let refuse: string | null = null;
   const store = createSearchStore();
   const selected: Array<string | null> = [];
   let started = 0;
   const sync = connectSearchSync(store, ws, () => backend, { selectRun: (id) => selected.push(id), onStarted: () => started++ });
-  return { sock, store, sync, details, selected, get fetches() {
+  return { sock, store, sync, details, selected, reverts, refuseWith: (m: string | null) => (refuse = m), get fetches() {
     return fetches;
   }, get started() {
     return started;
@@ -183,6 +192,30 @@ describe("search sync", () => {
     await flush();
     expect(t.store.getState().searches.map((s) => s.id)).toEqual(["s1"]);
     expect(t.store.getState().selected).toBe("s1");
+  });
+
+  it("reverts to a body: shows the search as the server answers, with that body chosen, or says why not", async () => {
+    const stopped = info({ status: "stopped", round: 2, training: null, best: 0 });
+    const t = setup([stopped]);
+    t.details.set("s1", detail(stopped));
+    await t.sync.refresh();
+    t.sync.select("s1");
+    await flush();
+    t.sync.showBody(0);
+    // The server's answer: body 1 lives on, reverted to after round 2, nothing else changed here.
+    const after = detail({ ...stopped, living: 2 });
+    after.summary.variants[1] = { ...after.summary.variants[1], restored: 2 };
+    t.details.set("s1", after);
+    const fetches = t.fetches;
+    expect(await t.sync.revert("s1", 1)).toBeNull();
+    expect(t.reverts).toEqual([["s1", 1]]);
+    expect(t.fetches).toBe(fetches);
+    expect(t.store.getState().detail?.summary.variants[1].restored).toBe(2);
+    expect(t.store.getState().body).toBe(1);
+    expect(t.selected.at(-1)).toBe("s1-body1");
+    t.refuseWith("Stop the body search before reverting it to a body.");
+    expect(await t.sync.revert("s1", 1)).toMatch(/Stop the body search/);
+    expect(t.store.getState().detail?.summary.variants[1].restored).toBe(2);
   });
 
   it("reports a refused start", () => {

@@ -81,4 +81,15 @@ describe("HttpBackend under one robot, one brain", () => {
     expect(calls.map((c) => c[0])).toEqual(["/api/robots/rover", "/api/robots/rover?reset=true", "/api/searches/s1/bodies/4/adopt"]);
     expect(JSON.parse(calls[2][2]!)).toEqual({ name: "Rover body 4" });
   });
+  it("reverts a search to a body with a POST and no request body, and needs the server without one", async () => {
+    const calls: Array<[string, string | undefined, unknown]> = [];
+    const fake = (async (url: string, init?: RequestInit) => {
+      calls.push([url, init?.method, init?.body]);
+      return new Response(JSON.stringify({ info: { id: "s 1" } }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    const d = await new HttpBackend("/api", fake).revertBody("s 1", 6);
+    expect(calls).toEqual([["/api/searches/s%201/bodies/6/revert", "POST", undefined]]);
+    expect(d.info.id).toBe("s 1");
+    await expect(new LocalBackend(new MemStore()).revertBody()).rejects.toThrow(/server/);
+  });
 });

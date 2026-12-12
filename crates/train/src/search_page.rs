@@ -100,7 +100,7 @@ fn tree(out: &mut String, summary: &BodySearchSummary, robots: &BTreeMap<u32, Ro
     if let Some(r) = robots.get(&id) {
         let _ = write!(out, "<div class=\"thumb\">{}</div>", robot_svg(r, 70.0));
     }
-    let kids: Vec<u32> = summary.variants.iter().filter(|c| c.parent == Some(id)).map(|c| c.id).collect();
+    let kids: Vec<u32> = summary.variants.iter().filter(|c| c.parent == Some(id) && !c.removed).map(|c| c.id).collect();
     if !kids.is_empty() {
         out.push_str("<ul>");
         for k in kids {
@@ -154,7 +154,13 @@ ul.tree,ul.tree ul{{list-style:none;padding-left:22px;border-left:1px dashed #cc
     h.push_str("<h2>Best body against the design</h2><table><tr><th>round</th><th>generations</th><th class=\"l\">best</th><th>best score</th><th>design score</th></tr>");
     for r in 1..=summary.round {
         let at = |v: &BodyVariant| v.scores.iter().find(|s| s.round == r).copied();
-        let best = summary.variants.iter().filter_map(|v| at(v).map(|s| (v.id, s))).find(|(_, s)| s.rank == 1);
+        // Removed bodies (a revert) are left out: the best of the others.
+        let best = summary
+            .variants
+            .iter()
+            .filter(|v| !v.removed)
+            .filter_map(|v| at(v).map(|s| (v.id, s)))
+            .min_by_key(|(_, s)| s.rank);
         let d = at(design);
         if let Some((id, s)) = best {
             let _ = write!(
@@ -174,7 +180,7 @@ ul.tree,ul.tree ul{{list-style:none;padding-left:22px;border-left:1px dashed #cc
     h.push_str("</ul>");
 
     h.push_str("<h2>Every body</h2><p>Scores: courses of the validation set, as the share of tries finished times the number of courses (dashed: the design).</p>");
-    for v in &summary.variants {
+    for v in summary.variants.iter().filter(|v| !v.removed) {
         let gone = if v.retired.is_some() { " gone" } else { "" };
         let _ = write!(h, "<div class=\"card{gone}\" id=\"body-{}\"><b>body {}</b>", v.id, v.id);
         match v.parent {

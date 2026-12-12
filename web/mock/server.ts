@@ -50,6 +50,7 @@ import { robotScale } from "../src/model/robot";
 import { acceptWebSocket, type MockSocket } from "./wsServer";
 import { bodyStats, estimateBodyPlan, FALLBACK_BODY_DEFAULTS, MAX_BODY_BUDGET, MAX_BODY_RANGE } from "../src/model/body";
 import { mutate } from "./structure";
+import { madeFrom } from "../src/workspaces/train/searchModel";
 import { tunedRun, type TunedRun } from "./morph";
 import { copyReinforcement, FALLBACK_REINFORCEMENT_DEFAULTS, learnerKind, reinforcementOf, validateReinforcement } from "../src/model/learner";
 import { completionChance, courseDifficulty, episodeOutcome, generateCourse, hash, mirrorCourse, MockMovers, rng, skillAt, synthReplay } from "./sim";
@@ -495,7 +496,8 @@ if (!START_EMPTY) {
 // (mock/structure.ts) take their places, inheriting their parent's training
 // age and level. Body 0 is the robot itself and its run is the robot's brain:
 // a search on a robot with a brain continues that run (same id), one on a
-// robot without a brain makes it.
+// robot without a brain makes it. A stopped search can be reverted to a body
+// (`revertSearch`): the bodies made from it are removed with their runs.
 
 const SEARCH_DEFAULTS: BodySearchConfig = {
   variants: 6,
@@ -619,6 +621,8 @@ function addBody(s: Search, parent: BodyVariant | null, robot: RobotSpec, change
     born: s.summary.round,
     changes,
     retired: null,
+    removed: false,
+    restored: null,
     generations: run.detail.summary.generation,
     stats: bodyStats(robot),
     parts: robot.parts.length,
@@ -630,12 +634,27 @@ function addBody(s: Search, parent: BodyVariant | null, robot: RobotSpec, change
   return v;
 }
 
-const living = (s: Search) => s.summary.variants.filter((v) => v.retired === null);
+const living = (s: Search) => s.summary.variants.filter((v) => v.retired === null && !v.removed);
 
-/** Fill the places up to `variants` with changed copies of better-ranked living bodies. */
-function breed(s: Search, ranked: BodyVariant[]) {
+/**
+ * Fill the places up to `variants` with changed copies of better-ranked
+ * living bodies; `only` (the bodies reverted to since the round before, best
+ * ranked first) are then the only parents, and each gets at least one copy
+ * even when no place is free.
+ */
+function breed(s: Search, ranked: BodyVariant[], only: BodyVariant[] = []) {
   const cfg = s.summary.config;
-  const parents = ranked.length ? ranked.slice(0, Math.max(1, Math.ceil(ranked.length / 2))).filter((v) => v.retired === null) : living(s);
+  const parents = only.length ? only : ranked.length ? ranked.slice(0, Math.max(1, Math.ceil(ranked.length / 2))).filter((v) => v.retired === null) : living(s);
+  // Each body reverted to gets one changed copy, even when no place is free.
+  for (const parent of only) {
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const made = mutate(s.bodies.get(parent.id)!.robot, s.design, cfg, s.rnd);
+      if (made) {
+        addBody(s, parent, made.robot, made.changes);
+        break;
+      }
+    }
+  }
   let guard = 0;
   while (living(s).length < cfg.variants && guard++ < cfg.variants * 4) {
     const parent = parents[Math.floor(s.rnd() * parents.length)];
@@ -645,7 +664,9 @@ function breed(s: Search, ranked: BodyVariant[]) {
 }
 
 function refreshInfo(s: Search) {
-  s.info = { ...s.info, round: s.summary.round, bodies: s.summary.variants.length, living: living(s).length, best: s.summary.round > 0 ? s.summary.best : null };
+  // Removed bodies are no longer part of the search: not counted.
+  const bodies = s.summary.variants.filter((v) => !v.removed).length;
+  s.info = { ...s.info, round: s.summary.round, bodies, living: living(s).length, best: s.summary.round > 0 ? s.summary.best : null };
 }
 
 /** Step 2 to 4 of a round: compare, retire, breed. */
@@ -662,18 +683,72 @@ function compare(s: Search) {
   scored.forEach((x, i) => {
     x.v.scores.push({ round, generations: x.g, score: x.score, rank: i + 1 });
     x.v.generations = x.g;
-    if (i >= keep && x.v.id !== 0 && x.v.scores.length > cfg.grace) x.v.retired = round;
+    // A body reverted to is protected as a new one: only its comparisons since then count.
+    const counted = x.v.scores.filter((c) => c.round > (x.v.restored ?? 0)).length;
+    if (i >= keep && x.v.id !== 0 && counted > (x.v.restored !== null ? Math.max(cfg.grace, 1) : cfg.grace)) x.v.retired = round;
   });
   s.summary.round = round;
   s.summary.best = scored[0].v.id;
   const design = scored.find((x) => x.v.id === 0);
   s.info = { ...s.info, best_completion: scored[0].score.completion, design_completion: design ? design.score.completion : null };
-  breed(s, scored.map((x) => x.v));
+  // The first breed step after a revert makes its new bodies from the bodies reverted to only.
+  const reverted = scored.map((x) => x.v).filter((v) => v.retired === null && v.restored !== null && v.restored === round - 1);
+  breed(s, scored.map((x) => x.v), reverted);
   refreshInfo(s);
   s.queue = [];
   // The round limit (`stop_at_round`): stop by itself once that round is compared.
   if (s.info.stop_at_round !== null && s.summary.round >= s.info.stop_at_round) s.info = { ...s.info, status: "stopped", training: null };
   broadcastSearch(s);
+}
+
+/**
+ * Revert a stopped search to body `id` (search.rs, "Reverting to a body"):
+ * every body made from it is removed with its run, keeping only its place in
+ * `variants`; it lives again if it was retired; `restored` is the rounds done,
+ * so its protection counts from here and the next breed step makes its new
+ * bodies from it; `best` becomes the best living body of the latest
+ * comparison still in the search. Returns an error message when refused.
+ */
+function revertSearch(s: Search, id: number): string | null {
+  if (s.info.status !== "stopped") return "Stop the body search before reverting it to a body.";
+  const v = s.summary.variants.find((x) => x.id === id);
+  if (!v) return `No body ${id} in this search.`;
+  if (v.removed) return `Body ${id} was removed from this search.`;
+  const gone = madeFrom(s.summary.variants, id);
+  if (v.retired === null && !gone.length) return `Body ${id} lives and nothing was made from it: there is nothing to take back.`;
+  const round = s.summary.round;
+  for (const g of gone) {
+    const x = s.summary.variants[g];
+    x.removed = true;
+    if (x.retired === null) x.retired = round;
+    const b = s.bodies.get(g);
+    if (b) runs.delete(b.runId);
+    s.bodies.delete(g);
+  }
+  v.retired = null;
+  v.restored = round;
+  // A round half trained carries on without the removed bodies; the body reverted to trains in it too.
+  if (s.queue.length) {
+    s.queue = s.queue.filter((b) => !gone.includes(b));
+    if (!s.queue.includes(id)) s.queue.push(id);
+  }
+  // The best: the best-ranked living body of the latest comparison still in the search.
+  let best: { id: number; rank: number; round: number } | null = null;
+  for (let r = round; r >= 1 && best === null; r--) {
+    for (const x of living(s)) {
+      const sc = x.scores.find((c) => c.round === r);
+      if (sc && (best === null || sc.rank < best.rank)) best = { id: x.id, rank: sc.rank, round: r };
+    }
+  }
+  s.summary.best = best ? best.id : 0;
+  if (best) {
+    const at = best.round;
+    const n = (vid: number) => s.summary.variants[vid].scores.find((c) => c.round === at)?.score.completion ?? null;
+    s.info = { ...s.info, best_completion: n(best.id), design_completion: n(0) };
+  }
+  refreshInfo(s);
+  broadcastSearch(s);
+  return null;
 }
 
 function setBodyStatus(s: Search, body: number, status: RunSummary["status"]) {
@@ -1283,6 +1358,14 @@ const server = createServer((req, res) => {
             broadcast({ type: "run_update", run: copy.summary });
             json(res, 200, { robot, run: copy.summary } satisfies AdoptResponse);
           });
+        }
+        if (parts[3] === "bodies" && parts[5] === "revert") {
+          if (method !== "POST") return json(res, 405, { message: "method not allowed", issues: [] });
+          const body = Number(parts[4]);
+          if (!Number.isInteger(body) || !s.summary.variants[body]) return json(res, 404, { message: `No body ${parts[4]} in this search.`, issues: [] });
+          const refused = revertSearch(s, body);
+          if (refused) return json(res, 409, { message: refused, issues: [] });
+          return json(res, 200, searchDetail(s));
         }
         if (method === "DELETE") {
           if (s.info.status !== "stopped") return json(res, 409, { message: "Stop the body search before deleting it.", issues: [] });

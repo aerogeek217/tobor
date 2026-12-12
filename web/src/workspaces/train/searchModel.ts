@@ -2,10 +2,12 @@
 // which runs can be a robot's brain, the lead of the best body over the
 // starting design in courses, the round by round series, the family tree's
 // layout, a body's progress through the round, the words for each change,
+// reverting to a body (which bodies go, whether it is offered, the question),
 // and the search settings' defaults and checks. The contract
 // is crates/model/src/search.rs.
 import type { BodySearchConfig, BodySearchSummary, BodyVariant, RunSummary, SearchInfo, StructureChange, StructureChanges } from "../../api/types";
 import { LIMITS } from "../../api/types";
+import type { Question } from "../../state/ask";
 import { MAX_BODY_BUDGET } from "../../model/body";
 import { MAX_EVAL_TRIES } from "./tries";
 
@@ -161,14 +163,19 @@ export interface RoundPoint {
   designCourses: number;
 }
 
-/** The best body against the starting design, round by round, from the comparisons. */
+/**
+ * The best body against the starting design, round by round, from the
+ * comparisons. Removed bodies are left out: a round whose best body was
+ * removed shows the best of those still in the search.
+ */
 export function roundSeries(summary: BodySearchSummary): RoundPoint[] {
   const design = summary.variants.find((v) => v.id === 0);
   const out: RoundPoint[] = [];
+  const kept = inSearch(summary.variants);
   for (let r = 1; r <= summary.round; r++) {
     const d = design?.scores.find((s) => s.round === r);
     let best: { id: number; score: BodyVariant["scores"][number] } | null = null;
-    for (const v of summary.variants) {
+    for (const v of kept) {
       const s = v.scores.find((x) => x.round === r);
       if (s && (best === null || s.rank < best.score.rank)) best = { id: v.id, score: s };
     }
@@ -184,10 +191,17 @@ export function latestScore(v: BodyVariant): BodyVariant["scores"][number] | nul
   return v.scores.length ? v.scores[v.scores.length - 1] : null;
 }
 
-/** Comparisons left during which a living body cannot be retired. */
-export function protectedFor(v: BodyVariant, grace: number): number {
+/**
+ * Comparisons left during which a living body cannot be retired. A body the
+ * search was reverted to counts only its comparisons after that moment, as a
+ * new body does.
+ */
+export function protectedFor(v: Pick<BodyVariant, "id" | "retired" | "restored" | "scores">, grace: number): number {
   if (v.id === 0 || v.retired !== null) return 0;
-  return Math.max(0, grace - v.scores.length);
+  const since = v.restored ?? 0;
+  // A body reverted to gets through the first comparison after it, whatever `grace` is.
+  const allowed = v.restored !== null ? Math.max(grace, 1) : grace;
+  return Math.max(0, allowed - v.scores.filter((s) => s.round > since).length);
 }
 
 /** Living or retired, in words: "living", "retired in round 3", "never retired (the design)". */
@@ -225,9 +239,11 @@ export interface FamilyTreeLayout {
  * still live are drawn: the living bodies, the body on screen (`keep`) and
  * the bodies they came from; each body then counts the retired ones made
  * from it that are left out. So the tree is about as tall as the number of
- * living bodies however long the search has run.
+ * living bodies however long the search has run. Removed bodies are never
+ * drawn nor counted: they are no longer part of the search.
  */
-export function familyTree(variants: ReadonlyArray<Pick<BodyVariant, "id" | "parent" | "retired">>, opts: { all: boolean; keep?: number | null }): FamilyTreeLayout {
+export function familyTree(all: ReadonlyArray<Pick<BodyVariant, "id" | "parent" | "retired"> & { removed?: boolean }>, opts: { all: boolean; keep?: number | null }): FamilyTreeLayout {
+  const variants = inSearch(all);
   const byId = new Map(variants.map((v) => [v.id, v]));
   // A body whose parent is unknown hangs from nothing: it is drawn as a root.
   const parentOf = (id: number): number | null => {
@@ -281,7 +297,7 @@ export function familyTree(variants: ReadonlyArray<Pick<BodyVariant, "id" | "par
  * retired or made after the start (the tree shows it then).
  */
 export function firstReplacementRound(summary: Pick<BodySearchSummary, "config" | "round" | "variants">): number | null {
-  if (summary.variants.some((v) => v.retired !== null || v.born > 0)) return null;
+  if (inSearch(summary.variants).some((v) => v.retired !== null || v.born > 0)) return null;
   const round = summary.config.grace + 1;
   return summary.round < round ? round : null;
 }
@@ -311,6 +327,114 @@ export function lineage(variants: Array<Pick<BodyVariant, "id" | "parent">>, id:
     cur = byId.get(cur)!.parent;
   }
   return out;
+}
+
+// ---------------------------------------------------------------- reverting to a body
+
+/**
+ * The bodies still part of the search: every body but the removed ones (a
+ * removed body keeps its place in `variants`, its id, and nothing else).
+ */
+export function inSearch<T extends { removed?: boolean }>(variants: readonly T[]): T[] {
+  return variants.filter((v) => !v.removed);
+}
+
+/** The bodies made from `id`, directly or through other bodies, still in the search, by id. */
+export function madeFrom(variants: ReadonlyArray<Pick<BodyVariant, "id" | "parent"> & { removed?: boolean }>, id: number): number[] {
+  const kept = inSearch(variants);
+  const out = new Set<number>();
+  // Bodies are made after their parents, so one pass in id order would do; looping until nothing is added also takes any order.
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const v of kept) {
+      if (v.id === id || out.has(v.id) || v.parent === null) continue;
+      if (v.parent === id || out.has(v.parent)) {
+        out.add(v.id);
+        grew = true;
+      }
+    }
+  }
+  return [...out].sort((a, b) => a - b);
+}
+
+/**
+ * Whether "Revert to this body" is offered. Not shown (`shown` false, `why`
+ * says why) for a removed body, and for a living body with nothing made from
+ * it: there is nothing to take back. Shown but not usable while the search
+ * trains or is paused (`why` is its tooltip then); null `why` when it can be
+ * used.
+ */
+export function revertOffer(v: Pick<BodyVariant, "id" | "retired" | "removed">, variants: ReadonlyArray<Pick<BodyVariant, "id" | "parent" | "removed">>, status: SearchInfo["status"]): { shown: boolean; why: string | null } {
+  if (v.removed) return { shown: false, why: "It was removed from the search." };
+  if (v.retired === null && madeFrom(variants, v.id).length === 0) return { shown: false, why: "It lives and nothing was made from it: there is nothing to take back." };
+  if (status !== "stopped") return { shown: true, why: `Stop the body search first: then it can revert to ${bodyNameLower(v.id)}.` };
+  return { shown: true, why: null };
+}
+
+/** The tooltip of "Revert to this body" when it can be used. */
+export function revertTip(v: Pick<BodyVariant, "id" | "retired">, variants: ReadonlyArray<Pick<BodyVariant, "id" | "parent" | "removed">>): string {
+  const n = madeFrom(variants, v.id).length;
+  const going = n === 0 ? "" : ` ${n === 1 ? "The body made from it is" : `The ${n} bodies made from it are`} deleted with ${n === 1 ? "its brain" : "their brains"}.`;
+  const back = v.retired !== null ? " It lives again with the brain it had when it was retired." : "";
+  return `Take the search back to ${bodyNameLower(v.id)}.${going}${back} The next new bodies are made from it.`;
+}
+
+/** Bodies the question names one by one; more are only counted. */
+const NAMED_AT_MOST = 5;
+
+/** "Body 9", "Body 9 and Body 10", "Body 9, Body 10 and Body 13". */
+function andList(words: string[]): string {
+  return words.length <= 1 ? (words[0] ?? "") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
+}
+
+/**
+ * The question before reverting to a body: which bodies are deleted (named
+ * when they are few), that a retired body lives again with its brain, that
+ * the next new bodies are made from it, and that it cannot be undone.
+ */
+export function revertQuestion(v: Pick<BodyVariant, "id" | "retired">, variants: ReadonlyArray<Pick<BodyVariant, "id" | "parent" | "removed">>): Question {
+  const gone = madeFrom(variants, v.id);
+  const n = gone.length;
+  const lines: string[] = [];
+  if (n === 1) lines.push(`${bodyName(gone[0])}, made from it, is deleted with its brain.`);
+  else if (n > 1 && n <= NAMED_AT_MOST) lines.push(`The ${n} bodies made from it are deleted with their brains: ${andList(gone.map(bodyName))}.`);
+  else if (n > NAMED_AT_MOST) lines.push(`The ${n} bodies made from it are deleted with their brains.`);
+  if (v.retired !== null) lines.push(`${bodyName(v.id)} lives again with the brain it had when it was retired in round ${v.retired}.`);
+  lines.push("The next new bodies are made from it. This cannot be undone.");
+  return {
+    title: `Revert to ${v.id === 0 ? "the starting design" : bodyName(v.id)}?`,
+    lines,
+    choices: [{ key: "revert", label: "Revert", tone: "danger" }],
+  };
+}
+
+/**
+ * The living bodies the search was reverted to since the last round it
+ * completed: the next breed step makes its new bodies from these only.
+ * Empty in every other case.
+ */
+export function nextParents(summary: Pick<BodySearchSummary, "round" | "variants">): number[] {
+  return inSearch(summary.variants)
+    .filter((v) => v.retired === null && v.restored !== null && v.restored === summary.round)
+    .map((v) => v.id);
+}
+
+/** Step 3 of the round after a revert: "next from body 6", with the rest for its tooltip; null when nothing was reverted to. */
+export function nextParentsText(summary: Pick<BodySearchSummary, "round" | "variants">): { short: string; tip: string } | null {
+  const ids = nextParents(summary);
+  if (!ids.length) return null;
+  const names = andList(ids.map(bodyNameLower));
+  const it = ids.length === 1 ? "it" : "each";
+  return {
+    short: `next from ${names}`,
+    tip: `The search was reverted to ${names}: the next round makes at least one changed copy of ${it}, and no new body from any other. After that, round by round, the weaker half is retired and changed copies of the better bodies take their places, as usual.`,
+  };
+}
+
+/** A body's own line after the search was reverted to it: "The search was reverted to it after round 6."; null if it never was. */
+export function revertedText(v: Pick<BodyVariant, "restored">): string | null {
+  if (v.restored === null) return null;
+  return `The search was reverted to it ${v.restored === 0 ? "before the first round was done" : `after round ${v.restored}`}.`;
 }
 
 // ---------------------------------------------------------------- settings

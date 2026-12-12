@@ -35,6 +35,12 @@
 //!   changed) goes: changed bodies, the folder (marker and all), body 0's
 //!   run last, so an interruption leaves at worst the brain as an ordinary
 //!   run.
+//! - A revert ([`SearchManager::revert`]) writes `state.json` first: that
+//!   is the moment it happens. Then the record drops the removed bodies,
+//!   then their runs are deleted. Start-up finishes a revert cut short
+//!   ([`clear_removed`]): `state.json` marking a body removed is the
+//!   evidence, and only a run that names that body of that search is
+//!   deleted. Cut short before `state.json`, nothing has changed.
 //! - Anything else that looks wrong is repaired without deleting: a body 0
 //!   run listed in a record without a marker that has lost its reference
 //!   gets it back; a changed body's run that names a search with no folder
@@ -75,11 +81,12 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, OpError> + Se
 }
 
 /// The search's place in its round summary: best body, its score and the
-/// design's at the latest comparison, bodies made and living.
+/// design's at the latest comparison, bodies made and living. Removed
+/// bodies (a revert) are not counted.
 pub(crate) fn fill_info(info: &mut SearchInfo, summary: &BodySearchSummary) {
     info.round = summary.round;
-    info.bodies = summary.variants.len() as u32;
-    info.living = summary.variants.iter().filter(|v| v.retired.is_none()).count() as u32;
+    info.bodies = summary.variants.iter().filter(|v| !v.removed).count() as u32;
+    info.living = summary.variants.iter().filter(|v| v.retired.is_none() && !v.removed).count() as u32;
     // The size of the test, from a comparison when there is one.
     if let Some(n) = summary.variants.iter().flat_map(|v| v.scores.iter()).map(|s| s.score.n).find(|n| *n > 0) {
         info.courses = n;
@@ -200,9 +207,12 @@ impl SearchManager {
     ///   run is left on disk and counted in the log.
     /// - A search that was not stopped cleanly is rolled back to its last
     ///   consistent state (`state.json`) and marked stopped; see [`storage`].
+    /// - Bodies `state.json` marks removed (a revert cut short after it
+    ///   wrote `state.json`) leave the record, and their runs that name them
+    ///   are deleted ([`clear_removed`]).
     /// - Bodies `state.json` knows whose runs exist but the record does not
     ///   list (a death between the two writes at the end of a round) are put
-    ///   back into the record.
+    ///   back into the record. Removed bodies are not.
     pub fn open(
         searches_dir: PathBuf,
         runs: Arc<RunManager>,
@@ -309,9 +319,11 @@ impl SearchManager {
             Some(s) if s.id == id => lock(&s.info).clone(),
             _ => meta.info.clone(),
         };
+        let removed = |v: u32| state.summary().variants.get(v as usize).is_some_and(|v| v.removed);
         let bodies = state
             .robots()
             .iter()
+            .filter(|r| !removed(r.variant))
             .filter_map(|r| {
                 Some(SearchBody {
                     variant: r.variant,
@@ -581,6 +593,83 @@ impl SearchManager {
         })
         .await?;
         self.launch(s, dir, meta)
+    }
+
+    /// Takes stopped search `id` back to body `variant` (see "Reverting to a
+    /// body" in `tobor_model::search`) and returns the search as it now is.
+    /// A retired body comes back from the checkpoint of its own run at the
+    /// generation it was retired at (written when its training for that
+    /// round ended). Order of writes (see the module docs): `state.json`,
+    /// then the record without the removed bodies, then their runs go
+    /// ([`clear_removed`], which start-up repeats if this is cut short).
+    /// Body `variant`'s own run is left as it is and goes on when the
+    /// search is resumed.
+    pub async fn revert(self: &Arc<Self>, id: &str, variant: u32) -> Result<SearchDetail, RevertError> {
+        let _l = self.runs.lifecycle().await;
+        if self.is_active(id) {
+            return Err(RevertError::Active(OpError::new(format!(
+                "Body search {id} is running or paused; stop it before you revert it to a body."
+            ))));
+        }
+        let dir = self.known_dir(id).map_err(RevertError::Unknown)?;
+        if dir.is_discarding() {
+            return Err(RevertError::Refused(OpError::new(format!(
+                "Body search {id} was being discarded when that stopped with an error. Discard it again."
+            ))));
+        }
+        let me = self.clone();
+        let runs = self.runs.clone();
+        let library = self.library.clone();
+        let d = dir;
+        let search_id = id.to_string();
+        tokio::task::spawn_blocking(move || -> Result<SearchDetail, RevertError> {
+            let refused = |e: OpError| RevertError::Refused(e);
+            let meta = d.read_meta().map_err(|e| refused(e.into()))?;
+            let state = d.read_state().map_err(|e| refused(e.into()))?;
+            let Some(v) = state.summary().variants.get(variant as usize).cloned() else {
+                return Err(RevertError::Unknown(OpError::new(format!(
+                    "Body search {search_id} has no body {variant}."
+                ))));
+            };
+            let courses = library.courses.list().map_err(|e| refused(e.into()))?;
+            let mut s = Search::restore(state, courses, DEFAULT_MUTATE).map_err(|e| refused(train_error(e)))?;
+            // A retired body's saved brain: the checkpoint its run has at
+            // the generation it was retired at.
+            let revived = if v.retired.is_some() && !v.removed {
+                let cp = match meta.run_of(variant).filter(|r| check_id(r)) {
+                    Some(run) => RunDir::new(&runs.runs_dir, run)
+                        .read_checkpoint(v.generations)
+                        .map_err(|e| refused(e.into()))?,
+                    None => None,
+                };
+                Some(cp.ok_or_else(|| {
+                    refused(OpError::new(format!(
+                        "Body {variant} has no saved brain from when it was retired, so the search cannot go back to it."
+                    )))
+                })?)
+            } else {
+                None
+            };
+            let removed = s.revert(variant, revived).map_err(|e| refused(train_error(e)))?;
+            // From here the revert has happened.
+            d.write_state(&s.checkpoint()).map_err(|e| refused(e.into()))?;
+            eprintln!(
+                "tobor-server: body search {search_id}: reverted to body {variant}, removing bodies {removed:?}"
+            );
+            if let Err(e) = clear_removed(&runs, &d) {
+                eprintln!(
+                    "tobor-server: body search {search_id}: cannot finish the revert ({e}); it is finished at the next start"
+                );
+            }
+            let detail = me
+                .detail(&search_id)
+                .map_err(|e| refused(e.into()))?
+                .ok_or_else(|| RevertError::Unknown(OpError::new(format!("No body search with id \"{search_id}\"."))))?;
+            me.send(detail.info.clone());
+            Ok(detail)
+        })
+        .await
+        .unwrap_or_else(|e| Err(RevertError::Refused(OpError::new(format!("Internal error: {e}")))))
     }
 
     /// Pauses (`pause = true`) or unpauses the active search.
@@ -875,6 +964,18 @@ impl SearchManager {
     }
 }
 
+/// Why [`SearchManager::revert`] refused.
+#[derive(Debug)]
+pub enum RevertError {
+    /// No such search, or no such body in it.
+    Unknown(OpError),
+    /// The search is running or paused.
+    Active(OpError),
+    /// Anything else: a body that cannot be reverted to (the engine's
+    /// reason), or storage.
+    Refused(OpError),
+}
+
 /// A library id for a new robot named `name`: its letters and digits
 /// (lower case, `-` between words), else `robot`, with `-2`, `-3`, …
 /// appended if taken.
@@ -919,6 +1020,7 @@ fn open_one(runs: &RunManager, d: &SearchDir, id: &str) -> io::Result<()> {
     }
     restore_body0_ref(runs, d)?;
     recover(runs, d)?;
+    clear_removed(runs, d)?;
     relist_bodies(runs, d)
 }
 
@@ -1094,7 +1196,9 @@ pub(crate) fn relist_bodies(runs: &RunManager, d: &SearchDir) -> io::Result<()> 
     };
     let mut added = Vec::new();
     for r in state.robots() {
-        if meta.run_of(r.variant).is_some() {
+        // A removed body (a revert) has no run and is not listed.
+        let removed = state.summary().variants.get(r.variant as usize).is_some_and(|v| v.removed);
+        if removed || meta.run_of(r.variant).is_some() {
             continue;
         }
         // A changed body's run is made under this id (`Search` names its
@@ -1133,6 +1237,75 @@ pub(crate) fn relist_bodies(runs: &RunManager, d: &SearchDir) -> io::Result<()> 
     meta.bodies.sort_by_key(|b| b.variant);
     fill_info(&mut meta.info, state.summary());
     d.write_meta(&meta)
+}
+
+/// The end of a revert, and start-up (a revert cut short, see the module
+/// docs): bodies `state.json` marks removed leave the record (with `info`
+/// brought up to date), then their runs are deleted. Only a run that names
+/// the removed body of this search is deleted: `state.json` saying the
+/// body is removed is the evidence, and ids are never reused. A run that
+/// names anything else is left as it is and logged. Body 0 is never
+/// removed; a state that says otherwise is logged and its run kept
+/// (blocking).
+pub(crate) fn clear_removed(runs: &RunManager, d: &SearchDir) -> io::Result<()> {
+    let mut meta = match d.read_meta() {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let state = match d.read_state() {
+        Ok(s) => s,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let summary = state.summary();
+    if !summary.variants.iter().any(|v| v.removed || v.restored.is_some()) {
+        return Ok(());
+    }
+    let id = meta.info.id.clone();
+    let removed: Vec<u32> = summary.variants.iter().filter(|v| v.removed).map(|v| v.id).collect();
+    if removed.contains(&0) {
+        eprintln!("tobor-server: body search {id}: its state says body 0 was removed; its run is kept");
+    }
+    let removed: Vec<u32> = removed.into_iter().filter(|v| *v != 0).collect();
+    // Where each removed body's run may be: its record entry, and the id a
+    // changed body's run is made under.
+    let mut places: Vec<(u32, String)> = Vec::new();
+    for &v in &removed {
+        let usual = body_run_id(&id, v);
+        if let Some(r) = meta.run_of(v).filter(|r| *r != usual) {
+            places.push((v, r.to_string()));
+        }
+        places.push((v, usual));
+    }
+    // The record first: it never lists a body whose run is gone.
+    let mut new = meta.clone();
+    new.bodies.retain(|b| !removed.contains(&b.variant));
+    fill_info(&mut new.info, summary);
+    if new != meta {
+        d.write_meta(&new)?;
+        meta = new;
+    }
+    for (v, run) in places {
+        let rd = RunDir::new(&runs.runs_dir, &run);
+        if !check_id(&run) || !rd.dir.is_dir() {
+            continue;
+        }
+        let mine = SearchRef {
+            search: meta.info.id.clone(),
+            body: v,
+        };
+        match rd.read_meta() {
+            Ok(m) if m.summary.search.as_ref() == Some(&mine) => {
+                eprintln!("tobor-server: body search {id}: deleting run {run} of removed body {v}");
+                rd.delete()?;
+            }
+            _ => eprintln!(
+                "tobor-server: body search {id}: run {run} was body {v}'s, which was removed, but does not name it; it is left as it is"
+            ),
+        }
+    }
+    Ok(())
 }
 
 /// Start-up, and a search whose thread failed: a search whose record does

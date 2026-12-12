@@ -61,7 +61,11 @@ starts: every extra brain or search gets a robot of its own, named like
    without one it makes the brain. While the search lasts the brain trains only
    as part of it: "Train more", Pause and Stop act on the search. "Proportions
    only" limits the search to resizing parts. "Save as" on a changed body makes
-   it a new robot that arrives with its brain. "Discard" ends a stopped search:
+   it a new robot that arrives with its brain. "Revert to this body", on a
+   body of a stopped search, takes the search back to it: every body made
+   from it is deleted, a retired body lives again with the brain it had, and
+   the next round makes at least one changed copy of it and no new body from
+   any other. "Discard" ends a stopped search:
    the changed bodies go, the robot keeps its brain as the search trained it,
    and robots saved from it stay. "Reset brain" deletes the brain and the
    search with it.

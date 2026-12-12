@@ -4,7 +4,8 @@
 // tree is moved by dragging and zoomed with the wheel), the
 // chosen body's attempts in the usual arena, "best body against the starting
 // design" round by round, and the chosen body's details with "Save as" for a
-// changed body. The starting
+// changed body and "Revert to this body" on a stopped search (the bodies
+// made from it go, and the search carries on from it). The starting
 // design is the robot itself and its brain the robot's brain. A body is an
 // ordinary run, so the panels of any brain show it too (TrainViews.tsx).
 // "Discard" ends a stopped search: the changed bodies go, the robot keeps its
@@ -39,10 +40,16 @@ import {
   familyTree,
   firstReplacementRound,
   inCourses,
+  inSearch,
   latestScore,
   lifeText,
   lineage,
+  nextParentsText,
   protectedFor,
+  revertOffer,
+  revertQuestion,
+  revertTip,
+  revertedText,
   roundProgress,
   roundSeries,
   roundStep,
@@ -123,7 +130,9 @@ function SearchControls({ s, c, onError }: { s: SearchInfo; c: TrainingControls;
 
   const discard = async (d: SearchDetail) => {
     const brainGens = brainOf(s.robot_id, runs)?.generation ?? d.summary.variants.find((v) => v.id === 0)?.generations ?? 0;
-    if ((await ask(discardQuestion(s.robot_name, Math.max(0, s.bodies - 1), brainGens))) !== "discard") return;
+    // The changed bodies still in the search (removed ones went already).
+    const changed = inSearch(d.summary.variants).length - 1;
+    if ((await ask(discardQuestion(s.robot_name, Math.max(0, changed), brainGens))) !== "discard") return;
     setDiscarding(true);
     onError(null);
     const e = await getSearchSync().deleteSearch(s.id);
@@ -214,9 +223,15 @@ function RoundSteps({ detail, s, all }: { detail: SearchDetail; s: SearchInfo; a
   const training = useSteadyTraining(s);
   const summary = detail.summary;
   const { stage_generations: stage, tries, grace } = summary.config;
-  const living = summary.variants.filter((v) => v.retired === null).map((v) => v.id);
+  // Removed bodies are no longer part of the search: not counted, not drawn.
+  const kept = inSearch(summary.variants);
+  const living = kept.filter((v) => v.retired === null).map((v) => v.id);
   const n = searchSetSize(summary);
   const first = firstReplacementRound(summary);
+  // Just reverted to a body: the next new bodies are made from it, said here once.
+  const next = nextParentsText(summary);
+  const protect = `A new body cannot be retired in its first ${grace === 1 ? "comparison" : `${grace} comparisons`}, and the starting design never is.`;
+  const replaceTip = next ? `${next.tip} ${protect}` : `The weaker half is retired, and changed copies of the better bodies take their places: one change each (two when a mirror pair changes together), starting with the parent's brain. ${protect} Then the next round begins.`;
   const at = roundStep(s, training);
   const place = training !== null ? living.indexOf(training) + 1 : 0;
   const cls = (step: "train" | "compare") => (at === step ? ` now ${s.status}` : "");
@@ -240,16 +255,16 @@ function RoundSteps({ detail, s, all }: { detail: SearchDetail; s: SearchInfo; a
       <span className="round-arrow" aria-hidden>
         ›
       </span>
-      <Tip text={`The weaker half is retired, and changed copies of the better bodies take their places: one change each (two when a mirror pair changes together), starting with the parent's brain. A new body cannot be retired in its first ${grace === 1 ? "comparison" : `${grace} comparisons`}, and the starting design never is. Then the next round begins.`}>
+      <Tip text={replaceTip}>
         <span className="round-step" tabIndex={0}>
           <b>3 Replace</b>
-          {first !== null ? `first after round ${first}` : "weaker out, changed copies in"}
+          {next ? next.short : first !== null ? `first after round ${first}` : "weaker out, changed copies in"}
         </span>
       </Tip>
       <span className="round-count mono">
-        {detail.info.living} living · {summary.variants.length} made
+        {living.length} living · {kept.length} made
       </span>
-      {summary.variants.some((v) => v.retired !== null) && (
+      {kept.some((v) => v.retired !== null) && (
         <Tip text={'Draw every body the search has made, the retired ones too. Off: only the lines that still live; "+3" on a body counts retired bodies made from it that are not drawn.'}>
           <button className={`chip-toggle${all ? " on" : ""}`} aria-pressed={all} onClick={() => usePanels.getState().setOpen(TREE_ALL, !all)}>
             retired
@@ -691,9 +706,12 @@ export function SearchBodySection({ detail, id }: { detail: SearchDetail; id: nu
   const body = detail.bodies.find((b) => b.variant === id);
   const design = detail.summary.variants.find((x) => x.id === 0);
   const n = searchSetSize(detail.summary);
-  if (!v || !body) return null;
+  // A removed body is no longer part of the search (it has no run either).
+  if (!v || !body || v.removed) return null;
   const grace = protectedFor(v, detail.summary.config.grace);
+  // The bodies a living body came from are never removed: a body made from a removed one is removed too.
   const line = lineage(detail.summary.variants, id);
+  const reverted = revertedText(v);
   return (
     <Panel
       id="search.body"
@@ -718,6 +736,11 @@ export function SearchBodySection({ detail, id }: { detail: SearchDetail; id: nu
       {line.length > 2 && (
         <p className="note" style={{ margin: "2px 0 0" }}>
           Line: {line.map(bodyNameLower).join(" › ")}
+        </p>
+      )}
+      {reverted && (
+        <p className="note" style={{ margin: "2px 0 0" }}>
+          {reverted}
         </p>
       )}
       {v.parent !== null && (
@@ -763,17 +786,50 @@ export function SearchBodySection({ detail, id }: { detail: SearchDetail; id: nu
           </p>
         )}
       </div>
-      <SaveBody detail={detail} id={id} />
+      <SaveBody detail={detail} id={id} beside={<RevertBody detail={detail} v={v} />} />
     </Panel>
+  );
+}
+
+/**
+ * "Revert to this body": every body made from it is deleted, a retired body
+ * lives again, and the next new bodies are made from it. Offered for a body
+ * that is retired or has bodies made from it, usable once the search is
+ * stopped (`revertOffer`); asks first, then shows the search as the server
+ * answers and fetches the runs again so the deleted bodies' runs go.
+ */
+function RevertBody({ detail, v }: { detail: SearchDetail; v: BodyVariant }) {
+  const ready = useApp(selectServerReady);
+  const toast = useApp((x) => x.toast);
+  const live = useSearch((x) => x.searches.find((s) => s.id === detail.info.id)) ?? detail.info;
+  const [busy, setBusy] = useState(false);
+  const variants = detail.summary.variants;
+  const offer = revertOffer(v, variants, live.status);
+  if (!offer.shown) return null;
+  const revert = async () => {
+    if ((await ask(revertQuestion(v, variants))) !== "revert") return;
+    setBusy(true);
+    const e = await getSearchSync().revert(detail.info.id, v.id);
+    setBusy(false);
+    if (e) toast(e, "error");
+    else void refreshTraining();
+  };
+  return (
+    <Tip text={offer.why ?? revertTip(v, variants)}>
+      <button type="button" className="btn small danger-btn" disabled={!ready || busy || offer.why !== null} onClick={() => void revert()}>
+        {Icon.undo} {busy ? "Reverting…" : "Revert to this body"}
+      </button>
+    </Tip>
   );
 }
 
 /**
  * "Save as" on a changed body: a new library robot with this body and its
  * brain. The starting design has none: it is the robot, and its brain is the
- * robot's brain already.
+ * robot's brain already. `beside` (Revert) sits beside its button, or alone
+ * for the starting design.
  */
-function SaveBody({ detail, id }: { detail: SearchDetail; id: number }) {
+function SaveBody({ detail, id, beside }: { detail: SearchDetail; id: number; beside?: React.ReactNode }) {
   const ready = useApp(selectServerReady);
   const toast = useApp((x) => x.toast);
   const [asking, setAsking] = useState(false);
@@ -788,7 +844,7 @@ function SaveBody({ detail, id }: { detail: SearchDetail; id: number }) {
     setErr(null);
     setName(`${detail.design.name} body ${id}`);
   }, [id, detail.design.name]);
-  if (id === 0) return null;
+  if (id === 0) return beside ? <div className="btn-row" style={{ marginTop: 10 }}>{beside}</div> : null;
   const save = async () => {
     setBusy(true);
     setErr(null);
@@ -809,11 +865,14 @@ function SaveBody({ detail, id }: { detail: SearchDetail; id: number }) {
   return (
     <div style={{ marginTop: 10 }}>
       {!asking ? (
-        <Tip text={`Saves this body as a new robot in the library, with its brain and all its training so far. The robot it was bred from is not changed.${behind}`}>
-          <button className="btn small primary block" disabled={!ready} onClick={() => setAsking(true)}>
-            Save as…
-          </button>
-        </Tip>
+        <div className="btn-row" style={{ marginTop: 0 }}>
+          <Tip text={`Saves this body as a new robot in the library, with its brain and all its training so far. The robot it was bred from is not changed.${behind}`}>
+            <button className="btn small primary" style={{ flex: 1, justifyContent: "center" }} disabled={!ready} onClick={() => setAsking(true)}>
+              Save as…
+            </button>
+          </Tip>
+          {beside}
+        </div>
       ) : (
         <div className="field">
           <span className="label">name of the new robot</span>

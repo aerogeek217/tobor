@@ -306,6 +306,31 @@ export function connectSearchSync(store: SearchStore, t: SyncTransport, getBacke
       if (!b) throw new Error("No backend.");
       return b.adoptBody(id, body, name);
     },
+    /**
+     * "Revert to this body" on a stopped search: the bodies made from it go,
+     * and the search carries on from it. The answer is the search as it now
+     * is, shown at once with that body chosen. Null when done, else an error
+     * message. (The runs of the bodies that went are dropped by fetching the
+     * runs again: `refreshTraining`.)
+     */
+    async revert(id: string, body: number): Promise<string | null> {
+      const b = getBackend();
+      if (!b) return "No backend.";
+      let d: SearchDetail;
+      try {
+        d = await b.revertBody(id, body);
+      } catch (e) {
+        return (e as Error).message;
+      }
+      set({ searches: upsertSearch(get().searches, d.info) });
+      if (get().selected !== id) return null;
+      // A detail still being fetched is older than this answer: it is not shown.
+      detailSeq++;
+      learnSize(d);
+      set({ detail: d, detailLoading: false, detailError: null });
+      if (get().body !== body) showBody(body, false);
+      return null;
+    },
     dispose() {
       if (reloadTimer) clearTimeout(reloadTimer);
       for (const u of unsub) u();

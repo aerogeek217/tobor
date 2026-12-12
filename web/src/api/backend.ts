@@ -71,6 +71,12 @@ export interface Backend {
    * a new robot named `name` with that body and its brain. Body 0 is refused.
    */
   adoptBody(searchId: string, body: number, name: string): Promise<AdoptResponse>;
+  /**
+   * "Revert to this body" on a stopped search (`POST /api/searches/{id}/bodies/{body}/revert`):
+   * every body made from it is removed, and the search carries on from it.
+   * Answers with the search as it now is.
+   */
+  revertBody(searchId: string, body: number): Promise<SearchDetail>;
 }
 
 // ---------------------------------------------------------------------------
@@ -133,6 +139,7 @@ export class HttpBackend implements Backend {
   deleteSearch = (id: string) => this.req<void>("DELETE", `/searches/${encodeURIComponent(id)}`);
   adoptBody = (searchId: string, body: number, name: string) =>
     this.req<AdoptResponse>("POST", `/searches/${encodeURIComponent(searchId)}/bodies/${body}/adopt`, { name } satisfies AdoptRequest);
+  revertBody = (searchId: string, body: number) => this.req<SearchDetail>("POST", `/searches/${encodeURIComponent(searchId)}/bodies/${body}/revert`);
 }
 
 // ---------------------------------------------------------------------------
@@ -233,6 +240,7 @@ export class LocalBackend implements Backend {
   getSearch = () => serverOnly("Body searches");
   deleteSearch = () => serverOnly("Body searches");
   adoptBody = () => serverOnly("Body searches");
+  revertBody = () => serverOnly("Body searches");
 }
 
 /** Probe the server; fall back to the local library if it does not answer. */
