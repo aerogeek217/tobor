@@ -1,6 +1,6 @@
 // Pointer interaction for the robot editor: tools, direct manipulation and
 // the editor overlay (handles, previews, marquee).
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Vec2 } from "../../api/types";
 import { LIMITS } from "../../api/types";
 import type { CanvasHandlers, CanvasPointer } from "../../components/WorldCanvas";
@@ -42,6 +42,17 @@ export function useBuildController() {
     if (drag.current && st().history.gestureBase === null) drag.current = null;
     return drag.current;
   };
+
+  // The canvas can go away in the middle of a drag (T switches to Test drive),
+  // and then no pointer-up comes: the drag's gesture ends with the canvas.
+  useEffect(
+    () => () => {
+      if (dragging()) st().endGesture();
+      drag.current = null;
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
 
   const snapP = (p: Vec2) => (st().snap ? snapV(p, st().snapStep) : tidyV(p));
 

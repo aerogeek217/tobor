@@ -2,17 +2,24 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RobotSpec, Vec2 } from "../../api/types";
 import type { CanvasPointer } from "../../components/WorldCanvas";
 
-// The controller is a hook only to keep its refs between renders: here it
-// runs once, outside a component.
+const unmount = vi.hoisted(() => ({ cleanups: [] as Array<() => void> }));
+
+// The controller is a hook only to keep its refs between renders and to
+// clean up when its canvas goes away: here it runs once, outside a component.
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
   useRef: (value: unknown) => ({ current: value }),
   useMemo: (make: () => unknown) => make(),
   useState: (value: unknown) => [value, () => {}],
+  useEffect: (effect: () => void | (() => void)) => {
+    const cleanup = effect();
+    if (cleanup) unmount.cleanups.push(cleanup);
+  },
 }));
 
 import { useRobotEditor } from "../../state/robotStore";
 import { makeViewport, worldToScreen } from "../../render/viewport";
+import { moveSelection } from "../../model/robotEdits";
 import { useBuildController } from "./useBuildController";
 
 const st = () => useRobotEditor.getState();
@@ -48,6 +55,7 @@ const boneStart = () => {
 let h: ReturnType<typeof useBuildController>["handlers"];
 
 beforeEach(() => {
+  unmount.cleanups.length = 0;
   st().load(robot(), true);
   st().set({ tool: "select", mode: "design", snap: false, autoHinge: false, selection: [], jointPicker: null, view });
   h = useBuildController().handlers;
@@ -100,5 +108,23 @@ describe("a drag in the robot editor ends with its gesture", () => {
     expect(boneStart()).toEqual({ x: 0, y: 0 });
     st().redo();
     expect(boneStart()).toEqual({ x: 0, y: 0.5 });
+  });
+});
+
+describe("the canvas going away in the middle of a drag (T to Test drive)", () => {
+  it("ends the drag's gesture, so later edits are undo steps of their own", () => {
+    h.down!(at(0.5, 0));
+    h.move!(at(0.5, 0.5));
+    // T: Test drive replaces the design canvas, and no pointer-up reaches the controller.
+    st().set({ mode: "drive" });
+    for (const cleanup of unmount.cleanups) cleanup();
+    expect(st().history.gestureBase).toBeNull();
+    expect(st().history.past).toHaveLength(1);
+    // T again, then three edits.
+    st().set({ mode: "design" });
+    for (let i = 0; i < 3; i++) st().apply((r) => moveSelection(r, ["part:1"], { x: 1, y: 0 }));
+    expect(boneStart()).toEqual({ x: 3, y: 0.5 });
+    st().undo();
+    expect(boneStart()).toEqual({ x: 2, y: 0.5 });
   });
 });
