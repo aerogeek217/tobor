@@ -13,6 +13,7 @@
 // sends only when something changed, and one line says when it holds.
 // Labels and controls only; explanations are tooltips.
 import { useEffect, useMemo, useState } from "react";
+import { flushSync } from "react-dom";
 import type { Issue, ReinforcementConfig, RunDetail, RunSummary, SearchDetail, TerrainFeature, TrainConfig } from "../../api/types";
 import { ALL_TERRAIN_FEATURES, MOVING_TERRAIN_FEATURES } from "../../api/types";
 import { NumberField, Switch } from "../../components/fields";
@@ -54,6 +55,7 @@ import type { BodySearchConfig } from "../../api/types";
 import { searchStore, useSearch } from "./searchStore";
 import { activeSearch, copySearch, FALLBACK_SEARCH_DEFAULTS, validateSearch } from "./searchModel";
 import { getSearchSync } from "./sync";
+import { beginWait, endWait } from "./trainingWait";
 import { parseRounds, SearchSettings } from "./SearchForm";
 import { startsFromText } from "./oneBrain";
 import { brainChangeHolds, changedConfig, FIXED_REASONS, fixedSettings, formChanged, livingGenerations, searchChanged, searchChangeHolds, type FixedSetting } from "./settingsChange";
@@ -326,8 +328,12 @@ export function SettingsDialog({
   // Only one thing trains at a time: stop the other brain or search first, then start.
   const start = async () => {
     if (!robot || !canStart) return;
-    setBusy(true);
-    setStopError(null);
+    // At once: the button's busy label is drawn before anything is sent, and the top row says "Starting…".
+    flushSync(() => {
+      setBusy(true);
+      setStopError(null);
+    });
+    beginWait(robotId, "start");
     let err: string | null = otherSearch ? await getSearchSync().stopAndWait(otherSearch.id) : null;
     if (!err) {
       if (searching) {
@@ -338,7 +344,11 @@ export function SettingsDialog({
       }
     }
     setBusy(false);
-    if (err) setStopError(err);
+    // The error is shown here, in the dialog.
+    if (err) {
+      setStopError(err);
+      endWait(robotId);
+    }
     // On success the new brain's RunUpdate (or the new search's SearchUpdate) closes the dialog and selects it.
   };
   // A robot without a brain is trained, whichever the mode: the search makes the brain.

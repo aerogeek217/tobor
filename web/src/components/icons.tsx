@@ -127,6 +127,22 @@ export const Icon = {
     </>,
   ),
   check: P(<path d="M4 10.5l3.5 3.5L16 6" />),
+  gear: P(
+    <>
+      <circle cx="10" cy="10" r="5.6" />
+      <circle cx="10" cy="10" r="2" />
+      <path d="M15.6 10H17.6M14 14l1.4 1.4M10 15.6v2M6 14l-1.4 1.4M4.4 10H2.4M6 6L4.6 4.6M10 4.4v-2M14 6l1.4-1.4" strokeWidth={2.2} />
+    </>,
+  ),
+  /** A family tree, read left to right like Lab's: one body and the two made from it. */
+  tree: P(
+    <>
+      <path d="M6.2 10c3.5 0 3.5-5 7-5M6.2 10c3.5 0 3.5 5 7 5" />
+      <circle cx="4.2" cy="10" r="2" />
+      <circle cx="15.3" cy="5" r="2" />
+      <circle cx="15.3" cy="15" r="2" />
+    </>,
+  ),
 };
 
 /** The Tobor mark: a capsule body on two wheels, accent outline. */

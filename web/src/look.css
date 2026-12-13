@@ -67,16 +67,40 @@ body {
   background: transparent;
   font: 500 12px var(--mono);
 }
-/* The training group, after the robot and its pencil: first the main
-   button, Train in the accent (Pause, quiet, while it trains), one fixed
-   width so it never moves; then Stop (quiet), the state, another robot that
-   trains (dashed, a click going to it) and an error from a button, in red.
-   It keeps its width: the robot's name is what gives way. */
+/* The training section, after the robot and its pencil: one outlined group,
+   faintly tinted with the accent. Its controls never move: the main button,
+   Train in the accent (Pause, quiet, while it trains), one fixed width; Stop;
+   the Body search switch; Settings, Reset brain and Family tree (quiet); then
+   the state, another robot that trains (dashed, a click going to it) and an
+   error, in red. It keeps its width: the robot's name is what gives way.
+
+   Where it narrows (the media queries at the end of this file):
+     1599.98 px  Settings, Reset brain and Family tree lose their labels
+     1199.98 px  Train / Pause and Stop lose theirs; the state is shortened
+      899.98 px  the state is its dot alone (a spinner while it waits) */
 .train-group {
   flex: none;
   display: flex;
   align-items: center;
   gap: 6px;
+  height: 46px;
+  padding: 0 4px;
+  border: 1.5px solid rgba(255, 138, 61, 0.24);
+  border-radius: 23px;
+  background: rgba(255, 138, 61, 0.045);
+}
+.tg-switch {
+  display: contents;
+}
+.train-group .spinner {
+  width: 14px;
+  height: 14px;
+  border-width: 2px;
+}
+.tg-state .spinner {
+  width: 10px;
+  height: 10px;
+  border-width: 1.5px;
 }
 .tg-state,
 .tg-other {
@@ -88,8 +112,11 @@ body {
   font: 600 13px var(--mono);
 }
 .tg-state {
-  padding: 0 4px;
+  padding: 0 6px 0 4px;
   color: var(--text);
+}
+.tg-state.wait {
+  color: var(--text-2);
 }
 .tg-state.paused {
   color: var(--yellow);
@@ -130,8 +157,7 @@ body {
   width: 14px;
   height: 14px;
 }
-/* Wide enough for its longest label ("Stopping…"), so Train, Pause and the
-   busy words all fit the same width. */
+/* One width for Train and Pause (and a spinner in place of the icon). */
 .pill.tg-main {
   width: 128px;
   padding: 0 10px;
@@ -951,6 +977,18 @@ body {
 }
 
 /* ---------- narrower windows (see state/layout.ts) ---------- */
+/* The training section's first step (see .train-group): Settings, Reset
+   brain and Family tree as icons (their names in the tooltips). */
+@media (max-width: 1599.98px) {
+  .pill.tg-tool {
+    width: 36px;
+    padding: 0;
+    justify-content: center;
+  }
+  .tg-tool .tg-label {
+    display: none;
+  }
+}
 @media (max-width: 1199.98px) {
   .topbar {
     gap: 10px;
@@ -1013,9 +1051,17 @@ body {
   .pick-group {
     gap: 6px;
   }
-  /* The training group closes up; another robot that trains is its dot (its name in the tooltip). */
+  /* The training section closes up; its state is its dot (a spinner while it
+     waits) and another robot that trains is its dot (the words in the tooltips). */
   .train-group {
     gap: 4px;
+    padding: 0 3px;
+  }
+  .tg-state {
+    padding: 0 8px;
+  }
+  .tg-state-text {
+    display: none;
   }
   .tg-other {
     width: 36px;

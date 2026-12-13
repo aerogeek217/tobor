@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readRoundsLimit, trainingGroup, type GroupInput, type TrainingGroup } from "./trainingGroupModel";
+import { CONTROLS, NO_ANSWER, readRoundsLimit, trainingGroup, trainingKey, WAIT_LIMIT_MS, waitEnd, waitFor, type GroupInput, type TrainingGroup, type Wait } from "./trainingGroupModel";
 import { roundsTextFor } from "./roundsLimit";
 
 const TIPS = { train: "Continue training this brain from where it stopped", pause: "Pause training", stop: "Stop training" };
@@ -12,7 +12,9 @@ const input = (p: Partial<GroupInput> = {}): GroupInput => ({
   step: null,
   other: null,
   ready: true,
-  busy: false,
+  waiting: null,
+  resetOffered: true,
+  resetBusy: false,
   canTrain: true,
   asksSettings: false,
   tips: TIPS,
@@ -27,15 +29,17 @@ const other = { robotId: "rover", robotName: "Rover", status: "running" as const
 
 /** The kinds of the group's elements, in the order they are shown. */
 const order = (p: Partial<GroupInput>) => trainingGroup(input(p)).parts.map((x) => x.kind);
+/** The same after the controls, which are always there. */
+const after = (p: Partial<GroupInput>) => order(p).slice(CONTROLS.length);
 const labels = (g: TrainingGroup) => g.parts.flatMap((x) => (x.kind === "main" || x.kind === "stop" ? [x.button.label] : []));
 
 describe("the top row's training group", () => {
   it("offers Train for a robot without a brain, and says nothing about not training", () => {
     const g = trainingGroup(input({ hasBrain: false, generation: null }));
     expect(g.state).toBeNull();
-    expect(g.stop).toBeNull();
+    expect(g.stop).toMatchObject({ disabled: true, tip: "Not training" });
     expect(g.main).toMatchObject({ action: "train", label: "Train", primary: true, disabled: false });
-    expect(order({ hasBrain: false, generation: null })).toEqual(["main"]);
+    expect(order({ hasBrain: false, generation: null })).toEqual([...CONTROLS]);
   });
 
   it("offers Train, not Train more, for a robot with a brain", () => {
@@ -49,7 +53,8 @@ describe("the top row's training group", () => {
     expect(g.state).toMatchObject({ text: "Training · brain 1542", short: "brain 1542", led: "live" });
     expect(g.main).toMatchObject({ action: "pause", label: "Pause", primary: false, tip: TIPS.pause });
     expect(g.stop).toMatchObject({ action: "stop", label: "Stop", primary: false });
-    expect(order({ status: "running" })).toEqual(["main", "stop", "state"]);
+    expect(g.stop.disabled).toBe(false);
+    expect(after({ status: "running" })).toEqual(["state"]);
   });
 
   it("says paused with Train again in the main button's place, then Stop", () => {
@@ -57,18 +62,23 @@ describe("the top row's training group", () => {
     expect(g.state).toMatchObject({ text: "Paused · brain 1542", short: "Paused", led: "paused" });
     expect(g.main).toMatchObject({ action: "resume", label: "Train", primary: true });
     expect(g.main.tip).toBe("Carry on training where it left off");
-    expect(order({ status: "paused" })).toEqual(["main", "stop", "state"]);
+    expect(g.stop.disabled).toBe(false);
+    expect(after({ status: "paused" })).toEqual(["state"]);
   });
 
-  it("puts the main button first in every state, with Stop, the state, another robot and an error after it in that order", () => {
+  it("always shows every control in one order, then the state, another robot and an error when they apply", () => {
     const error = "Not connected to the server.";
     for (const status of ["stopped", "running", "paused"] as const) {
-      for (const busy of [false, true]) {
+      for (const waiting of [null, "start", "pause", "stop"] as const) {
         for (const o of [null, other]) {
-          const kinds = order({ status, busy, other: o, error });
-          expect(kinds[0]).toBe("main");
-          const expected = [status === "stopped" ? [] : ["stop", "state"], o ? ["other"] : [], ["error"]].flat();
-          expect(kinds.slice(1)).toEqual(expected);
+          for (const hasBrain of [false, true]) {
+            for (const s of [null, search({ status })]) {
+              const kinds = order({ status, waiting, other: o, error, hasBrain, search: s, ready: hasBrain });
+              expect(kinds.slice(0, CONTROLS.length)).toEqual([...CONTROLS]);
+              const expected = [status !== "stopped" || waiting ? ["state"] : [], o ? ["other"] : [], ["error"]].flat();
+              expect(kinds.slice(CONTROLS.length)).toEqual(expected);
+            }
+          }
         }
       }
     }
@@ -115,8 +125,8 @@ describe("the top row's training group", () => {
     const g = trainingGroup(input({ other }));
     expect(g.other).toMatchObject({ robotId: "rover", text: "Rover · training, brain 300", short: "Rover", led: "live" });
     expect(g.other?.tip).toMatch(/Click to watch it/);
-    expect(labels(g)).toEqual(["Train"]);
-    expect(order({ other })).toEqual(["main", "other"]);
+    expect(labels(g)).toEqual(["Train", "Stop"]);
+    expect(after({ other })).toEqual(["other"]);
   });
 
   it("names another robot's body search, paused", () => {
@@ -125,17 +135,13 @@ describe("the top row's training group", () => {
     expect(g.other?.tip).toBe("Dog's evolution is paused at round 3 of 5. Click to watch it.");
   });
 
-  it("says Stopping… while it stops another training first, Starting… otherwise, in the main button", () => {
-    expect(trainingGroup(input({ busy: true, canTrain: false, other })).main).toMatchObject({ label: "Stopping…", disabled: true });
-    expect(trainingGroup(input({ busy: true, canTrain: false })).main.label).toBe("Starting…");
-  });
 
   it("cannot start without the server, and says why", () => {
     const g = trainingGroup(input({ ready: false, canTrain: false }));
     expect(g.main).toMatchObject({ disabled: true, tip: "Training needs the Tobor server" });
     for (const status of ["running", "paused"] as const) {
       const r = trainingGroup(input({ ready: false, status }));
-      expect(r.main.disabled && r.stop?.disabled).toBe(true);
+      expect(r.main.disabled && r.stop.disabled).toBe(true);
     }
   });
 
@@ -165,6 +171,153 @@ describe("the top row's training group", () => {
 
   it("is disabled when the training cannot carry on", () => {
     expect(trainingGroup(input({ canTrain: false })).main.disabled).toBe(true);
+  });
+});
+
+describe("the training section's other controls", () => {
+  it("offers Settings in every state, the change of settings for a robot with a brain or a search", () => {
+    for (const status of ["stopped", "running", "paused"] as const) {
+      const g = trainingGroup(input({ status }));
+      expect(g.settings).toMatchObject({ action: "settings", label: "Settings", disabled: false });
+      expect(g.settingsOpens).toBe("change");
+    }
+    expect(trainingGroup(input({ hasBrain: false, search: search({ status: "stopped" }) })).settingsOpens).toBe("change");
+  });
+
+  it("opens the new training's settings for a robot with neither brain nor search", () => {
+    const g = trainingGroup(input({ hasBrain: false, generation: null }));
+    expect(g.settingsOpens).toBe("new");
+    expect(g.settings.disabled).toBe(false);
+  });
+
+  it("holds Settings only without the server", () => {
+    expect(trainingGroup(input({ ready: false })).settings).toMatchObject({ disabled: true, tip: "Training needs the Tobor server" });
+  });
+
+  it("offers Reset brain while it is offered, and says why not otherwise", () => {
+    expect(trainingGroup(input()).reset).toMatchObject({ label: "Reset brain", disabled: false, tip: "Deletes the brain" });
+    expect(trainingGroup(input({ search: search({ status: "stopped" }) })).reset.tip).toBe("Deletes the brain and its body search");
+    expect(trainingGroup(input({ hasBrain: false, generation: null, resetOffered: false })).reset).toMatchObject({ disabled: true, tip: "No brain yet" });
+    for (const status of ["running", "paused"] as const) {
+      expect(trainingGroup(input({ status, resetOffered: false })).reset).toMatchObject({ disabled: true, tip: "Stop training first" });
+    }
+    expect(trainingGroup(input({ resetBusy: true })).reset).toMatchObject({ disabled: true, spinner: true, label: "Reset brain" });
+  });
+
+  it("offers the family tree only for a robot with a body search", () => {
+    expect(trainingGroup(input()).tree).toMatchObject({ label: "Family tree", disabled: true, tip: "No body search yet" });
+    for (const status of ["stopped", "running", "paused"] as const) {
+      expect(trainingGroup(input({ status, search: search({ status }) })).tree).toMatchObject({ disabled: false, tip: "Opens the Evolution panel in Lab" });
+    }
+  });
+
+  it("keeps its tooltips short, never asking how, what or which", () => {
+    for (const status of ["stopped", "running", "paused"] as const) {
+      for (const hasBrain of [false, true]) {
+        for (const waiting of [null, "start", "stop"] as const) {
+          const g = trainingGroup(input({ status, hasBrain, waiting, resetOffered: hasBrain && status === "stopped" }));
+          for (const b of [g.stop, g.settings, g.reset, g.tree]) {
+            expect(b.tip).not.toMatch(/^(How|What|Which)\b/);
+            expect(b.tip).not.toMatch(/practi[cs]e|resume|train more/i);
+            expect(b.tip.length).toBeLessThan(45);
+          }
+        }
+      }
+    }
+  });
+});
+
+describe("a button that answers at once", () => {
+  it("spins the main button while it starts, holds Stop, and says Starting… with a spinner for a dot", () => {
+    const g = trainingGroup(input({ waiting: "start" }));
+    expect(g.main).toMatchObject({ label: "Train", spinner: true, disabled: true });
+    expect(g.stop).toMatchObject({ spinner: false, disabled: true });
+    expect(g.state).toMatchObject({ text: "Starting…", short: "Starting…", led: "wait" });
+  });
+
+  it("says Starting… while it carries on a paused training", () => {
+    const g = trainingGroup(input({ status: "paused", waiting: waitFor("resume") }));
+    expect(g.main).toMatchObject({ label: "Train", spinner: true, disabled: true });
+    expect(g.state?.text).toBe("Starting…");
+  });
+
+  it("spins Pause while it pauses, keeping its label", () => {
+    const g = trainingGroup(input({ status: "running", waiting: waitFor("pause") }));
+    expect(g.main).toMatchObject({ label: "Pause", spinner: true, disabled: true });
+    expect(g.stop).toMatchObject({ spinner: false, disabled: true });
+    expect(g.state).toMatchObject({ text: "Pausing…", led: "wait" });
+  });
+
+  it("spins Stop while it stops, holding the main button", () => {
+    for (const status of ["running", "paused"] as const) {
+      const g = trainingGroup(input({ status, waiting: waitFor("stop") }));
+      expect(g.stop).toMatchObject({ label: "Stop", spinner: true, disabled: true });
+      expect(g.main).toMatchObject({ spinner: false, disabled: true, label: status === "running" ? "Pause" : "Train" });
+      expect(g.state).toMatchObject({ text: "Stopping…", led: "wait" });
+    }
+  });
+
+  it("keeps every label while it waits: no Starting… or Stopping… on a button", () => {
+    for (const status of ["stopped", "running", "paused"] as const) {
+      for (const waiting of ["start", "pause", "stop"] as const) {
+        for (const o of [null, other]) {
+          const g = trainingGroup(input({ status, waiting, other: o }));
+          expect(labels(g)).toEqual([status === "running" ? "Pause" : "Train", "Stop"]);
+        }
+      }
+    }
+  });
+
+  it("spins nothing while nothing waits", () => {
+    for (const status of ["stopped", "running", "paused"] as const) {
+      const g = trainingGroup(input({ status }));
+      expect([g.main, g.stop, g.settings, g.reset, g.tree].some((b) => b.spinner)).toBe(false);
+    }
+  });
+});
+
+describe("when a wait ends", () => {
+  const brain = { id: "b1" };
+  const key = (status: "stopped" | "running" | "paused", s: { id: string } | null = null, b: { id: string } | null = brain) => trainingKey({ brain: b, search: s, status });
+  const wait = (kind: Wait["kind"], from: string): Wait => ({ kind, from, since: 1000 });
+
+  it("goes on while the training is as it was at the click", () => {
+    expect(waitEnd(wait("start", key("stopped")), { status: "stopped", key: key("stopped") }, 2000)).toBeNull();
+    expect(waitEnd(wait("stop", key("running")), { status: "running", key: key("running") }, 2000)).toBeNull();
+  });
+
+  it("ends when the training changes from what it was", () => {
+    expect(waitEnd(wait("start", key("stopped")), { status: "running", key: key("running") }, 2000)).toBe("answered");
+    expect(waitEnd(wait("start", key("paused")), { status: "running", key: key("running") }, 2000)).toBe("answered");
+    expect(waitEnd(wait("pause", key("running")), { status: "paused", key: key("paused") }, 2000)).toBe("answered");
+    expect(waitEnd(wait("stop", key("paused")), { status: "stopped", key: key("stopped") }, 2000)).toBe("answered");
+  });
+
+  it("ends a first start when the new brain trains", () => {
+    const from = trainingKey({ brain: null, search: null, status: "stopped" });
+    expect(waitEnd(wait("start", from), { status: "running", key: key("running") }, 2000)).toBe("answered");
+  });
+
+  it("waits through the stop of the robot's own brain until its body search runs", () => {
+    const from = key("running");
+    expect(waitEnd(wait("start", from), { status: "stopped", key: key("stopped") }, 2000)).toBeNull();
+    expect(waitEnd(wait("start", from), { status: "running", key: key("running", { id: "s1" }) }, 3000)).toBe("answered");
+  });
+
+  it("gives up after 30 s without an answer", () => {
+    const w = wait("stop", key("running"));
+    const same = { status: "running" as const, key: key("running") };
+    expect(WAIT_LIMIT_MS).toBe(30_000);
+    expect(waitEnd(w, same, 1000 + WAIT_LIMIT_MS - 1)).toBeNull();
+    expect(waitEnd(w, same, 1000 + WAIT_LIMIT_MS)).toBe("timeout");
+    expect(NO_ANSWER).toBe("No answer from the server.");
+  });
+
+  it("knows which wait each button begins", () => {
+    expect(waitFor("train")).toBe("start");
+    expect(waitFor("resume")).toBe("start");
+    expect(waitFor("pause")).toBe("pause");
+    expect(waitFor("stop")).toBe("stop");
   });
 });
 

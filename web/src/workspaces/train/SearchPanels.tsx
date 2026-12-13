@@ -1,9 +1,9 @@
-// The body search's own panels: one "Body search" panel (Settings, "stop
-// after N more rounds" and Discard, while the state and Train, Pause
-// and Stop are the top row's; the steps of a round, and the bodies as a
-// family tree: who came from whom, which one is training, which one is on
-// screen, the scores; the tree is moved by dragging and zoomed with the
-// wheel), the
+// The body search's own panels: one "Evolution" panel ("stop after N more
+// rounds" and Discard, while the state and Train, Pause, Stop, Settings and
+// Reset brain are the top row's training section, whose Family tree opens
+// this panel; the steps of a round, and the bodies as a family tree: who
+// came from whom, which one is training, which one is on screen, the scores;
+// the tree is moved by dragging and zoomed with the wheel), the
 // chosen body's attempts in the usual arena, "best body against the starting
 // design" round by round, and the chosen body's details with "Save as" for a
 // changed body and "Revert to this body" on a stopped search (the bodies
@@ -25,7 +25,7 @@ import { bodyStats } from "../../model/body";
 import { formatAmount, statLines } from "../../model/bodyCompare";
 import { BodyPicture } from "./BodyPicture";
 import { BudgetMeter, limitText } from "./BodySummary";
-import { LearnerTag, ResetBrainButton, SettingsButton } from "./TrainPanels";
+import { LearnerTag } from "./TrainPanels";
 import { useRoundsFor, useRoundsLimit } from "./roundsLimit";
 import { trainStore, useTrain } from "./trainStore";
 import { upsertSummary } from "./runModel";
@@ -118,9 +118,9 @@ function SearchStatus({ detail, s }: { detail: SearchDetail; s: SearchInfo }) {
 }
 
 /**
- * The search's own tools: "Settings" in every state; while it is stopped
- * also "stop after N more rounds", which the top row's Train uses
- * (roundsLimit.ts), and Discard. Train, Pause and Stop are the top row's.
+ * The search's own tools, while it is stopped: "stop after N more rounds",
+ * which the top row's Train uses (roundsLimit.ts), and Discard. Train,
+ * Pause, Stop, Settings and Reset brain are the top row's.
  */
 function SearchControls({ s, onError }: { s: SearchInfo; onError(e: string | null): void }) {
   const ready = useApp(selectServerReady);
@@ -143,7 +143,6 @@ function SearchControls({ s, onError }: { s: SearchInfo; onError(e: string | nul
   };
   const detail = useSearch((x) => (x.detail?.info.id === s.id ? x.detail : null));
 
-  if (s.status !== "stopped") return <SettingsButton />;
   return (
     <>
       <Tip text="Train stops by itself after this many more rounds. Empty: it goes on until stopped.">
@@ -160,18 +159,16 @@ function SearchControls({ s, onError }: { s: SearchInfo; onError(e: string | nul
           more rounds
         </label>
       </Tip>
-      <SettingsButton />
       <Tip text="End the body search: the changed bodies go with their brains, and the robot keeps its brain as the search trained it. Robots saved from it stay.">
         <button className="btn small danger-btn" disabled={!ready || discarding || !detail} onClick={() => detail && void discard(detail)}>
           {Icon.trash} Discard
         </button>
       </Tip>
-      <ResetBrainButton robotId={s.robot_id} />
     </>
   );
 }
 
-/** The search in one panel: its own tools, the steps of a round, and the bodies as a family tree. */
+/** The search in one panel: its own tools (while it is stopped), the steps of a round, and the bodies as a family tree. */
 export function SearchPanel({ detail }: { detail: SearchDetail }) {
   const s = useLiveInfo(detail);
   const all = usePanels((p) => panelOpen(p.open, TREE_ALL, false));
@@ -182,7 +179,7 @@ export function SearchPanel({ detail }: { detail: SearchDetail }) {
       title="Evolution"
       tip="A family tree of the robot's bodies, the starting design on the left. Every round each living body's brain trains, then all are compared on the same test. With Body search on, the weaker are retired and changed copies of the better replace them. Click a body to watch it. Drag to move, scroll to zoom; the bar under the tree resizes it."
       meta={<SearchStatus detail={detail} s={s} />}
-      right={<SearchControls s={s} onError={setErr} />}
+      right={s.status === "stopped" ? <SearchControls s={s} onError={setErr} /> : undefined}
       className="search-panel"
     >
       {err && <p className="note search-err">{err}</p>}
