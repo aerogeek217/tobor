@@ -4,7 +4,8 @@ import {
   FALLBACK_SEARCH_DEFAULTS,
   activeSearch,
   familyTree,
-  firstReplacementRound,
+  bodiesText,
+  bodyChipState,
   bodyName,
   bodyNameLower,
   bodyToFollow,
@@ -23,20 +24,16 @@ import {
   pickerBodies,
   protectedFor,
   roundSeries,
-  roundStep,
   roundText,
   searchSetSize,
   stopAtText,
   validateSearch,
   inSearch,
   madeFrom,
-  nextParents,
-  nextParentsText,
   revertOffer,
   revertQuestion,
   revertTip,
   revertedText,
-  KEEP_BODIES_STEP,
 } from "./searchModel";
 import { defaultBrain, robotTraining, sessionsFor } from "./robotStatus";
 import { brainOf } from "./oneBrain";
@@ -232,17 +229,6 @@ describe("rounds and the bodies", () => {
     expect(lost.rows).toBe(2);
   });
 
-  it("says when the first new bodies can come", () => {
-    const start = { config: FALLBACK_SEARCH_DEFAULTS, round: 0, variants: [variant({}), variant({ id: 1, parent: 0 }), variant({ id: 2, parent: 0 })] };
-    // Safe for two comparisons: the comparison of round 3 is the first that can retire one.
-    expect(firstReplacementRound(start)).toBe(3);
-    expect(firstReplacementRound({ ...start, round: 2 })).toBe(3);
-    expect(firstReplacementRound({ ...start, round: 3 })).toBeNull();
-    expect(firstReplacementRound({ ...start, config: { ...FALLBACK_SEARCH_DEFAULTS, grace: 0 } })).toBe(1);
-    // Once the tree shows a change there is nothing to announce.
-    expect(firstReplacementRound(summary)).toBeNull();
-  });
-
   it("names body 0 as where the search started, never as the user's", () => {
     expect(bodyName(0)).toBe("Starting design");
     expect(bodyNameLower(0)).toBe("the starting design");
@@ -380,8 +366,6 @@ describe("rounds and the bodies", () => {
         const q = revertQuestion(v, vs);
         return [q.title, ...(q.lines ?? []), ...q.choices.map((c) => c.label), revertTip(v, vs), revertOffer(v, vs, "running").why ?? ""];
       }),
-      nextParentsText({ round: 2, variants: [variant({}), variant({ id: 6, parent: 0, restored: 2 })] })!.short,
-      nextParentsText({ round: 2, variants: [variant({}), variant({ id: 6, parent: 0, restored: 2 })] })!.tip,
       revertedText({ restored: 4 })!,
     ];
     for (const s of texts) {
@@ -444,40 +428,17 @@ describe("a search reverted to a body", () => {
     expect(protectedFor({ ...v, scores: [...v.scores, score(4, 0.6, 1)] }, 0)).toBe(0);
   });
 
-  it("says where the next new bodies come from until the next round is done", () => {
-    expect(nextParents(summary)).toEqual([2]);
-    expect(nextParentsText(summary)).toEqual({
-      short: "next from body 2",
-      tip: "The search was reverted to body 2: the next round makes at least one changed copy of it, and no new body from any other. After that, round by round, the weaker half is retired and changed copies of the better bodies take their places, as usual.",
-    });
-    expect(nextParents({ ...summary, round: 4 })).toEqual([]);
-    expect(nextParentsText({ ...summary, round: 4 })).toBeNull();
-    // Two bodies reverted to since the last round, the design one of them.
-    const two = summary.variants.map((v) => (v.id === 0 ? { ...v, restored: 3 } : v));
-    expect(nextParentsText({ round: 3, variants: two })!.short).toBe("next from the starting design and body 2");
+  it("says on a body that the search was reverted to it", () => {
     expect(revertedText(summary.variants[2])).toBe("The search was reverted to it after round 3.");
     expect(revertedText({ restored: 0 })).toBe("The search was reverted to it before the first round was done.");
     expect(revertedText(summary.variants[5])).toBeNull();
   });
 
-  it("while Body search is off for the search, says no new bodies are made and announces none", () => {
-    expect(nextParents({ ...summary, evolving: false })).toEqual([]);
-    expect(nextParentsText({ ...summary, evolving: false })).toBeNull();
+  it("while Body search is off for the search, says no new bodies are made", () => {
     const q = revertQuestion(summary.variants[1], summary.variants, false);
     expect(q.lines!.at(-1)).toBe("No new bodies are made while Body search is off. This cannot be undone.");
     expect(revertQuestion(summary.variants[1], summary.variants).lines!.at(-1)).toBe("The next new bodies are made from it. This cannot be undone.");
-    for (const t of [KEEP_BODIES_STEP.short, KEEP_BODIES_STEP.tip, ...q.lines!]) expect(t).not.toMatch(/[\u2013\u2014]| - /);
-    expect(KEEP_BODIES_STEP.short).toBe("off: bodies stay as they are");
-  });
-
-  it("does not count removed bodies when announcing the first replacements", () => {
-    // Reverted to the design before any round: the bodies it began with are all removed, none retired, none made later.
-    const back = {
-      config: FALLBACK_SEARCH_DEFAULTS,
-      round: 0,
-      variants: [variant({ restored: 0 }), variant({ id: 1, parent: 0, removed: true, retired: 0 }), variant({ id: 2, parent: 0 })],
-    };
-    expect(firstReplacementRound(back)).toBe(3);
+    for (const t of q.lines!) expect(t).not.toMatch(/[\u2013\u2014]| - /);
   });
 });
 
@@ -570,16 +531,29 @@ describe("Live in a search", () => {
   });
 });
 
-describe("the step a round is at", () => {
-  it("is training while a body trains, comparing while the search runs and none does", () => {
-    expect(roundStep({ status: "running" }, 3)).toBe("train");
-    expect(roundStep({ status: "running" }, 0)).toBe("train");
-    expect(roundStep({ status: "running" }, null)).toBe("compare");
+describe("Play's body chip while the search trains", () => {
+  it("says training on the body in training, and nothing more while the arena catches up or the bodies are compared", () => {
+    expect(bodyChipState({ status: "running", live: true, shown: 3, training: 3 })).toEqual({ held: false, word: "training" });
+    expect(bodyChipState({ status: "running", live: true, shown: 3, training: 4 })).toEqual({ held: false, word: null });
+    expect(bodyChipState({ status: "running", live: true, shown: 3, training: null })).toEqual({ held: false, word: null });
+    expect(bodyChipState({ status: "paused", live: true, shown: 3, training: 3 })).toEqual({ held: false, word: "paused" });
   });
 
-  it("is where it was paused, and nowhere once stopped", () => {
-    expect(roundStep({ status: "paused" }, 2)).toBe("train");
-    expect(roundStep({ status: "stopped" }, 2)).toBeNull();
-    expect(roundStep({ status: "stopped" }, null)).toBeNull();
+  it("says held for a body chosen by hand, the one in training too", () => {
+    expect(bodyChipState({ status: "running", live: false, shown: 0, training: 4 })).toEqual({ held: true, word: "held" });
+    expect(bodyChipState({ status: "running", live: false, shown: 4, training: 4 })).toEqual({ held: true, word: "held" });
+  });
+
+  it("says nothing for a search that is stopped", () => {
+    expect(bodyChipState({ status: "stopped", live: false, shown: 2, training: null })).toBeNull();
+    expect(bodyChipState({ status: "stopped", live: true, shown: 2, training: 2 })).toBeNull();
+  });
+});
+
+describe("the Evolution panel's count of bodies", () => {
+  it("counts the living bodies, and the retired ones when there are any", () => {
+    expect(bodiesText(6, 0)).toBe("6 bodies");
+    expect(bodiesText(6, 3)).toBe("6 bodies · 3 retired");
+    expect(bodiesText(1, 1)).toBe("1 body · 1 retired");
   });
 });

@@ -93,8 +93,8 @@ Server options: `--port N`, `--data-dir DIR`, `--presets-dir DIR`,
 
 There is one screen. The top bar holds the robot picker and the training
 section, the same in both views: **Train**, which becomes **Pause** while
-it trains, the **Body search** switch, **Settings**, **Reset brain** and
-**Family tree**, then the state. Pause saves the training on the server;
+it trains, the **Body search** switch, **Settings** and **Reset brain**,
+then the state. Pause saves the training on the server;
 Train carries on exactly where it was. The buttons keep their places; one
 that cannot act is greyed and its tooltip says why. A click answers at once
 ("Starting…", "Pausing…"), also when the server needs a moment. The
@@ -106,7 +106,7 @@ that cannot act is greyed and its tooltip says why. A click answers at once
 - **Lab** shows every number: full playback controls, the latest
   evaluation, the charts, the brain's activity and its body, in panels you
   can fold away, and for a robot with several bodies its evolution, with
-  their family tree, on top. **Family tree** in the top bar goes there.
+  their family tree, on top.
 
 "?" in the top bar gives the overview.
 
@@ -156,9 +156,9 @@ robot, and it can be flipped at any time.
   its brain as the search trained it, and robots saved from it stay.
 
 In Lab the bodies are a family tree above the arena: the starting design on
-the left, every body beside the one it was made from, the three steps of a
-round (train, compare, replace) above it. Drag to move it, scroll to zoom,
-and drag the bar under it to give the tree or the arena more room.
+the left, every body beside the one it was made from. Drag to move it,
+scroll to zoom, and drag the bar under it to give the tree or the arena
+more room.
 
 ### Watch
 
@@ -168,8 +168,10 @@ say which, in this order: the **body** (for a robot with a search), its
 
 - **Body.** In Play, the body picker lists the living bodies by rank; in
   Lab, click a body in the tree. Play and Lab share the choice. While a
-  search runs the arena follows the body in training; pick one to hold on
-  it, and "Follow training" (Play) or Live (Lab) to follow again.
+  search runs the arena follows the body in training: when the attempt on
+  screen ends, it moves to the body training then. Pick a body or a brain
+  to hold on it (Play's chips then say "held"), and "Follow training"
+  (Play) or Live (Lab) to follow again.
 - **Brain.** While a brain trains, the arena follows its newest. Pick any
   saved brain (the brain chip in Play, the timeline in Lab) to hold and
   watch that one while training carries on.

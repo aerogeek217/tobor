@@ -233,7 +233,7 @@
    picture and name; opens the living bodies, as the robot picker's rows. */
 .body-pk .pk-btn {
   height: 34px;
-  max-width: 220px;
+  max-width: 300px;
   padding: 0 10px 0 6px;
   gap: 6px;
   border-radius: 17px;
@@ -257,6 +257,35 @@
 }
 .body-pk .pk-btn .pk-name {
   white-space: nowrap;
+}
+/* After the name, while its search trains, as the brain chip: a green dot while
+   the arena follows the search ("training" on the body in training), "held" in
+   yellow for a body chosen by hand. */
+.body-pk .body-state {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.body-pk .follow-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--green);
+  flex: none;
+}
+.body-pk.holding .pk-btn {
+  border-color: var(--yellow);
+}
+.body-pk.holding .body-state {
+  color: var(--yellow);
+}
+.body-pk.holding .body-state svg {
+  width: 12px;
+  height: 12px;
 }
 .pk-pop.body-pop {
   width: min(400px, calc(100vw - 340px));
@@ -750,13 +779,13 @@
   margin-top: 0;
 }
 
-/* A body search in Lab: the steps of a round and the family tree run edge to edge in the panel. */
+/* A body search in Lab: the family tree runs edge to edge in the panel. */
 .search-panel .panel-body {
   padding: 0;
 }
 /* The arena takes what the Body search panel above it leaves of the window. */
 .search-arena .arena {
-  height: clamp(224px, calc(100vh - 276px - var(--tree-h, 252px)), 560px);
+  height: clamp(224px, calc(100vh - 242px - var(--tree-h, 252px)), 560px);
 }
 .lab-col:has(.search-panel:not(.open)) .search-arena .arena {
   height: clamp(224px, calc(100vh - 238px), 560px);

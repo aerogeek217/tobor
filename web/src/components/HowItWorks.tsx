@@ -78,7 +78,7 @@ export function HowItWorks({ onClose }: { onClose(): void }) {
             The arena shows <b>one recorded attempt</b> by a saved brain.
           </li>
           <li>
-            <b>Play</b> only plays; <b>Lab</b> shows every number. Train, Settings, Reset brain and the family tree are in the top row's training section.
+            <b>Play</b> only plays; <b>Lab</b> shows every number. Train, Body search, Settings and Reset brain are in the top row's training section.
           </li>
         </ul>
         <div className="hiw-foot">

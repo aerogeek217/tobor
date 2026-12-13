@@ -2843,3 +2843,100 @@ words in `searchModel.ts` and `NewRunForm.tsx`, `look.css`.
 - 1440 px with a longer state ("round 11 of 20 · comparing") or a long
   robot name: the name is what gives way, not seen here.
 - The section with a keyboard alone or a screen reader.
+
+### No Family tree button, no steps; the arena says what it follows (December 2026)
+
+Three notes from the owner:
+
+- "the family tree button just opens the evolution panel? in that case we
+  don't need the button."
+- "the arena should track the current body just like it tracks the latest
+  brain (when done showing a given generation, if a new body is training,
+  move to that body)."
+- "the 1 2 3 steps listed in evolution are cryptic. that's just explanatory
+  text, right?"
+
+**The button.** Yes: Family tree switched to Lab and opened the Evolution
+panel. It goes. The training section is Train / Pause, the Body search
+switch, Settings, Reset brain, then the state.
+
+**The steps.** Yes: "1 Train › 2 Compare › 3 Replace" explained a round.
+Two things in the strip were live: the step lit, and "body 3 of 6"; the top
+row's state says both ("round 2 · body 3 of 6", "comparing"). The strip
+goes. Its count and its switch move to the panel's header: "6 bodies · 3
+retired" and "show retired". What a round does stays in the "i" beside
+"Evolution".
+
+**Following.** The rule asked for was already there: with Live on, when the
+attempt on screen ends the arena moves to the body in training. Measured
+before any change, on a copy of the owner's data with a new search for Dog:
+the arena went Body 1, 2, 3, 4 in Play, each at the end of an attempt, and
+the same in Lab. What made it look stuck:
+
+1. **An untrained robot's attempt is long.** Dog's first one runs to the
+   time limit, 101.8 s; the search trained three bodies meanwhile. Not
+   changed: the attempt plays to its end, and skip goes to the body in
+   training at once.
+2. **A body chosen by hand is held, and Play did not say so.** The body
+   chip now reads like the brain chip: a green dot while it follows
+   ("Body 2 training" on the body in training), a pause mark and "held" in
+   yellow for a body chosen by hand. Its tooltip says where training is
+   ("Holding Dog; training is at Body 3").
+3. **A brain chosen by hand did not hold its body.** The brain chip said
+   "held", and at the end of the attempt the arena went to the next body
+   all the same. Now a held brain keeps the arena where it is; both chips
+   say "held". "Follow training", Live and skip let it go.
+4. **A search could open not following.** If the search reported (it
+   entered a body) while its family tree was still being fetched, the
+   second request was taken for a refresh and the search opened on its
+   best body, Live off. The first tree of a selected search now opens it,
+   whichever request brings it: on the body in training, Live on.
+
+**Built** (13 December 2026). `trainingGroupModel.ts` and
+`TrainingGroup.tsx` (four controls), `SearchPanels.tsx` (the header; no
+`RoundSteps`), `bodiesText` and `bodyChipState` in `searchModel.ts`,
+`BodyChip` in `TrainViews.tsx`, `nextDue` in `arenaStore.ts`, `loadDetail`
+in `searchStore.ts`, `styles.css`, `views.css`, `look.css`.
+
+**Changed after checking.**
+
+- A held brain was first made to turn the search's Live off. Then
+  "Newest" on the brain chip freed the brain and left the body held, two
+  steps to get back. Now the arena itself does not move on while a brain is
+  held, the search's Live is left alone, and one click on "Follow training"
+  frees both.
+- The arena in Lab is 34 px taller (the strip's height): 406 px at
+  1440 × 900, the page still one screen.
+- Settings and Reset brain keep their labels down to 1320 px (before:
+  1440). At 1320 px with "round 7 · body 1 of 6", 75 px are left.
+
+**Checked.**
+
+- 541 tests in 47 files, type check, build. The two tests for points 3 and
+  4 fail on the code before.
+- In the browser, the release server on a copy of the owner's data, Dog's
+  search of 6 bodies running:
+  - Play follows: Dog, Body 1, Body 3, Body 5, each when the attempt ended.
+    The chip says "training" only on the body in training.
+  - Dog chosen by hand: "Dog held", yellow, still there after the search
+    went on to its next body. "Follow training" went to the body in
+    training.
+  - Brain 150 of Body 6 chosen on the timeline: "Body 6 held", "brain 150
+    held", still there 40 s later with training at Body 7. "Follow
+    training" freed both; Live in Lab did the same.
+  - The page reloaded while the search ran: opened on the body in
+    training, following.
+  - Lab: "6 bodies · 4 retired"; "show retired" drew Rover's 11 retired
+    bodies (17 in the tree, 9 without); no page scroll at 1440 × 900.
+  - The top row at 1440, 1320, 1319 and 1200 px: one row, labels at
+    1320 px and wider.
+- The README's two pictures are taken again.
+
+**Not checked.**
+
+- Point 4 in the browser: the slow request is made in a test, not seen on
+  the page.
+- The body chip with a long body name and "training" in a narrow window.
+- The Evolution header in a narrow Lab column, where the count, "show
+  retired", "stop after" and Discard share one row.
+- A keyboard alone, or a screen reader.

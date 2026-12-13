@@ -2851,7 +2851,7 @@ input[type="range"] {
   width: 46px;
   padding: 2px 5px;
 }
-/* ---------- body search: one status, the steps of a round, the bodies as a family tree ---------- */
+/* ---------- body search: one status, the bodies as a family tree ---------- */
 .search-status {
   display: inline-flex;
   align-items: center;
@@ -2861,59 +2861,6 @@ input[type="range"] {
   margin: 0;
   padding: 8px 14px 0;
   color: var(--danger);
-}
-/* What a round does, the step it is at lit. */
-.round-steps {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 34px;
-  padding: 6px 14px 0;
-  font-size: 11px;
-  color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-}
-.round-step {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-  padding: 3px 9px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.round-step b {
-  color: var(--text-2);
-  font-weight: 600;
-}
-.round-step.now {
-  border-color: rgba(107, 212, 154, 0.45);
-  color: var(--text-2);
-}
-.round-step.now b {
-  color: var(--ok);
-}
-.round-step.now.paused {
-  border-color: rgba(242, 193, 78, 0.45);
-}
-.round-step.now.paused b {
-  color: var(--warn);
-}
-.round-arrow {
-  flex: none;
-  color: var(--line-2);
-  font-size: 14px;
-}
-.round-count {
-  flex: none;
-  margin-left: auto;
-  font-size: 10.5px;
-}
-.round-steps .chip-toggle {
-  flex: none;
 }
 /* The family tree: every body beside the one it was made from. Its place has a set height (the bar under the panel
    changes it); the tree is a canvas inside it, moved by dragging and zoomed with the wheel. */

@@ -1,9 +1,10 @@
-// The body search's own panels: one "Evolution" panel ("stop after N more
-// rounds" and Discard, while the state and Train, Pause, Stop, Settings and
-// Reset brain are the top row's training section, whose Family tree opens
-// this panel; the steps of a round, and the bodies as a family tree: who
-// came from whom, which one is training, which one is on screen, the scores;
-// the tree is moved by dragging and zoomed with the wheel), the
+// The body search's own panels: one "Evolution" panel (in its header how
+// many bodies there are, the switch that draws the retired ones and, while
+// the search is stopped, "stop after N more rounds" and Discard; the state,
+// where the round is, Train, Pause, Settings and Reset brain are the top
+// row's training section; then the bodies as a family tree: who came from
+// whom, which one is training, which one is on screen, the scores; the tree
+// is moved by dragging and zoomed with the wheel), the
 // chosen body's attempts in the usual arena, "best body against the starting
 // design" round by round, and the chosen body's details with "Save as" for a
 // changed body and "Revert to this body" on a stopped search (the bodies
@@ -35,21 +36,19 @@ import { ArenaCanvas, PlaybackBar, type LiveControl } from "./Arena";
 import { CoursePicker } from "../pickers/CoursePicker";
 import { brainOf, discardQuestion } from "./oneBrain";
 import {
+  bodiesText,
   bodyName,
   bodyNameLower,
   changesSentence,
   changesShort,
   coursesText,
   familyTree,
-  firstReplacementRound,
-  KEEP_BODIES_STEP,
   inCourses,
   inSearch,
   latestScore,
   lifeText,
   lineage,
   ordinal,
-  nextParentsText,
   protectedFor,
   revertOffer,
   revertQuestion,
@@ -59,7 +58,6 @@ import {
   roundEnd,
   roundProgress,
   roundSeries,
-  roundStep,
   roundText,
   stopAtText,
   searchSetSize,
@@ -100,11 +98,14 @@ function useLiveInfo(detail: SearchDetail): SearchInfo {
 
 /**
  * The panel's meta: the rounds done while it is stopped (while it trains the
- * top row says the round, once; the steps say which step it is at), and how
- * its brains learn.
+ * top row says the round and where it is in it), how many bodies there are,
+ * and how its brains learn.
  */
 function SearchStatus({ detail, s }: { detail: SearchDetail; s: SearchInfo }) {
   const stopAt = stopAtText(s);
+  // Removed bodies are no longer part of the search: not counted, not drawn.
+  const kept = inSearch(detail.summary.variants);
+  const retired = kept.filter((v) => v.retired !== null).length;
   return (
     <span className="search-status">
       {s.status === "stopped" && (
@@ -112,6 +113,10 @@ function SearchStatus({ detail, s }: { detail: SearchDetail; s: SearchInfo }) {
           <span tabIndex={0}>{roundText(s)}</span>
         </Tip>
       )}
+      <span>
+        {s.status === "stopped" ? "· " : ""}
+        {bodiesText(kept.length - retired, retired)}
+      </span>
       <LearnerTag kind={s.learner} />
     </span>
   );
@@ -120,7 +125,7 @@ function SearchStatus({ detail, s }: { detail: SearchDetail; s: SearchInfo }) {
 /**
  * The search's own tools, while it is stopped: "stop after N more rounds",
  * which the top row's Train uses (roundsLimit.ts), and Discard. Train,
- * Pause, Stop, Settings and Reset brain are the top row's.
+ * Pause, Settings and Reset brain are the top row's.
  */
 function SearchControls({ s, onError }: { s: SearchInfo; onError(e: string | null): void }) {
   const ready = useApp(selectServerReady);
@@ -168,92 +173,38 @@ function SearchControls({ s, onError }: { s: SearchInfo; onError(e: string | nul
   );
 }
 
-/** The search in one panel: its own tools (while it is stopped), the steps of a round, and the bodies as a family tree. */
+/** The search in one panel: in its header the switch that draws the retired bodies and its own tools (while it is stopped), then the bodies as a family tree. */
 export function SearchPanel({ detail }: { detail: SearchDetail }) {
   const s = useLiveInfo(detail);
   const all = usePanels((p) => panelOpen(p.open, TREE_ALL, false));
   const [err, setErr] = useState<string | null>(null);
+  const anyRetired = inSearch(detail.summary.variants).some((v) => v.retired !== null);
+  const stopped = s.status === "stopped";
   return (
     <Panel
       id="search.view"
       title="Evolution"
       tip="A family tree of the robot's bodies, the starting design on the left. Every round each living body's brain trains, then all are compared on the same test. With Body search on, the weaker are retired and changed copies of the better replace them. Click a body to watch it. Drag to move, scroll to zoom; the bar under the tree resizes it."
       meta={<SearchStatus detail={detail} s={s} />}
-      right={s.status === "stopped" ? <SearchControls s={s} onError={setErr} /> : undefined}
+      right={
+        anyRetired || stopped ? (
+          <>
+            {anyRetired && (
+              <Tip text={'Draws the retired bodies too. Off: "+3" on a body counts the retired bodies made from it.'}>
+                <button className={`chip-toggle${all ? " on" : ""}`} aria-pressed={all} onClick={() => usePanels.getState().setOpen(TREE_ALL, !all)}>
+                  show retired
+                </button>
+              </Tip>
+            )}
+            {stopped && <SearchControls s={s} onError={setErr} />}
+          </>
+        ) : undefined
+      }
       className="search-panel"
     >
       {err && <p className="note search-err">{err}</p>}
-      <RoundSteps detail={detail} s={s} all={all} />
       <FamilyTree detail={detail} s={s} all={all} />
     </Panel>
-  );
-}
-
-// ---------------------------------------------------------------- the steps of a round
-
-/**
- * What a round does, as three steps in a row, the one it is at lit: every
- * body trains in turn, all are compared, the weaker are replaced. On the
- * right, how many bodies live and were made, and the switch that draws the
- * retired ones.
- */
-function RoundSteps({ detail, s, all }: { detail: SearchDetail; s: SearchInfo; all: boolean }) {
-  const training = useSteadyTraining(s);
-  const summary = detail.summary;
-  const { tries, grace } = summary.config;
-  // The round in progress keeps its length when the setting changes.
-  const stage = roundEnd(summary) - roundBegan(summary);
-  // Removed bodies are no longer part of the search: not counted, not drawn.
-  const kept = inSearch(summary.variants);
-  const living = kept.filter((v) => v.retired === null).map((v) => v.id);
-  const n = searchSetSize(summary);
-  const first = firstReplacementRound(summary);
-  // Body search off for this search (the live value): its rounds keep the bodies as they are.
-  const keeping = !s.evolving;
-  // Just reverted to a body: the next new bodies are made from it, said here once.
-  const next = nextParentsText({ ...summary, evolving: s.evolving });
-  const protect = `A new body cannot be retired in its first ${grace === 1 ? "comparison" : `${grace} comparisons`}, and the starting design never is.`;
-  const replaceTip = next ? `${next.tip} ${protect}` : `The weaker half is retired, and changed copies of the better bodies take their places: one change each (two when a mirror pair changes together), starting with the parent's brain. ${protect} Then the next round begins.`;
-  const at = roundStep(s, training);
-  const place = training !== null ? living.indexOf(training) + 1 : 0;
-  const cls = (step: "train" | "compare") => (at === step ? ` now ${s.status}` : "");
-  return (
-    <div className="round-steps">
-      <Tip text={`Every living body's brain trains in turn, ${stage} generations each, from where it stood. The body in training is marked in the tree.`}>
-        <span className={`round-step${cls("train")}`} tabIndex={0}>
-          <b>1 Train</b>
-          {at === "train" && place > 0 ? `body ${place} of ${living.length}` : `each body's brain, ${stage} generations`}
-        </span>
-      </Tip>
-      <span className="round-arrow" aria-hidden>
-        ›
-      </span>
-      <Tip text={`Then every body is scored on the same standard test${n !== null ? `, ${n} courses` : ""}, ${tries} ${tries === 1 ? "try" : "tries"} per course. The number on a body is its latest score.`}>
-        <span className={`round-step${cls("compare")}`} tabIndex={0}>
-          <b>2 Compare</b>
-          {n !== null ? `one test, scores of ${n}` : "one test for all"}
-        </span>
-      </Tip>
-      <span className="round-arrow" aria-hidden>
-        ›
-      </span>
-      <Tip text={keeping ? KEEP_BODIES_STEP.tip : replaceTip}>
-        <span className="round-step" tabIndex={0}>
-          <b>3 Replace</b>
-          {keeping ? KEEP_BODIES_STEP.short : next ? next.short : first !== null ? `first after round ${first}` : "weaker out, changed copies in"}
-        </span>
-      </Tip>
-      <span className="round-count mono">
-        {living.length} living · {kept.length} made
-      </span>
-      {kept.some((v) => v.retired !== null) && (
-        <Tip text={'Draw every body the search has made, the retired ones too. Off: only the lines that still live; "+3" on a body counts retired bodies made from it that are not drawn.'}>
-          <button className={`chip-toggle${all ? " on" : ""}`} aria-pressed={all} onClick={() => usePanels.getState().setOpen(TREE_ALL, !all)}>
-            retired
-          </button>
-        </Tip>
-      )}
-    </div>
   );
 }
 

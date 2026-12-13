@@ -304,6 +304,33 @@ describe("Live in a body search: moving on to the body in training", () => {
     expect(went).toBe(1);
   });
 
+  it("does not move on from a brain picked by hand, until the newest is asked for", () => {
+    arena.pickGeneration(3);
+    want = true;
+    expect(arena.autoChangePending()).toBe(false);
+    toEnd();
+    arena.onPlaybackEnd();
+    arena.onRunChanged();
+    vi.advanceTimersByTime(20_000);
+    expect(went).toBe(0);
+    // Skip to newest is the body in training, at once.
+    expect(arena.skipTarget()).toEqual({ kind: "body" });
+    arena.skipToNewest(true);
+    expect(went).toBe(1);
+  });
+
+  it("moves on again once a held brain is let go", () => {
+    arena.pickGeneration(3);
+    want = true;
+    toEnd();
+    arena.onPlaybackEnd();
+    expect(went).toBe(0);
+    arena.useArena.getState().set({ generation: null, follow: true });
+    expect(arena.autoChangePending()).toBe(true);
+    arena.onRunChanged();
+    expect(went).toBe(1);
+  });
+
   it("is where skip to newest goes, at once", () => {
     expect(arena.skipTarget()).toBeNull();
     want = true;

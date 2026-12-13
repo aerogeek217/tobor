@@ -1,17 +1,16 @@
 // The one screen: in the top bar the robot, its pencil and its training (the
-// training section, TrainingGroup.tsx: Train, or Pause while it trains, Stop,
-// the app-wide Body search switch (on: training also tries changed bodies;
-// off: it changes no body), Settings, Reset brain, Family tree, then the
-// state), then the robot in one of two views (TrainViews.tsx): Play, to watch
-// it, or Lab, with every panel.
+// training section, TrainingGroup.tsx: Train, or Pause while it trains, the
+// app-wide Body search switch (on: training also tries changed bodies; off:
+// it changes no body), Settings, Reset brain, then the state), then the robot
+// in one of two views (TrainViews.tsx): Play, to watch it, or Lab, with every
+// panel.
 // A robot has one training (oneBrain.ts): its brain, and its body search when
 // it has one, whose starting design is the robot and whose body 0's run is
 // the robot's brain. So nothing is chosen but the robot and, for a robot with
 // a search, the body on screen: one choice for both views (Lab's family tree,
 // Play's body chip), as is the search's Live. The course is chosen in the
 // arena's own header. Settings opens the dialog that started the training, to
-// change its settings (its search's when it has one); Family tree opens Lab's
-// Evolution panel.
+// change its settings (its search's when it has one).
 //
 // Data flow: trainStore.ts (runs list + selected RunDetail, kept live by Gen /
 // Eval / RunUpdate and re-synced on reconnect), searchStore.ts (searches and

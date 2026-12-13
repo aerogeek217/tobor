@@ -316,6 +316,26 @@ describe("Live in a search", () => {
     expect(t.store.getState().live).toBe(true);
   });
 
+  it("opens a running search live when it reports while its family tree is still on the way", async () => {
+    const i = info({ training: 1 });
+    const t = setup([i]);
+    t.details.set("s1", detail(i));
+    await t.sync.refresh();
+    // The server is slow to answer: every request for the tree waits.
+    const waiting: Array<() => void> = [];
+    (t.backend as unknown as { getSearch(id: string): Promise<SearchDetail> }).getSearch = (id) => new Promise((res) => waiting.push(() => res(t.details.get(id)!)));
+    t.sync.select("s1");
+    // Meanwhile the search reports (it entered a body): the tree is asked for again, and that request is the one shown.
+    t.sock.push({ type: "search_update", search: info({ training: 1, living: 3 }) });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(waiting.length).toBe(2);
+    for (const w of waiting) w();
+    await flush();
+    expect(t.store.getState().body).toBe(1);
+    expect(t.store.getState().live).toBe(true);
+    expect(t.selected.at(-1)).toBe("s1-body1");
+  });
+
   it("does not move on to a body the loaded family tree does not have yet", async () => {
     const t = await open(info({ training: 0 }));
     t.sock.push({ type: "search_update", search: info({ training: 7 }) });

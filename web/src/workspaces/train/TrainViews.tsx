@@ -34,7 +34,7 @@ import type { RunData } from "./runModel";
 import { SearchArenaPanel, SearchBodySection, SearchChartPanel, SearchPanel, treeAreaHeight, useSteadyTraining } from "./SearchPanels";
 import { useSearch } from "./searchStore";
 import { getSearchSync } from "./sync";
-import { bodyChipName, bodyName, coursesText, inCourses, inSearch, ordinal, pickerBodies, searchSetSize } from "./searchModel";
+import { bodyChipName, bodyChipState, bodyName, coursesText, inCourses, inSearch, ordinal, pickerBodies, searchSetSize } from "./searchModel";
 import { BodyPicture } from "./BodyPicture";
 import { treeHeightRange } from "./treeView";
 
@@ -220,9 +220,12 @@ function GenChip({ run }: { run: RunDetail }) {
 /**
  * Play's body chip, for a robot with a body search: the body on screen, the
  * same choice as Lab's family tree (and the same Live: following training
- * moves it on with the search). Opens the living bodies in rank order with
- * their picture, name, place and score, the best and the one training
- * marked, and "Follow training" when a body was chosen by hand.
+ * moves it on with the search). While the search trains it says, as the
+ * brain chip does, whether the arena follows (a green dot, "training" on the
+ * body in training) or holds a body or a brain chosen by hand ("held"). Opens the
+ * living bodies in rank order with their picture, name, place and score, the
+ * best and the one training marked, and "Follow training" when a body is
+ * held.
  */
 function BodyChip({ detail }: { detail: SearchDetail }) {
   const chosen = useSearch((x) => x.body);
@@ -235,20 +238,31 @@ function BodyChip({ detail }: { detail: SearchDetail }) {
   const pictures = new Map(detail.bodies.map((b) => [b.variant, b.robot]));
   const rows = pickerBodies(detail.summary, info.status === "stopped" ? null : training);
   const retired = inSearch(detail.summary.variants).some((v) => v.retired !== null);
-  const follow = !live && info.status !== "stopped";
+  // A brain picked by hand holds the arena too: it does not move on with the search.
+  const heldBrain = useArena((a) => a.generation !== null);
+  const state = bodyChipState({ status: info.status, live: live && !heldBrain, shown, training });
+  const follow = state?.held ?? false;
+  const name = bodyChipName(shown, robotName);
+  const at = info.training !== null && info.training !== shown ? `; training is at ${bodyChipName(info.training, robotName)}` : "";
   const pic = (id: number, h: number) => {
     const robot = pictures.get(id);
     return robot ? <BodyPicture robot={robot} height={h} pad={3} sharp={1.5} look="friendly" /> : <span className="body-pic" />;
   };
   return (
     <Picker
-      label={`Body on screen: ${bodyChipName(shown, robotName)}`}
-      className="body-pk"
+      label={!state ? `Body on screen: ${name}` : state.held ? `Holding ${name}${at}` : `Following the body in training: ${name}`}
+      className={`body-pk${state?.held ? " holding" : ""}`}
       popClassName="body-pop"
       button={
         <>
           {pic(shown, 24)}
-          <span className="pk-name">{bodyChipName(shown, robotName)}</span>
+          <span className="pk-name">{name}</span>
+          {state && (
+            <span className="body-state">
+              {state.held ? <PauseGlyph /> : <i className="follow-dot" />}
+              {state.word}
+            </span>
+          )}
         </>
       }
     >
@@ -261,6 +275,8 @@ function BodyChip({ detail }: { detail: SearchDetail }) {
                 {...PICK_ATTR}
                 className="pk-follow"
                 onClick={() => {
+                  // A brain held on the body in training is let go with it.
+                  if (heldBrain) trainArena.updateArena({ generation: null, follow: true });
                   if (info.training !== null) getSearchSync().showBody(info.training, true);
                   else getSearchSync().setLive(true);
                   close();
@@ -454,7 +470,7 @@ export function TrainLab({ run, version, sync, onPick, banner }: { run: RunDetai
 /** Remembered height of the family tree's place (the divider between it and the arena). */
 const TREE_SIZE = "search.tree";
 /** What a window holds besides the tree and the arena in the search view, px (views.css uses the same number). */
-const ARENA_CHROME = 276;
+const ARENA_CHROME = 242;
 /** The least the arena is drawn at, px (views.css), and what it keeps before the tree's usual height gives way. */
 const ARENA_MIN = 224;
 const ARENA_ROOM = 260;

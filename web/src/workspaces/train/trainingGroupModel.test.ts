@@ -18,7 +18,6 @@ const input = (p: Partial<GroupInput> = {}): GroupInput => ({
   canTrain: true,
   asksSettings: false,
   tips: TIPS,
-  noSearchWhy: null,
   rounds: { value: null, bad: false },
   error: null,
   ...p,
@@ -57,13 +56,14 @@ describe("the top row's training group", () => {
     expect(after({ status: "running" })).toEqual(["state"]);
   });
 
-  it("has no Stop: one button trains and pauses", () => {
-    expect(CONTROLS).toEqual(["main", "bodySearch", "settings", "reset", "tree"]);
+  it("has no Stop and no Family tree: one button trains and pauses", () => {
+    expect(CONTROLS).toEqual(["main", "bodySearch", "settings", "reset"]);
     for (const status of ["stopped", "running", "paused"] as const) {
       for (const waiting of [null, "start", "pause"] as const) {
         const g = trainingGroup(input({ status, waiting, search: search({ status }) }));
-        expect(buttons(g)).toEqual([status === "running" ? "Pause" : "Train", "Settings", "Reset brain", "Family tree"]);
+        expect(buttons(g)).toEqual([status === "running" ? "Pause" : "Train", "Settings", "Reset brain"]);
         expect(g.parts.map((x) => x.kind)).not.toContain("stop");
+        expect(g.parts.map((x) => x.kind)).not.toContain("tree");
       }
     }
   });
@@ -215,20 +215,12 @@ describe("the training section's other controls", () => {
     expect(trainingGroup(input({ resetBusy: true })).reset).toMatchObject({ disabled: true, spinner: true, label: "Reset brain" });
   });
 
-  it("offers the family tree only for a robot with a body search", () => {
-    expect(trainingGroup(input()).tree).toMatchObject({ label: "Family tree", disabled: true, tip: "No body search yet" });
-    expect(trainingGroup(input({ noSearchWhy: "Not with this brain." })).tree).toMatchObject({ disabled: true, tip: "No body search with this brain" });
-    for (const status of ["stopped", "running", "paused"] as const) {
-      expect(trainingGroup(input({ status, search: search({ status }) })).tree).toMatchObject({ disabled: false, tip: "Opens the Evolution panel in Lab" });
-    }
-  });
-
   it("keeps its tooltips short, never asking how, what or which", () => {
     for (const status of ["stopped", "running", "paused"] as const) {
       for (const hasBrain of [false, true]) {
         for (const waiting of [null, "start", "pause"] as const) {
           const g = trainingGroup(input({ status, hasBrain, waiting, resetOffered: hasBrain && status === "stopped" }));
-          for (const b of [g.settings, g.reset, g.tree]) {
+          for (const b of [g.settings, g.reset]) {
             expect(b.tip).not.toMatch(/^(How|What|Which)\b/);
             expect(b.tip).not.toMatch(/practi[cs]e|resume|train more|\bstop/i);
             expect(b.tip.length).toBeLessThan(45);
@@ -272,7 +264,7 @@ describe("a button that answers at once", () => {
   it("spins nothing while nothing waits", () => {
     for (const status of ["stopped", "running", "paused"] as const) {
       const g = trainingGroup(input({ status }));
-      expect([g.main, g.settings, g.reset, g.tree].some((b) => b.spinner)).toBe(false);
+      expect([g.main, g.settings, g.reset].some((b) => b.spinner)).toBe(false);
     }
   });
 });

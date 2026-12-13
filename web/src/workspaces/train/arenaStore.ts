@@ -98,7 +98,8 @@ export interface ArenaHandle {
    * True when an automatic change is waiting for the replay on screen to
    * end: Live and a newer brain exists, training stopped and the final brain
    * is not the one shown, the brain shown was rolled back, or (a body search)
-   * Live and the search trains another body than the one shown.
+   * Live and the search trains another body than the one shown, unless a
+   * brain picked by hand is held.
    */
   autoChangePending(): boolean;
   /** The replay on screen reached its end (or looped): make a waiting automatic change. */
@@ -136,7 +137,9 @@ export interface ArenaOptions {
   /**
    * Another session to move on to (a body search, live: the body it trains
    * now). Like every automatic change it waits for the replay on screen to
-   * end; `go` then opens that session, which resets the arena for it.
+   * end; `go` then opens that session, which resets the arena for it. A
+   * brain picked by hand is held: the arena does not move on from it by
+   * itself, only when the user asks for the newest.
    */
   next?: { pending(): boolean; go(): void };
 }
@@ -227,11 +230,14 @@ export function createArena(opts: ArenaOptions): ArenaHandle {
   // end (or happen at once when it has already ended or nothing is showing).
   // What the user does (course, generation, view, "skip to newest", Run, Live
   // on, retry) goes through requestReplay directly and acts at once.
+  /** Another session waits to take over, and no brain picked by hand holds the one on screen. */
+  const nextDue = (): boolean => useArena.getState().generation === null && !!opts.next?.pending();
+
   const autoChangePending = (): boolean => {
     const a = useArena.getState();
     const run = opts.getRun();
     if (!run || !a.course) return false;
-    if (opts.next?.pending()) return true;
+    if (nextDue()) return true;
     const shown = a.replay?.header.generation ?? null;
     // The brain shown no longer exists (server restarted after a crash).
     if (shown !== null && shown > run.summary.generation) return true;
@@ -258,8 +264,8 @@ export function createArena(opts: ArenaOptions): ArenaHandle {
     const a = useArena.getState();
     if (a.replay && !clock.ended) return true; // still playing: wait for its end
     // Another session takes over (the next body of a search): open it.
-    if (opts.next?.pending()) {
-      opts.next.go();
+    if (nextDue()) {
+      opts.next!.go();
       return true;
     }
     // A replay already on its way is shown when it arrives.

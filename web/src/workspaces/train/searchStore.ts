@@ -149,14 +149,18 @@ export function connectSearchSync(store: SearchStore, t: SyncTransport, getBacke
       const d = await b.getSearch(id);
       if (seq !== detailSeq || get().selected !== id) return;
       learnSize(d);
+      // The first detail of a search since it was selected opens it, whichever
+      // request brought it: an update that arrives while the first request is
+      // on its way asks again, and that later request is the one shown.
+      const opening = !keepBody || get().detail?.info.id !== id;
       set({ detail: d, detailLoading: false, searches: upsertSearch(get().searches, d.info) });
       const cur = get().body;
-      const keep = keepBody && cur !== null && d.bodies.some((x) => x.variant === cur);
+      const keep = !opening && cur !== null && d.bodies.some((x) => x.variant === cur);
       // A search just opened is live while it searches: it shows the body
       // in training. Not searching (or between two bodies): its best body.
       const searching = d.info.status !== "stopped";
-      const want = keep ? cur : !keepBody && searching && d.info.training !== null ? d.info.training : (d.info.best ?? 0);
-      if (want !== cur || !had) showBody(want, keepBody ? get().live : searching);
+      const want = keep ? cur : opening && searching && d.info.training !== null ? d.info.training : (d.info.best ?? 0);
+      if (want !== cur || opening) showBody(want, opening ? searching : get().live);
     } catch (e) {
       if (seq !== detailSeq || get().selected !== id) return;
       if ((e as BackendError).status === 404) {

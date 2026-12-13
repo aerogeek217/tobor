@@ -113,6 +113,21 @@ export function bodyToFollow(p: { live: boolean; shown: number | null; info: Pic
   return t;
 }
 
+/**
+ * Play's body chip while its search trains, as the brain chip beside it:
+ * whether the arena is held (a body or a brain was chosen by hand: `live`
+ * is false then, and the arena stays on it), and the word after the body's
+ * name. Following, the word says only what is
+ * so: "training" when the body on screen is the one in training, nothing
+ * while the last attempt of the body before still plays or the bodies are
+ * compared. Null for a search that is stopped: there is nothing to follow.
+ */
+export function bodyChipState(p: { status: SearchInfo["status"]; live: boolean; shown: number; training: number | null }): { held: boolean; word: string | null } | null {
+  if (p.status === "stopped") return null;
+  if (!p.live) return { held: true, word: "held" };
+  return { held: false, word: p.training === p.shown ? (p.status === "paused" ? "paused" : "training") : null };
+}
+
 /** A body's name on Play's body chip: the robot's name for the starting design (it is the robot), else "Body 5". */
 export const bodyChipName = (id: number, robotName: string): string => (id === 0 ? robotName : bodyName(id));
 
@@ -158,19 +173,15 @@ export function pickerBodies(summary: Pick<BodySearchSummary, "round" | "variant
   });
 }
 
+/** The Evolution panel's count of bodies: "6 bodies", "6 bodies · 3 retired". */
+export function bodiesText(living: number, retired: number): string {
+  return `${living} ${living === 1 ? "body" : "bodies"}${retired > 0 ? ` · ${retired} retired` : ""}`;
+}
+
 /** The round being worked on (rounds completed + 1) while it runs; rounds completed when stopped. */
 export function roundText(s: Pick<SearchInfo, "status" | "round">): string {
   if (s.status === "stopped") return s.round === 0 ? "no round finished yet" : `${s.round} round${s.round === 1 ? "" : "s"} done`;
   return `round ${s.round + 1}`;
-}
-
-/**
- * Where a search is in its round: training its bodies in turn, or comparing
- * them (it runs and no body is in training); null when it is stopped.
- */
-export function roundStep(s: Pick<SearchInfo, "status">, training: number | null): "train" | "compare" | null {
-  if (s.status === "stopped") return null;
-  return training !== null ? "train" : "compare";
 }
 
 /** The round limit in words: "stops after round 10", "stopped by itself after round 10"; null without a limit. */
@@ -341,18 +352,6 @@ export function familyTree(all: ReadonlyArray<Pick<BodyVariant, "id" | "parent" 
   return { nodes, rows, columns };
 }
 
-/**
- * When the first changed bodies can be replaced: a new body is safe for its
- * first `grace` comparisons, so until the comparison of round `grace + 1`
- * the search trains the bodies it began with. Null once a body has been
- * retired or made after the start (the tree shows it then).
- */
-export function firstReplacementRound(summary: Pick<BodySearchSummary, "config" | "round" | "variants">): number | null {
-  if (inSearch(summary.variants).some((v) => v.retired !== null || v.born > 0)) return null;
-  const round = summary.config.grace + 1;
-  return summary.round < round ? round : null;
-}
-
 // ---------------------------------------------------------------- the round, the line of parents
 
 /**
@@ -485,37 +484,6 @@ export function revertQuestion(v: Pick<BodyVariant, "id" | "retired">, variants:
     choices: [{ key: "revert", label: "Revert", tone: "danger" }],
   };
 }
-
-/**
- * The living bodies the search was reverted to since the last round it
- * completed: the next breed step makes its new bodies from these only.
- * Empty in every other case, and while the search keeps its bodies as they
- * are (`evolving` false: no body is made).
- */
-export function nextParents(summary: Pick<BodySearchSummary, "round" | "variants"> & { evolving?: boolean }): number[] {
-  if (summary.evolving === false) return [];
-  return inSearch(summary.variants)
-    .filter((v) => v.retired === null && v.restored !== null && v.restored === summary.round)
-    .map((v) => v.id);
-}
-
-/** Step 3 of the round after a revert: "next from body 6", with the rest for its tooltip; null when nothing was reverted to. */
-export function nextParentsText(summary: Pick<BodySearchSummary, "round" | "variants"> & { evolving?: boolean }): { short: string; tip: string } | null {
-  const ids = nextParents(summary);
-  if (!ids.length) return null;
-  const names = andList(ids.map(bodyNameLower));
-  const it = ids.length === 1 ? "it" : "each";
-  return {
-    short: `next from ${names}`,
-    tip: `The search was reverted to ${names}: the next round makes at least one changed copy of ${it}, and no new body from any other. After that, round by round, the weaker half is retired and changed copies of the better bodies take their places, as usual.`,
-  };
-}
-
-/** Step 3 of the round while Body search is off for the search: its words and its tooltip. */
-export const KEEP_BODIES_STEP = {
-  short: "off: bodies stay as they are",
-  tip: "Body search is off: no body is retired or made. Rounds still train and compare the bodies there are. The Body search switch in the top bar turns it back on.",
-};
 
 /** A body's own line after the search was reverted to it: "The search was reverted to it after round 6."; null if it never was. */
 export function revertedText(v: Pick<BodyVariant, "restored">): string | null {

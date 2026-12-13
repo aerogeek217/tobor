@@ -3,10 +3,10 @@
 // always there, in one fixed order, and never moves; one that cannot act is
 // disabled, its tooltip saying why: the main button (always the same width:
 // "Train" while the robot does not train, with or without a brain; "Pause"
-// while it trains), the Body search switch, Settings, Reset brain and Family
-// tree. After them, only when they apply, as they are not controls: the
-// robot's state, another robot that trains (named, a click going to it), an
-// error. Nothing is said for "not training": the button says it.
+// while it trains), the Body search switch, Settings and Reset brain. After
+// them, only when they apply, as they are not controls: the robot's state,
+// another robot that trains (named, a click going to it), an error. Nothing
+// is said for "not training": the button says it.
 //
 // There is no Stop: Pause saves the training on the server and unloads it,
 // and Train carries on exactly where it was. A training the server only
@@ -42,7 +42,7 @@ export interface GroupOther {
   led: GroupLed;
 }
 
-export type GroupAction = "train" | "pause" | "resume" | "settings" | "reset" | "tree";
+export type GroupAction = "train" | "pause" | "resume" | "settings" | "reset";
 
 export interface GroupButton {
   action: GroupAction;
@@ -64,13 +64,12 @@ export type GroupPart =
   | { kind: "bodySearch" }
   | { kind: "settings"; button: GroupButton }
   | { kind: "reset"; button: GroupButton }
-  | { kind: "tree"; button: GroupButton }
   | { kind: "state"; state: GroupState }
   | { kind: "other"; other: GroupOther }
   | { kind: "error"; text: string };
 
 /** The controls, always shown, in this order. */
-export const CONTROLS = ["main", "bodySearch", "settings", "reset", "tree"] as const;
+export const CONTROLS = ["main", "bodySearch", "settings", "reset"] as const;
 
 export interface TrainingGroup {
   /** The main button, the section's first element in every state: Train, or Pause while it trains. */
@@ -80,8 +79,6 @@ export interface TrainingGroup {
   /** Which dialog Settings opens: the change of the training's settings, or the new training's. */
   settingsOpens: "change" | "new";
   reset: GroupButton;
-  /** Family tree: Lab's Evolution panel. */
-  tree: GroupButton;
   /** The robot's own training state, or what it waits for; null while it does not train and waits for nothing. */
   state: GroupState | null;
   other: GroupOther | null;
@@ -126,8 +123,6 @@ export interface GroupInput {
   /** Train asks the body search's settings first (the switch is on, no search yet). */
   asksSettings: boolean;
   tips: { train: string; pause: string };
-  /** Why the robot's brain cannot take a body search (`noSearchWhy`); null when it can, or has one. */
-  noSearchWhy: string | null;
   /** "Stop after N more rounds" of the Body search panel: its number, or that it is not one. */
   rounds: RoundsLimit;
   error: string | null;
@@ -259,14 +254,12 @@ export function trainingGroup(p: GroupInput): TrainingGroup {
     disabled: resetWhy !== null || p.resetBusy,
     spinner: p.resetBusy,
   };
-  const tree: GroupButton = { ...quiet, action: "tree", label: "Family tree", tip: p.search ? "Opens the Evolution panel in Lab" : p.noSearchWhy ? "No body search with this brain" : "No body search yet", disabled: p.search === null };
 
   const g = {
     main,
     settings,
     settingsOpens: fresh ? ("new" as const) : ("change" as const),
     reset,
-    tree,
     state: p.waiting ? waitState(p.waiting) : ownState(p),
     other: p.other ? otherState(p.other) : null,
     error: p.error,
@@ -276,7 +269,6 @@ export function trainingGroup(p: GroupInput): TrainingGroup {
     { kind: "bodySearch" },
     { kind: "settings", button: g.settings },
     { kind: "reset", button: g.reset },
-    { kind: "tree", button: g.tree },
   ];
   if (g.state) parts.push({ kind: "state", state: g.state });
   if (g.other) parts.push({ kind: "other", other: g.other });
