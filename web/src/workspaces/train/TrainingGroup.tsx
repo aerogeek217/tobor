@@ -1,6 +1,6 @@
 // The top row's training section, after the robot and its pencil, the same in
 // Play and Lab: one outlined group whose controls are always there, in the
-// same places: Train (Pause while it trains), Stop, the Body search switch
+// same places: Train (Pause while it trains), the Body search switch
 // (`bodySearch`, kept by TrainWorkspace.tsx), Settings, Reset brain and
 // Family tree; then the state, another robot that trains (named, a click
 // going to it) and an error, each when it applies. What it shows is decided
@@ -16,6 +16,7 @@ import { PauseGlyph, useResetBrain, useTrainingControls } from "./TrainPanels";
 import { useSearch } from "./searchStore";
 import { useSteadyTraining } from "./SearchPanels";
 import { inSearch } from "./searchModel";
+import { noSearchWhy } from "./oneBrain";
 import { useRoundsFor } from "./roundsLimit";
 import { trainingGroup, type GroupAction, type GroupButton, type GroupLed, type OtherTraining, type SearchStep } from "./trainingGroupModel";
 
@@ -23,7 +24,6 @@ const ICONS: Record<GroupAction, ReactNode> = {
   train: Icon.play,
   resume: Icon.play,
   pause: <PauseGlyph />,
-  stop: Icon.stop,
   settings: Icon.gear,
   reset: Icon.reset,
   tree: Icon.tree,
@@ -91,24 +91,24 @@ export function TrainingGroup({ robotId, bodySearch }: { robotId: string; bodySe
     resetBusy: r.busy,
     canTrain: c.canTrainMore,
     asksSettings: c.asksSettings,
-    tips: { train: c.trainMoreTip, pause: c.pauseTip, stop: c.stopTip },
+    tips: { train: c.trainMoreTip, pause: c.pauseTip },
+    noSearchWhy: noSearchWhy(c),
     rounds: limit,
     error: c.err,
   });
 
-  // Called in the click itself: a Train, Pause or Stop marks the robot as waiting before anything is sent.
+  // Called in the click itself: a Train or Pause marks the robot as waiting before anything is sent.
   const act = (a: GroupAction) => {
     if (a === "train") void c.trainMore(limit.value);
     else if (a === "pause") c.pause();
     else if (a === "resume") c.unpause();
-    else if (a === "stop") c.stop();
     else if (a === "settings") c.openSettings();
     else if (a === "reset") void r.reset();
     else showFamilyTree();
   };
 
   // Keyed by its place, not its action: the main button stays the same element from Train to Pause and back.
-  // `tg-icon` buttons lose their label at the second breakpoint, `tg-tool` ones at the first (look.css).
+  // The `tg-icon` button loses its label at the second breakpoint, `tg-tool` ones at the first (look.css).
   const button = (key: string, b: GroupButton, cls: string) => (
     <Tip key={key} text={b.tip}>
       <button type="button" className={`pill small tg-btn ${b.primary ? "primary" : "quiet"} ${cls}`} aria-label={b.label} aria-busy={b.spinner || undefined} disabled={b.disabled} onClick={() => act(b.action)}>
@@ -124,8 +124,6 @@ export function TrainingGroup({ robotId, bodySearch }: { robotId: string; bodySe
         switch (part.kind) {
           case "main":
             return button("main", part.button, "tg-main tg-icon");
-          case "stop":
-            return button("stop", part.button, "tg-icon");
           case "bodySearch":
             return <span key="bodySearch" className="tg-switch">{bodySearch}</span>;
           case "settings":

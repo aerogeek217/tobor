@@ -69,14 +69,14 @@ body {
 }
 /* The training section, after the robot and its pencil: one outlined group,
    faintly tinted with the accent. Its controls never move: the main button,
-   Train in the accent (Pause, quiet, while it trains), one fixed width; Stop;
+   Train in the accent (Pause, quiet, while it trains), one fixed width;
    the Body search switch; Settings, Reset brain and Family tree (quiet); then
    the state, another robot that trains (dashed, a click going to it) and an
    error, in red. It keeps its width: the robot's name is what gives way.
 
    Where it narrows (the media queries at the end of this file):
-     1519.98 px  Settings, Reset brain and Family tree lose their labels
-     1199.98 px  Train / Pause and Stop lose theirs; the state is shortened
+     1439.98 px  Settings, Reset brain and Family tree lose their labels
+     1199.98 px  Train / Pause loses its label; the state is shortened
       899.98 px  the state is its dot alone (a spinner while it waits) */
 .train-group {
   flex: none;
@@ -979,7 +979,7 @@ body {
 /* ---------- narrower windows (see state/layout.ts) ---------- */
 /* The training section's first step (see .train-group): Settings, Reset
    brain and Family tree as icons (their names in the tooltips). */
-@media (max-width: 1519.98px) {
+@media (max-width: 1439.98px) {
   .pill.tg-tool {
     width: 36px;
     padding: 0;
@@ -999,9 +999,8 @@ body {
     justify-content: center;
   }
   /* The training group: the short state; the main button (Train or Pause)
-     and Stop as icons, the same 36 px in every state (their names in the
-     tooltips); another robot by its name; an error as "!" (its words in the
-     tooltip). */
+     as an icon, the same 36 px in every state (its name in the tooltip);
+     another robot by its name; an error as "!" (its words in the tooltip). */
   .pill.tg-icon {
     width: 36px;
     padding: 0;

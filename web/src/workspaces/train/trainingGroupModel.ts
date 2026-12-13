@@ -2,18 +2,22 @@
 // says and which controls it has. The same in Play and Lab. Every control is
 // always there, in one fixed order, and never moves; one that cannot act is
 // disabled, its tooltip saying why: the main button (always the same width:
-// "Train" while the robot does not train, with or without a brain, and while
-// it is paused, since it carries on exactly where it was; "Pause" while it
-// trains), Stop, the Body search switch, Settings, Reset brain and Family
+// "Train" while the robot does not train, with or without a brain; "Pause"
+// while it trains), the Body search switch, Settings, Reset brain and Family
 // tree. After them, only when they apply, as they are not controls: the
 // robot's state, another robot that trains (named, a click going to it), an
 // error. Nothing is said for "not training": the button says it.
 //
-// A click on Train, Pause or Stop makes the robot wait for the server's answer
-// (`Wait`, kept per robot in trainingWait.ts): the clicked button spins, Train
-// and Stop are held, the state reads "Starting…", "Pausing…" or "Stopping…".
-// `waitEnd` says when that is over. What the controls do is
-// `useTrainingControls` (TrainPanels.tsx); this only decides.
+// There is no Stop: Pause saves the training on the server and unloads it,
+// and Train carries on exactly where it was. A training the server only
+// holds paused in memory (another page of an older build paused it) is shown
+// as "Paused", and Train carries it on.
+//
+// A click on Train or Pause makes the robot wait for the server's answer
+// (`Wait`, kept per robot in trainingWait.ts): the button spins and is held,
+// the state reads "Starting…" or "Pausing…". `waitEnd` says when that is
+// over. What the controls do is `useTrainingControls` (TrainPanels.tsx); this
+// only decides.
 import type { RunStatus, SearchInfo } from "../../api/types";
 import { roundText } from "./searchModel";
 
@@ -38,7 +42,7 @@ export interface GroupOther {
   led: GroupLed;
 }
 
-export type GroupAction = "train" | "pause" | "resume" | "stop" | "settings" | "reset" | "tree";
+export type GroupAction = "train" | "pause" | "resume" | "settings" | "reset" | "tree";
 
 export interface GroupButton {
   action: GroupAction;
@@ -51,13 +55,12 @@ export interface GroupButton {
   spinner: boolean;
 }
 
-/** What a click on Train, Pause or Stop waits for: the training to start (or carry on), to pause, to stop. */
-export type WaitKind = "start" | "pause" | "stop";
+/** What a click on Train or Pause waits for: the training to start (or carry on), or to be saved and unloaded. */
+export type WaitKind = "start" | "pause";
 
 /** One element of the section, in the order it is shown. */
 export type GroupPart =
   | { kind: "main"; button: GroupButton }
-  | { kind: "stop"; button: GroupButton }
   | { kind: "bodySearch" }
   | { kind: "settings"; button: GroupButton }
   | { kind: "reset"; button: GroupButton }
@@ -67,13 +70,11 @@ export type GroupPart =
   | { kind: "error"; text: string };
 
 /** The controls, always shown, in this order. */
-export const CONTROLS = ["main", "stop", "bodySearch", "settings", "reset", "tree"] as const;
+export const CONTROLS = ["main", "bodySearch", "settings", "reset", "tree"] as const;
 
 export interface TrainingGroup {
   /** The main button, the section's first element in every state: Train, or Pause while it trains. */
   main: GroupButton;
-  /** Stop, always there; disabled while the robot does not train. */
-  stop: GroupButton;
   /** Settings: of the robot's training, or for a robot with neither brain nor search the dialog Train opens. */
   settings: GroupButton;
   /** Which dialog Settings opens: the change of the training's settings, or the new training's. */
@@ -114,7 +115,7 @@ export interface GroupInput {
   step: SearchStep;
   other: OtherTraining | null;
   ready: boolean;
-  /** What a click on Train, Pause or Stop waits for; null when nothing. */
+  /** What a click on Train or Pause waits for; null when nothing. */
   waiting: WaitKind | null;
   /** Whether Reset brain is offered now (`resetOffered`: there is a brain and nothing trains). */
   resetOffered: boolean;
@@ -124,7 +125,9 @@ export interface GroupInput {
   canTrain: boolean;
   /** Train asks the body search's settings first (the switch is on, no search yet). */
   asksSettings: boolean;
-  tips: { train: string; pause: string; stop: string };
+  tips: { train: string; pause: string };
+  /** Why the robot's brain cannot take a body search (`noSearchWhy`); null when it can, or has one. */
+  noSearchWhy: string | null;
   /** "Stop after N more rounds" of the Body search panel: its number, or that it is not one. */
   rounds: RoundsLimit;
   error: string | null;
@@ -215,16 +218,16 @@ function trainButton(p: GroupInput): GroupButton {
 }
 
 /** What the state reads while the robot waits for the server. */
-export const WAIT_WORDS: Record<WaitKind, string> = { start: "Starting…", pause: "Pausing…", stop: "Stopping…" };
+export const WAIT_WORDS: Record<WaitKind, string> = { start: "Starting…", pause: "Pausing…" };
 const WAIT_TIP = "Waiting for the server";
 
 function waitState(kind: WaitKind): GroupState {
   return { text: WAIT_WORDS[kind], short: WAIT_WORDS[kind], tip: WAIT_TIP, led: "wait" };
 }
 
-/** Holds a button while the robot waits, the clicked one spinning; its label and place stay. */
-function held(b: GroupButton, spinner: boolean): GroupButton {
-  return { ...b, disabled: true, spinner, tip: spinner ? WAIT_TIP : b.tip };
+/** Holds the main button while the robot waits, spinning; its label and place stay. */
+function held(b: GroupButton): GroupButton {
+  return { ...b, disabled: true, spinner: true, tip: WAIT_TIP };
 }
 
 /** The training section of the top row, from the robot's training and what else trains. */
@@ -232,9 +235,7 @@ export function trainingGroup(p: GroupInput): TrainingGroup {
   const off = !p.ready;
   const quiet = { primary: false, spinner: false };
   const pause: GroupButton = { ...quiet, action: "pause", label: "Pause", tip: off ? OFFLINE : p.tips.pause, disabled: off };
-  const stopped = p.status === "stopped";
-  const stop: GroupButton = { ...quiet, action: "stop", label: "Stop", tip: off ? OFFLINE : stopped ? "Not training" : p.tips.stop, disabled: off || stopped };
-  // Paused, the main button is Train again: it carries on exactly where it was.
+  // Held paused in the server's memory (an older page did that): Train carries it on.
   const resume: GroupButton = {
     action: "resume",
     label: "Train",
@@ -244,15 +245,12 @@ export function trainingGroup(p: GroupInput): TrainingGroup {
     spinner: false,
   };
   let main = p.status === "running" ? pause : p.status === "paused" ? resume : trainButton(p);
-  let stopButton = stop;
-  if (p.waiting) {
-    main = held(main, p.waiting !== "stop");
-    stopButton = held(stop, p.waiting === "stop");
-  }
+  if (p.waiting) main = held(main);
 
   const fresh = !p.hasBrain && p.search === null;
   const settings: GroupButton = { ...quiet, action: "settings", label: "Settings", tip: off ? OFFLINE : fresh ? "Settings for the first training" : "Changes apply from here on", disabled: off };
-  const resetWhy = !p.hasBrain ? "No brain yet" : !p.resetOffered || p.waiting ? "Stop training first" : off ? OFFLINE : null;
+  // Held paused in memory, it is not saved yet: one more Train and Pause saves it.
+  const resetWhy = !p.hasBrain ? "No brain yet" : !p.resetOffered || p.waiting ? (p.status === "paused" && !p.waiting ? "Train and pause it once first" : "Pause training first") : off ? OFFLINE : null;
   const reset: GroupButton = {
     ...quiet,
     action: "reset",
@@ -261,11 +259,10 @@ export function trainingGroup(p: GroupInput): TrainingGroup {
     disabled: resetWhy !== null || p.resetBusy,
     spinner: p.resetBusy,
   };
-  const tree: GroupButton = { ...quiet, action: "tree", label: "Family tree", tip: p.search ? "Opens the Evolution panel in Lab" : "No body search yet", disabled: p.search === null };
+  const tree: GroupButton = { ...quiet, action: "tree", label: "Family tree", tip: p.search ? "Opens the Evolution panel in Lab" : p.noSearchWhy ? "No body search with this brain" : "No body search yet", disabled: p.search === null };
 
   const g = {
     main,
-    stop: stopButton,
     settings,
     settingsOpens: fresh ? ("new" as const) : ("change" as const),
     reset,
@@ -276,7 +273,6 @@ export function trainingGroup(p: GroupInput): TrainingGroup {
   };
   const parts: GroupPart[] = [
     { kind: "main", button: g.main },
-    { kind: "stop", button: g.stop },
     { kind: "bodySearch" },
     { kind: "settings", button: g.settings },
     { kind: "reset", button: g.reset },
@@ -294,7 +290,7 @@ export function trainingGroup(p: GroupInput): TrainingGroup {
 export const WAIT_LIMIT_MS = 30_000;
 export const NO_ANSWER = "No answer from the server.";
 
-/** What a click on Train, Pause or Stop waits for, from when, and the robot's training as it was then. */
+/** What a click on Train or Pause waits for, from when, and the robot's training as it was then. */
 export interface Wait {
   kind: WaitKind;
   /** `trainingKey` at the click. */
@@ -314,9 +310,9 @@ export function trainingKey(t: { brain: { id: string } | null; search: { id: str
   return `${t.search?.id ?? ""}|${t.brain?.id ?? ""}|${t.status}`;
 }
 
-/** Which wait a click on a main or Stop button begins. */
-export function waitFor(action: "train" | "resume" | "pause" | "stop"): WaitKind {
-  return action === "pause" ? "pause" : action === "stop" ? "stop" : "start";
+/** Which wait a click on the main button begins. */
+export function waitFor(action: "train" | "resume" | "pause"): WaitKind {
+  return action === "pause" ? "pause" : "start";
 }
 
 /**

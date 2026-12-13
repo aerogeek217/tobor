@@ -59,9 +59,10 @@ const NOT_SENT = "Not connected to the server.";
  * training section: the body search when the robot has one (its brain trains
  * only as part of it), else its brain. State, train more (for a search:
  * resume, until stopped unless `rounds` is given; for a robot without a
- * brain: "Train", which asks the settings), pause, unpause, stop and
- * settings. One thing trains at a time: "train more" stops another brain or
- * search first, and says so. It follows the Body search switch
+ * brain: "Train", which asks the settings), pause (the server saves the
+ * training and unloads it: its stop), unpause (for one held paused in the
+ * server's memory) and settings. One thing trains at a time: "train more"
+ * pauses another brain or search first, and says so. It follows the Body search switch
  * (`trainMoreStep`): on, a brain without a search asks the search's settings
  * instead; a search is told the switch before it resumes. A click that sends
  * something makes the robot wait for the answer at once (trainingWait.ts);
@@ -102,7 +103,7 @@ export function useTrainingControls(robotId: string) {
     }
     if (e) endWait(robotId, e);
   };
-  /** A pause, carry-on or stop: the robot waits from the click; one that could not be sent says so. */
+  /** A pause or carry-on: the robot waits from the click; one that could not be sent says so. */
   const send = (kind: WaitKind, sendIt: () => boolean) => {
     beginWait(robotId, kind);
     const ok = sendIt();
@@ -112,7 +113,7 @@ export function useTrainingControls(robotId: string) {
   return {
     ...t,
     ready,
-    /** What a click waits for (the training to start, pause or stop); null when nothing. */
+    /** What a click waits for (the training to start or to pause); null when nothing. */
     waiting,
     err,
     clearErr: () => setTrainingError(robotId, null),
@@ -123,19 +124,19 @@ export function useTrainingControls(robotId: string) {
     /** Train asks the body search's settings first, before anything trains. */
     asksSettings: fresh || step === "settings",
     trainMoreTip: fresh
-      ? `${evolve ? "Opens the settings, then trains this body and changed copies of it, each with its own brain" : "Opens the settings, then trains a brain for this body"}${blocker ? `, stopping ${blocker} first` : ""}`
+      ? `${evolve ? "Opens the settings, then trains this body and changed copies of it, each with its own brain" : "Opens the settings, then trains a brain for this body"}${blocker ? `, pausing ${blocker} first` : ""}`
       : step === "settings"
-        ? `Opens the body search's settings, then starts from this brain${blocker ? `, stopping ${blocker} first` : ""}`
+        ? `Opens the body search's settings, then starts from this brain${blocker ? `, pausing ${blocker} first` : ""}`
         : blocker
-          ? `Stops ${blocker} first: one robot trains at a time`
+          ? `Pauses ${blocker} first: one robot trains at a time`
           : search
-            ? `Carry on with the evolution exactly where it stopped${search.evolving !== evolve ? (evolve ? ", trying changed bodies again" : ", keeping the bodies as they are") : ""}`
-            : "Continue training this brain from where it stopped",
-    pauseTip: search ? "Pause evolution: the brains stop training and no body changes. Train carries on exactly where it was" : "Pause training; Train continues where it left off",
-    stopTip: search ? "Stop evolution. Everything is kept, the middle of a round included." : "Stop training. The brain is kept.",
-    pause: () => send("pause", () => (search ? getSearchSync().pause(search.id) : brain ? getTrainSync().pause(brain.id) : false)),
+            ? `Carry on with the evolution exactly where it was${search.evolving !== evolve ? (evolve ? ", trying changed bodies again" : ", keeping the bodies as they are") : ""}`
+            : "Carry on training this brain where it left off",
+    pauseTip: search ? "Pause evolution: everything is saved, the middle of a round included. Train carries on exactly where it was" : "Pause training: the brain is saved. Train carries on where it left off",
+    /** Pause: the server saves the training and unloads it (its stop), so nothing is left held in memory. */
+    pause: () => send("pause", () => (search ? getSearchSync().stop(search.id) : brain ? getTrainSync().stop(brain.id) : false)),
+    /** Carries on a training the server holds paused in memory (an older page paused it). */
     unpause: () => send("start", () => (search ? getSearchSync().unpause(search.id) : brain ? getTrainSync().unpause(brain.id) : false)),
-    stop: () => send("stop", () => (search ? getSearchSync().stop(search.id) : brain ? getTrainSync().stop(brain.id) : false)),
   };
 }
 

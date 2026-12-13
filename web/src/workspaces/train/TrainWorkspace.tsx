@@ -35,7 +35,7 @@ import { searchStore, useSearch } from "./searchStore";
 import { nearestCheckpoint } from "./runModel";
 import { clock, pickGeneration, replayClient, trainArena, useArena } from "./arenaStore";
 import { SettingsDialog } from "./NewRunForm";
-import { brainOf, evolveTargets, evolveTip, searchOf, switchOpensSettings } from "./oneBrain";
+import { brainOf, evolveTargets, evolveTip, noSearchWhy, searchOf, switchOpensSettings } from "./oneBrain";
 import { TrainingGroup } from "./TrainingGroup";
 import { NoBrainCard, SearchLab, SearchPlay, TrainLab, TrainPlay } from "./TrainViews";
 import { cancelBatch, openRunInArena, useTryAll } from "./courseChoice";
@@ -177,6 +177,8 @@ export function TrainWorkspace() {
   // brain without a search trains, the search's settings are asked at once;
   // cancelling them puts the switch back to off.
   const [askedBySwitch, setAskedBySwitch] = useState(false);
+  // A brain no body search can start from: the switch is shown off and held on this robot (it stays as it is for the others).
+  const noSearch = noSearchWhy({ brain, search });
   useEffect(() => {
     if (panel !== "search") setAskedBySwitch(false);
   }, [panel]);
@@ -263,8 +265,8 @@ export function TrainWorkspace() {
           <TrainingGroup
             robotId={robot.id}
             bodySearch={
-              <Tip text={ready ? evolveTip(evolve) : "Training needs the Tobor server"}>
-                <button type="button" className={`pill small evolve-toggle${evolve ? " on" : ""}`} aria-pressed={evolve} disabled={!ready} onClick={() => switchEvolve(!evolve)}>
+              <Tip text={!ready ? "Training needs the Tobor server" : (noSearch ?? evolveTip(evolve))}>
+                <button type="button" className={`pill small evolve-toggle${evolve && !noSearch ? " on" : ""}`} aria-pressed={evolve && !noSearch} disabled={!ready || noSearch !== null} onClick={() => switchEvolve(!evolve)}>
                   Body search
                   <span className="switch-knob" aria-hidden="true" />
                 </button>

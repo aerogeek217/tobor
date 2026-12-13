@@ -124,6 +124,17 @@ export function switchOpensSettings(on: boolean, t: Pick<Training, "brain" | "se
   return on && !t.search && !!t.brain && isActive(t.brain) && searchCanStartFrom(t.brain);
 }
 
+/**
+ * Why the Body search switch does nothing for this robot, or null when it
+ * applies: its brain tunes its body's proportions (an older setting of a
+ * training), and a body search cannot start from such a brain. The switch is
+ * then shown off and held on that robot, this as its tooltip.
+ */
+export function noSearchWhy(t: Pick<Training, "brain" | "search">): string | null {
+  if (t.search || !t.brain || searchCanStartFrom(t.brain)) return null;
+  return "Not with this brain: it tunes its body's proportions. Reset brain, then Train starts a body search.";
+}
+
 /** The switch's tooltip: its state and what a click does. */
 export function evolveTip(on: boolean): string {
   return on

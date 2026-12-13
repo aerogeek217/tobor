@@ -2750,3 +2750,96 @@ page (1 and 2); the measurements above are repeated on the result.
   late in that round.
 - The section with a keyboard alone or a screen reader.
 - The pictures on the repository's page.
+
+### One button for Train and Pause; a switch that says why not (December 2026)
+
+Two notes from the owner on the training section:
+
+- "what's difference between stop and pause training? doesn't seem like we
+  need stop"
+- A screenshot of Dog with Body search on, "Training · brain 317", and
+  Family tree greyed: "body search is on, but no family tree after that
+  many generations?"
+
+**Pause and Stop, as they were.** Pause kept the training loaded in the
+server's memory and wrote nothing; Stop wrote the exact state and unloaded
+it. Both carry on exactly. While paused, Reset brain, Discard and "Revert
+to this body" stayed locked, and what trained since the last saved brain
+was lost if the server died. Stop used to take up to 6.5 s, which made
+Pause the quick one; since the last section it takes 0.02 s to 1.1 s. Pause
+buys nothing any more.
+
+**Dog.** Its brain was started on 9 December with the older setting that
+tunes the body's proportions (`TrainConfig::body`). A body search cannot
+start from such a brain (the server refuses it), so Train, with the switch
+on, carried on the brain and said nothing. The form no longer offers that
+setting, so only older brains are like this.
+
+1. **One button.** The main button is Train, and Pause while it trains.
+   Pause does what Stop did: the server saves the exact state and unloads
+   the training (`TrainStop`, `SearchStop`). The Stop button goes. The page
+   no longer sends a pause. A training found paused (another page of an
+   older build) shows "Paused" and Train carries it on, as before.
+2. **Words.** Where the page told the user to stop something first, it says
+   pause: "Pause training first" on Reset brain, "Pause evolution first" on
+   "Revert to this body", "Pauses Rover's brain first" on Train. "Stop after
+   N more rounds" keeps its name: there the training stops by itself.
+3. **The room Stop took** goes to the labels: Settings, Reset brain and
+   Family tree keep theirs down to a narrower window. The breakpoints are
+   measured again (see below).
+4. **The switch says why not.** For a robot whose brain cannot take a body
+   search, the Body search switch is shown off and greyed on that robot,
+   and its tooltip says why and what to do (reset the brain). The switch
+   itself is one for all robots and is not changed by this. Family tree
+   says the same in place of "No body search yet".
+
+**Not changed.** The server and the contract: `TrainPause`, `TrainUnpause`,
+`SearchPause` and `SearchUnpause` stay, unused by the page.
+
+**Built** (13 December 2026). `trainingGroupModel.ts` (five controls, two
+waits: "Starting…" and "Pausing…"), `TrainingGroup.tsx`,
+`useTrainingControls` in `TrainPanels.tsx` (Pause sends the stop),
+`noSearchWhy` in `oneBrain.ts`, the switch in `TrainWorkspace.tsx`, the
+words in `searchModel.ts` and `NewRunForm.tsx`, `look.css`.
+
+**Changed after checking.**
+
+- Settings, Reset brain and Family tree keep their labels down to 1440 px
+  (before: 1520). At 1440 px with "round 9 · body 4 of 6" 12 px are left.
+- Reset brain on a training held paused in memory says "Train and pause it
+  once first": it is not saved yet, and "Pause training first" would be
+  wrong there.
+
+**Checked.**
+
+- 539 tests in 47 files, type check, build.
+- In the browser, the release server on a fresh copy of the owner's data:
+
+  | | Train | Pause | After the pause |
+  | --- | --- | --- | --- |
+  | Dog, a brain alone | 17 ms | 13 ms | stopped, saved at generation 1484, Reset brain usable |
+  | Hopper, a search of 6 bodies | 23 ms | 27 ms | stopped; "stop after" and Discard back in the Evolution panel |
+  | Rover, while Hopper's search trained | 121 ms | 28 ms | Hopper saved and unloaded first; Rover saved at 11333 |
+
+  "Starting…" and "Pausing…" showed 2 ms to 4 ms after each click.
+- A training paused the old way (a pause sent over the websocket) reads
+  "Paused · brain 11334"; Train carried it on in 8 ms, and Pause then saved
+  it at 11335.
+- Dog with the switch on: the switch is off and greyed, a real pointer over
+  it shows the reason, Family tree is greyed, Train trains the brain.
+- "Body search for Rover" while Hopper trained says "Hopper's evolution is
+  running; one robot trains at a time." and offers "Pause it and start this
+  one".
+- One row, nothing cut off, at 1700, 1440, 1439, 1200, 1100 and 800 px;
+  labels at 1440 px and wider; the controls at the same places at 1440 px
+  and 1700 px.
+- The README's two pictures are taken again.
+
+**Not checked.**
+
+- Train's tooltip "Pauses … first" and Family tree's "No body search with
+  this brain" in the browser: the texts are in the code and, for the
+  second, in a test.
+- 1440 px with a longer state ("round 11 of 20 · comparing") or a long
+  robot name: the name is what gives way, not seen here.
+- The section with a keyboard alone or a screen reader.

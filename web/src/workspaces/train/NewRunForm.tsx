@@ -615,7 +615,7 @@ export function SettingsDialog({
           ) : (
             <button className="btn primary" disabled={!canStart} onClick={() => void start()}>
               {Icon.play}{" "}
-              {busy ? (blocker ? "Stopping the other one…" : "Starting…") : pending || searchPending ? "Starting…" : blocker ? "Stop it and start this one" : fromBrain ? "Start the search" : "Start training"}
+              {busy ? (blocker ? "Pausing the other one…" : "Starting…") : pending || searchPending ? "Starting…" : blocker ? "Pause it and start this one" : fromBrain ? "Start the search" : "Start training"}
             </button>
           )}
         </div>

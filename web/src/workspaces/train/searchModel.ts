@@ -444,7 +444,7 @@ export function madeFrom(variants: ReadonlyArray<Pick<BodyVariant, "id" | "paren
 export function revertOffer(v: Pick<BodyVariant, "id" | "retired" | "removed">, variants: ReadonlyArray<Pick<BodyVariant, "id" | "parent" | "removed">>, status: SearchInfo["status"]): { shown: boolean; why: string | null } {
   if (v.removed) return { shown: false, why: "It was removed from the search." };
   if (v.retired === null && madeFrom(variants, v.id).length === 0) return { shown: false, why: "It lives and nothing was made from it: there is nothing to take back." };
-  if (status !== "stopped") return { shown: true, why: `Stop evolution first: then it can revert to ${bodyNameLower(v.id)}.` };
+  if (status !== "stopped") return { shown: true, why: `Pause evolution first: then it can revert to ${bodyNameLower(v.id)}.` };
   return { shown: true, why: null };
 }
 
@@ -581,6 +581,6 @@ export function validateSearch(c: BodySearchConfig, rounds: number | null): Sear
   const ok = (v: number) => v >= 1 && v <= MAX_BODY_BUDGET;
   if (!ok(c.budget.size) || !ok(c.budget.mass) || !ok(c.budget.power)) p.push({ field: "budget", message: `Each limit on the whole body must be between 1× and ${MAX_BODY_BUDGET}× the design.` });
   if (!intIn(c.max_new_parts, 0, LIMITS.MAX_PARTS)) p.push({ field: "max_new_parts", message: `Extra parts: a whole number from 0 to ${LIMITS.MAX_PARTS}.` });
-  if (rounds !== null && !intIn(rounds, 1, 100_000)) p.push({ field: "rounds", message: "Stop after: a whole number of rounds, at least 1 (or leave it empty to keep going until you stop it)." });
+  if (rounds !== null && !intIn(rounds, 1, 100_000)) p.push({ field: "rounds", message: "Stop after: a whole number of rounds, at least 1 (or leave it empty to keep going until you pause it)." });
   return p;
 }

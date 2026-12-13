@@ -20,13 +20,13 @@ describe("the robot's wait for the server", () => {
 
   it("begins at once and clears the robot's error", () => {
     setTrainingError("r1", "Not connected to the server.");
-    beginWait("r1", "stop");
-    expect(useTrainingWait.getState().waits.r1?.kind).toBe("stop");
+    beginWait("r1", "pause");
+    expect(useTrainingWait.getState().waits.r1?.kind).toBe("pause");
     expect(useTrainingWait.getState().errors.r1).toBeUndefined();
   });
 
-  it("ends when the robot's training changes", () => {
-    beginWait("r1", "stop");
+  it("ends a pause when the training is saved and unloaded", () => {
+    beginWait("r1", "pause");
     trainStore.getState().set({ runs: [brain("stopped")] });
     expect(useTrainingWait.getState().waits.r1).toBeUndefined();
     expect(useTrainingWait.getState().errors.r1).toBeUndefined();

@@ -93,10 +93,11 @@ Server options: `--port N`, `--data-dir DIR`, `--presets-dir DIR`,
 
 There is one screen. The top bar holds the robot picker and the training
 section, the same in both views: **Train**, which becomes **Pause** while
-it trains, **Stop**, the **Body search** switch, **Settings**, **Reset
-brain** and **Family tree**, then the state. The buttons keep their places;
-one that cannot act is greyed and its tooltip says why. A click answers at
-once ("Starting…", "Stopping…"), also when the server needs a moment. The
+it trains, the **Body search** switch, **Settings**, **Reset brain** and
+**Family tree**, then the state. Pause saves the training on the server;
+Train carries on exactly where it was. The buttons keep their places; one
+that cannot act is greyed and its tooltip says why. A click answers at once
+("Starting…", "Pausing…"), also when the server needs a moment. The
 **Play | Lab** switch chooses the view.
 
 - **Play** only plays: the arena at full size, and the choice of what to
@@ -143,15 +144,15 @@ robot, and it can be flipped at any time.
 - **Off**: a robot without a search trains its one brain. A search goes on
   training and comparing the bodies it has, and retires and makes none.
   Turning it off deletes nothing.
-- Train, Pause and Stop act on the whole evolution: the brains' training
-  and the body search together.
+- Train and Pause act on the whole evolution: the brains' training and
+  the body search together.
 - **Save as** on a changed body makes it a new robot that arrives with its
   brain.
-- **Revert to this body**, on a body of a stopped search, takes the search
+- **Revert to this body**, on a body of a paused search, takes the search
   back to it: every body made from it is deleted, a retired body lives
   again with the brain it had, and the next round makes a changed copy of
   it.
-- **Discard** ends a stopped search: the changed bodies go, the robot keeps
+- **Discard** ends a paused search: the changed bodies go, the robot keeps
   its brain as the search trained it, and robots saved from it stay.
 
 In Lab the bodies are a family tree above the arena: the starting design on

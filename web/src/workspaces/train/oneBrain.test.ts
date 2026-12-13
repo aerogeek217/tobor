@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RobotSpec, RunSummary, SearchInfo } from "../../api/types";
-import { brainFacts, brainOf, changedBodyQuestion, deleteQuestion, discardQuestion, evolveTargets, evolveTip, resetOffered, resetQuestion, searchCanStartFrom, searchOf, startsFromText, switchOpensSettings, trainingOf, trainMode, trainMoreStep, whatItHas } from "./oneBrain";
+import { brainFacts, brainOf, changedBodyQuestion, deleteQuestion, discardQuestion, evolveTargets, evolveTip, noSearchWhy, resetOffered, resetQuestion, searchCanStartFrom, searchOf, startsFromText, switchOpensSettings, trainingOf, trainMode, trainMoreStep, whatItHas } from "./oneBrain";
 import { sameBody, uniqueName } from "../../model/robot";
 
 const run = (p: Partial<RunSummary>): RunSummary => ({
@@ -265,6 +265,17 @@ describe("the Body search switch", () => {
     expect(switchOpensSettings(true, { brain: run({ status: "running" }), search: info({}) })).toBe(false);
     expect(switchOpensSettings(true, { brain: null, search: null })).toBe(false);
     expect(switchOpensSettings(true, { brain: run({ status: "running", tunes_body: true }), search: null })).toBe(false);
+  });
+
+  it("says why not for a brain no body search can start from, and nothing otherwise", () => {
+    const tuning = run({ id: "t", tunes_body: true });
+    expect(noSearchWhy({ brain: tuning, search: null })).toBe("Not with this brain: it tunes its body's proportions. Reset brain, then Train starts a body search.");
+    expect(noSearchWhy({ brain: run({ id: "t", tunes_body: true, status: "running" }), search: null })).not.toBeNull();
+    expect(noSearchWhy({ brain, search: null })).toBeNull();
+    expect(noSearchWhy({ brain: null, search: null })).toBeNull();
+    // A robot that has a search has it, whatever its brain's record says.
+    expect(noSearchWhy({ brain: tuning, search: info({}) })).toBeNull();
+    expect(noSearchWhy({ brain: tuning, search: null })).not.toMatch(/[–—]| - |\bstop/i);
   });
 
   it("says its state and what a click does, without dashes", () => {
