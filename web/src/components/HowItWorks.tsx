@@ -66,7 +66,7 @@ export function HowItWorks({ onClose }: { onClose(): void }) {
             It improves in <b>generations</b>: each one it makes a set of attempts, then learns from every moment of them. "Brain 120" is the brain after 120 of them.
           </li>
           <li>
-            Every few generations the best brain is tested on <b>new courses</b> it never practised on.
+            Every few generations the best brain is tested on <b>test courses</b> it never trains on.
           </li>
           <li>
             Each test course is <b>tried several times</b>, each a little different.

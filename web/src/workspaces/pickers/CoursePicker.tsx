@@ -180,7 +180,7 @@ export function RandomTerrainControls({ className = "" }: { className?: string }
         difficulty <b className="mono">{random.difficulty.toFixed(2)}</b>
       </span>
       <input type="range" min={0} max={1} step={0.01} value={random.difficulty} aria-label="Difficulty" onChange={(e) => setRandom({ difficulty: Number(e.target.value) }, true)} />
-      <Tip text="Another piece of terrain made up on the spot, of the kinds this brain practises on">
+      <Tip text="More random terrain of the kinds this brain trains on">
         <button type="button" className="pill small" onClick={() => setRandom({ seed: Math.floor(Math.random() * 1_000_000) })}>
           {Icon.dice} Another one
         </button>

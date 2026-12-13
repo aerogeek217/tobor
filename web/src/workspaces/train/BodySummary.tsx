@@ -35,7 +35,7 @@ export function BodySection({ run }: { run: RunDetail }) {
     <Panel
       id="train.body"
       title="Body"
-      tip="This brain's training also tuned the robot's proportions. The design it started from is the dashed outline; the tuned body is drawn over it. While an attempt is on screen this is the body that goes with the brain in that attempt; otherwise the newest brain's."
+      tip="Training also tuned the body's proportions. Dashed: the design. Solid: the tuned body of the brain on screen, or of the newest brain."
       meta={where ? `tuned · ${where}` : "tuned"}
     >
       {!body || !stats ? (
@@ -86,7 +86,7 @@ export function BodySection({ run }: { run: RunDetail }) {
             {changes.length > MAX_CHANGES && <p className="note" style={{ margin: "2px 0 0" }}>and {changes.length - MAX_CHANGES} smaller changes</p>}
           </div>
           <ChangeOverTime run={run} />
-          <Tip text="Open this body as a new, unsaved robot in the robot editor, named after the design. The trained brain stays with this training run; the new robot starts untrained.">
+          <Tip text="Opens this body in the robot editor as a new, unsaved robot. It starts without a brain.">
             <button className="btn small block" style={{ marginTop: 10 }} onClick={() => editRobotCopy(body, `${run.robot.name} (tuned)`)}>
               Save this body as a new robot
             </button>
@@ -132,7 +132,7 @@ function ChangeOverTime({ run }: { run: RunDetail }) {
     <div className="body-trend">
       <span className="label">
         moved from the design <b className="mono">{Math.round(last * 100)} %</b>
-        <InfoTip text="How far the best brain's body had moved from the design at each test, over the generations: 0 % is the design, 100 % would be every value at the edge of what it may move." />
+        <InfoTip text="Distance of the best brain's body from the design at each test. 0 % is the design; 100 % is every value at its limit." />
       </span>
       <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" className="body-spark">
         <path d={d} fill="none" stroke="var(--cool)" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />

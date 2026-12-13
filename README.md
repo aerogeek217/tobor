@@ -12,7 +12,7 @@ There is no account and no cloud: one local server and a browser tab. Rust
 does the physics and the learning; the interface is React and Canvas.
 
 <p align="center">
-  <img src="docs/play.png" alt="Play: a trained robot crossing a course, with its score on new courses beside it" width="100%">
+  <img src="docs/play.png" alt="Play: a trained robot crossing a course, with its score on the test courses beside it" width="100%">
 </p>
 
 ## What it does
@@ -25,7 +25,7 @@ does the physics and the learning; the interface is React and Canvas.
   moving platforms and seesaws.
 - **A brain that learns.** Sensors in, motors out. It trains in the
   background on terrain that gets harder as it improves, and is tested on
-  courses it never practised on.
+  courses it never trained on.
 - **Bodies that evolve.** With "Body search" on, training keeps several
   bodies alive, each with its own brain, compares them on the same test,
   retires the weakest and tries changed copies of the best: a bone grown or
@@ -92,11 +92,12 @@ Server options: `--port N`, `--data-dir DIR`, `--presets-dir DIR`,
 ## Use
 
 There is one screen. The top bar holds the robot and its training: the
-robot picker, **Train** / **Train more**, and while it trains its state
-with Pause and Stop. The **Play | Lab** switch chooses the view.
+robot picker and **Train**, which becomes **Pause** while it trains, with
+Stop and the state beside it. The **Play | Lab** switch chooses the view.
 
 - **Play** only plays: the arena at full size, and the choice of what to
-  watch. "Details" opens the numbers for new courses when you want them.
+  watch. "Details" opens the facts about the body and brain on screen and
+  their score on the test courses.
 - **Lab** shows every number: full playback controls, the latest
   evaluation, the charts, the brain's activity and its body, in panels you
   can fold away, and for a robot with several bodies its evolution, with
@@ -109,14 +110,18 @@ off, a body search. One robot evolves at a time.
 
 ### Train
 
-Pick a robot and press **Train**. You choose what it practises on: generated
-terrain (fresh every generation, so it learns to cope with terrain in
-general), any of your saved courses, or both. Saved courses you leave
-unticked are never practised on and are used to test it.
+Pick a robot and press **Train**. The form has two kinds of courses:
 
-- The brain is saved as it trains. **Train more** carries on where it
-  stopped. One thing trains at a time, in the background; the top bar shows
-  it.
+- **Training courses**: generated terrain (fresh every generation, so it
+  learns to cope with terrain in general), any of your saved courses, or
+  both.
+- **Test courses**: 32 generated courses it never trains on, the same every
+  time, and any of your saved courses.
+
+Each saved course is set to Training, Test or Neither.
+
+- The brain is saved as it trains. **Train** carries on where it stopped.
+  One thing trains at a time, in the background; the top bar shows it.
 - Each test course is tried several times (five by default), and the score
   is the share of tries that reach the goal.
 - **Reset brain** starts again from nothing. It asks first: a reset brain is
@@ -129,13 +134,13 @@ changed bodies. It is on unless you turn it off, it is one switch for every
 robot, and it can be flipped at any time.
 
 - **On**: "Train" on a robot without a brain starts a search that makes the
-  brain; "Train more" on a brain without a search starts one from that
-  brain, so the first changed bodies inherit it.
+  brain; on a brain without a search it starts one from that brain, so
+  the first changed bodies inherit it.
 - **Off**: a robot without a search trains its one brain. A search goes on
   training and comparing the bodies it has, and retires and makes none.
   Turning it off deletes nothing.
-- "Train more", Pause and Stop act on the whole evolution: the brains'
-  training and the body search together.
+- Train, Pause and Stop act on the whole evolution: the brains' training
+  and the body search together.
 - **Save as** on a changed body makes it a new robot that arrives with its
   brain.
 - **Revert to this body**, on a body of a stopped search, takes the search
@@ -248,7 +253,7 @@ the run to `target/train-runs/<run-id>`. `--help` lists the options.
 <details>
 <summary>More commands: chosen courses, gaits, scoring, body search, body tuning</summary>
 
-To practise only on chosen saved courses, with no generated terrain:
+To train only on chosen saved courses, with no generated terrain:
 
 ```powershell
 cargo run --release -p tobor-train -- --robot presets/robots/rover.json --courses-dir presets/courses --practice ledges --set courses_per_gen=0 --minutes 1

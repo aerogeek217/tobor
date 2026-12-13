@@ -37,8 +37,8 @@ describe("robot training status", () => {
     expect(defaultBrain("rover", [old, newer])!.id).toBe("new");
     expect(defaultBrain("rover", [old, newer, training])!.id).toBe("live");
     expect(trainingText(robotTraining("rover", [old, training]))).toBe("Training now · brain 12");
-    expect(trainingText(robotTraining("rover", [old]))).toBe("Trained · 120 generations · reaches the goal in 84% of tries on new terrain");
-    expect(trainingShort(robotTraining("rover", [old]))).toBe("trained · 84% new terrain");
+    expect(trainingText(robotTraining("rover", [old]))).toBe("Trained · 120 generations · 84% on test courses");
+    expect(trainingShort(robotTraining("rover", [old]))).toBe("trained · 84% test courses");
   });
 
   it("says when every session is for an earlier version of the body, and reads old data as current", () => {

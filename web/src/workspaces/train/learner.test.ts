@@ -174,13 +174,13 @@ describe("brains are described with how they learned", () => {
   });
   const evo = (p: Partial<RunSummary> = {}) => run({ learner: "evolution", ...p });
   it("in status lines, when it learned by evolution", () => {
-    expect(trainingText(robotTraining("walker", [evo()]))).toBe("Trained by variations · 120 generations · reaches the goal in 50% of tries on new terrain");
-    expect(trainingShort(robotTraining("walker", [evo()]))).toBe("trained by variations · 50% new terrain");
+    expect(trainingText(robotTraining("walker", [evo()]))).toBe("Trained by variations · 120 generations · 50% on test courses");
+    expect(trainingShort(robotTraining("walker", [evo()]))).toBe("trained by variations · 50% test courses");
     expect(trainingText(robotTraining("walker", [evo({ status: "running" })]))).toBe("Training now by variations · brain 120");
     expect(trainingShort(robotTraining("walker", [evo({ status: "paused", validation_completion: null })]))).toBe("training by variations · brain 120");
   });
   it("but not for step by step", () => {
-    expect(trainingText(robotTraining("walker", [run({})]))).toBe("Trained · 120 generations · reaches the goal in 50% of tries on new terrain");
+    expect(trainingText(robotTraining("walker", [run({})]))).toBe("Trained · 120 generations · 50% on test courses");
   });
 });
 

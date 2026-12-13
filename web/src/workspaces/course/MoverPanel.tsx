@@ -60,7 +60,7 @@ export function MoversSection({ issuesFor }: { issuesFor: ReadonlySet<number> })
       <div className="section-head">
         <h3>
           Moving parts
-          <InfoTip text="Platforms that slide, bars that turn, seesaws, and loose bars, balls and boxes. A robot meets them like terrain: it stands on them, its sensors see them, and a fragile part touching one is a fall. Every attempt starts with each part where it is drawn." />
+          <InfoTip text="Platforms that slide, bars that turn, seesaws, and loose bars, balls and boxes. Robots stand on them and sensors see them; a fragile part touching one is a fall. Every attempt starts with each part where it is drawn." />
         </h3>
         <Tip text="Add a moving part (M): choose what it does, then click on the canvas">
           <button className="btn small ghost" onClick={() => setTool("mover")} disabled={movers.length >= L.MAX_MOVING_PARTS}>
@@ -228,7 +228,7 @@ function MoverEditor({ m, course }: { m: MovingPart; course: CourseSpec }) {
             />
             <div className="field">
               <span className="label">
-                top speed <InfoTip text={`How fast it goes in the middle of its run (at most ${L.MAX_SLIDE_SPEED} m/s).`} />
+                top speed <InfoTip text={`Speed in the middle of its run (at most ${L.MAX_SLIDE_SPEED} m/s).`} />
               </span>
               <span className="stat" style={{ height: 28, alignItems: "center" }}>
                 <b>{fmt(M.slidePeakSpeed(mo))} m/s</b>
@@ -321,7 +321,7 @@ function MoverEditor({ m, course }: { m: MovingPart; course: CourseSpec }) {
             <NumberField
               label={
                 <>
-                  damping <InfoTip text="How strongly it resists swinging (N·m·s/rad). 0 swings freely; more settles it sooner." />
+                  damping <InfoTip text="Resistance to swinging (N·m·s/rad). 0 swings freely; more settles it sooner." />
                 </>
               }
               value={mo.damping}
@@ -394,7 +394,7 @@ function BoxFields({ sh, scrub, up }: { sh: BoxShape; scrub: Scrub; up(fn: (m: M
         <NumberField
           label={
             <>
-              angle <InfoTip text="How far it is turned from level, counter-clockwise. Drag the round handle above it on the canvas to turn it." />
+              angle <InfoTip text="Angle from level, counter-clockwise. The round handle on the canvas turns it." />
             </>
           }
           unit="°"
@@ -409,7 +409,7 @@ function BoxFields({ sh, scrub, up }: { sh: BoxShape; scrub: Scrub; up(fn: (m: M
         <NumberField
           label={
             <>
-              rounded corners <InfoTip text="The radius of its rounded corners, within its size: at most half its smaller side, which makes the ends fully round." />
+              rounded corners <InfoTip text="Corner radius: at most half its smaller side, which makes the ends fully round." />
             </>
           }
           unit="m"

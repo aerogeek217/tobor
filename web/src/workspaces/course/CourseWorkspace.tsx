@@ -354,8 +354,8 @@ function CourseInspector({ flagged }: { flagged: Set<number> }) {
             onChange={(on) => edit((d) => ({ ...d, role: on ? "train" : "test" }))}
             label={
               <>
-                Practise on it by default
-                <InfoTip text="On: ticked for practice when you train a brain (you can untick it there). Off: held out, used to test a robot on a course it has never practised." />
+                Training course by default
+                <InfoTip text="On: a new training starts with this course set to Training. Off: set to Test. Either way it can be changed in Settings." />
               </>
             }
           />

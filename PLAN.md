@@ -2492,9 +2492,9 @@ always tested. The form has two sections, "Training courses" (generated
 terrain and its settings) and "Test courses" (a line saying what the
 generated test is, with the tries per course and how often it runs), and
 one list of the saved courses with a three-way choice each: Training,
-Test, Neither. A new run starts each saved course at Test, as before; a
-course saved later is Neither until chosen, for a run whose list is
-named.
+Test, Neither. A new run starts each saved course where the course's own
+default puts it, Training or Test, as before; a course saved later is
+Neither until chosen, for a run whose list is named.
 
 **3. Words.** One word per thing, and the ordinary one:
 
@@ -2523,3 +2523,64 @@ stay in Lab.
 Not planned: renaming the routes or the fields (`practice_courses`
 stays the field's name); a role stored on the course itself beyond the
 default it already has.
+
+**Built** (12 December 2026)
+
+- The top row's main button is the group's first element at one width
+  (128 px; a 36 px icon below 1200 px): "Train" when stopped or paused,
+  "Pause" while it trains. Stop, the state, another robot's pill and an
+  error follow it. `trainingGroupModel.ts` returns the parts in the
+  order they are drawn.
+- `TrainConfig::test_courses` in the contract, the trainer
+  (`held_out_courses`) and the mock server. The form (`NewRunForm.tsx`,
+  `CourseRoles.tsx`, `configForm.ts`) has "Training courses", "Test
+  courses" ("32 generated · fixed seeds · never trained on", tries per
+  course, test every N generations), "Saved courses" (one row per
+  course, radio columns Training, Test, Neither with their counts) and
+  "Bodies". It sends `test_courses: null` while no course is Neither.
+  Lab's "Saved test courses" lists only the courses tested now.
+- Play's Details: Body (name, change, place in the last round, parts,
+  hinges, sensors, mass, size), Brain (generations, training time,
+  standard test), Test courses, and This attempt once it has ended
+  (`playDetails.ts`). It scrolls inside itself in a short arena.
+- The sweep. Titles and labels: "Test courses completed", "Training
+  courses", "Saved test courses", "Goal reached", "allowed changes",
+  "sim time / s", "Training course by default"; the evaluation table's
+  rows "trained difficulty", "every difficulty", "saved test", "saved
+  training"; the chart series "Training courses", "Test courses · …",
+  "Saved test courses"; a robot's status "87% on test courses". About
+  sixty tooltips shortened, among them every one that began with How,
+  What or Which.
+
+**Changed after checking**
+
+- Details' Brain group first read "brain 680" beside a chip reading
+  "brain 676 newest" (the training's generation against the saved brain
+  on screen). The row is now "generations", a quantity of training.
+
+**Checked**
+
+- `cargo test -p tobor-model` (91), `-p tobor-train` (115), the server's
+  settings and one-training tests (14); the release server builds.
+- Web: type check clean, 517 tests in 46 files pass, build succeeds. One
+  full run made while the machine was overloaded failed the 13 tests of
+  `state/view.test.ts`; that file passed alone and the full run passed
+  when repeated.
+- In the browser, on a release server with scratch data, at 1440 px: the
+  main button keeps its left edge and width through Train, Pause, Train
+  (paused) and stopped, with another robot's pill after it; setting a
+  saved course to Neither and pressing Apply stored `test_courses` on
+  the search, and from the next round every body's evaluation tested
+  only the two named courses; Lab's "Saved test courses" then listed
+  those two; Details showed all four groups and stayed clear of the end
+  card. At 1100 and 800 px the top row fits; at 800 × 700 the palette
+  scrolls inside itself.
+
+**Not checked**
+
+- Keyboard use and a screen reader on the Training / Test / Neither
+  list (it is native radio buttons in a labelled group).
+- A run with more than a handful of saved courses in that list.
+- The error pill in the top row, in the browser.
+- The mock server's handling of `test_courses`, beyond its unit tests.
+- Server and command-line messages, which still say "practice".

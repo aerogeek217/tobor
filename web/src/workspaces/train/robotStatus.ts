@@ -47,7 +47,7 @@ const pctText = (v: number) => `${Math.round(v * 100)}%`;
 /** " by variations" after the verb for a brain trained the earlier way (step by step is not called out). */
 const how = (r: RunSummary) => (r.learner === "evolution" ? " by variations" : "");
 
-/** Full sentence, e.g. "Trained · 120 generations · reaches the goal in 84% of tries on new terrain". */
+/** Full sentence, e.g. "Trained · 120 generations · 84% on test courses". */
 export function trainingText(t: RobotTraining): string {
   switch (t.kind) {
     case "untrained":
@@ -56,14 +56,14 @@ export function trainingText(t: RobotTraining): string {
       return `${t.run.status === "paused" ? "Training paused" : "Training now"}${how(t.run)} · brain ${t.run.generation}`;
     case "trained": {
       const v = t.run.validation_completion;
-      return `Trained${how(t.run)} · ${t.run.generation} generations${v !== null && v !== undefined ? ` · reaches the goal in ${pctText(v)} of tries on new terrain` : ""}`;
+      return `Trained${how(t.run)} · ${t.run.generation} generations${v !== null && v !== undefined ? ` · ${pctText(v)} on test courses` : ""}`;
     }
     case "stale":
       return "Trained on an earlier version of this body";
   }
 }
 
-/** Short form for narrow lists, e.g. "trained · 84% new terrain". */
+/** Short form for narrow lists, e.g. "trained · 84% test courses". */
 export function trainingShort(t: RobotTraining): string {
   switch (t.kind) {
     case "untrained":
@@ -72,7 +72,7 @@ export function trainingShort(t: RobotTraining): string {
       return `training${how(t.run)} · brain ${t.run.generation}`;
     case "trained": {
       const v = t.run.validation_completion;
-      return v !== null && v !== undefined ? `trained${how(t.run)} · ${pctText(v)} new terrain` : `trained${how(t.run)}`;
+      return v !== null && v !== undefined ? `trained${how(t.run)} · ${pctText(v)} test courses` : `trained${how(t.run)}`;
     }
     case "stale":
       return "trained on an earlier body";

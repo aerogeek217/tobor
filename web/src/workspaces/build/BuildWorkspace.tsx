@@ -319,7 +319,7 @@ export function BuildWorkspace() {
               title={
                 <>
                   Brain I/O
-                  <InfoTip text="What the brain will see and control, in order (default brain: 1.5 Hz clock). Click a row to select its joint or sensor." />
+                  <InfoTip text="The brain's inputs and outputs, in order (default brain: 1.5 Hz clock). Click a row to select its joint or sensor." />
                 </>
               }
               collapsible

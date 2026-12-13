@@ -405,11 +405,11 @@ export function TrainCharts({ run, version, onPick }: { run: RunDetail; version:
   const anyTrained = run.config.courses_per_gen > 0 && evals.some((e) => headlineValidation(e).trainedRange);
   const genSeries = useMemo<Series[]>(
     () => [
-      { key: "seen-raw", label: "seen (raw)", color: SERIES.seen, faint: true, hidden: true, n: gens.length, x: gx, y: (i) => gens[i].champion_completion, format: fmtPct },
-      { key: "seen", label: "Practice", color: SERIES.seen, n: gens.length, x: gx, y: (i) => smoothSeen[i], format: fmtPct },
+      { key: "seen-raw", label: "training (raw)", color: SERIES.seen, faint: true, hidden: true, n: gens.length, x: gx, y: (i) => gens[i].champion_completion, format: fmtPct },
+      { key: "seen", label: "Training courses", color: SERIES.seen, n: gens.length, x: gx, y: (i) => smoothSeen[i], format: fmtPct },
       {
         key: "val",
-        label: anyTrained ? "New terrain · up to practised difficulty" : "New terrain",
+        label: anyTrained ? "Test courses · up to trained difficulty" : "Test courses",
         color: SERIES.validation,
         markers: true,
         n: evals.length,
@@ -419,9 +419,9 @@ export function TrainCharts({ run, version, onPick }: { run: RunDetail; version:
         band: headlineBand(evals),
       },
       ...(anyTrained
-        ? [{ key: "valall", label: "New terrain · every difficulty", color: SERIES.validation, dash: [2, 3], width: 1.25, n: evals.length, x: (i: number) => evals[i].generation, y: (i: number) => evals[i].validation.completion, format: fmtPct }]
+        ? [{ key: "valall", label: "Test courses · every difficulty", color: SERIES.validation, dash: [2, 3], width: 1.25, n: evals.length, x: (i: number) => evals[i].generation, y: (i: number) => evals[i].validation.completion, format: fmtPct }]
         : []),
-      { key: "test", label: "Saved courses not practised on", color: SERIES.test, dash: [5, 4], markers: true, n: testEvals.length, x: (i) => testEvals[i].generation, y: (i) => testEvals[i].test!.completion, format: fmtPct },
+      { key: "test", label: "Saved test courses", color: SERIES.test, dash: [5, 4], markers: true, n: testEvals.length, x: (i) => testEvals[i].generation, y: (i) => testEvals[i].test!.completion, format: fmtPct },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [version],
@@ -456,8 +456,8 @@ export function TrainCharts({ run, version, onPick }: { run: RunDetail; version:
   return (
     <div className="charts">
       <LineChart
-        title="How often it reaches the goal"
-        subtitle="How often the best brain reaches the goal: on what it practises, and on new terrain it has never practised on. When each new course is tried several times, the line is the share of tries that reached the goal, and the shaded band runs from the courses finished every time to those finished at least once. Click the chart to watch the best brain from that point of training."
+        title="Goal reached"
+        subtitle="Share of tries that reach the goal. Band: from courses finished every time to courses finished at least once. Click to watch the best brain from that point."
         series={genSeries}
         xDomain={xDomain}
         yDomain={UNIT}
@@ -471,7 +471,7 @@ export function TrainCharts({ run, version, onPick }: { run: RunDetail; version:
       <LineChart title="Score" subtitle={`Advanced. Score per attempt: (progress + finish bonus) ÷ gait penalties − effort and falls. ${words.scoreTip}`} series={fitSeries} xDomain={xDomain} yDomain={fitDomain} yTicks={fitTicks} yFormat={fmtNum} version={version} onPick={onPick} empty={waiting} marks={run.config_changes} />
       <LineChart
         title="Difficulty"
-        subtitle={run.config.courses_per_gen > 0 ? "How hard its generated practice terrain is, 0–1" : "No generated terrain in this session, so this stays put"}
+        subtitle={run.config.courses_per_gen > 0 ? "Generated training terrain, 0–1" : "No generated terrain: stays put"}
         series={diffSeries}
         xDomain={xDomain}
         yDomain={UNIT}
