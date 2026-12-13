@@ -2584,3 +2584,91 @@ default it already has.
 - The error pill in the top row, in the browser.
 - The mock server's handling of `test_courses`, beyond its unit tests.
 - Server and command-line messages, which still say "practice".
+
+### A training section in the top row, and buttons that answer at once (December 2026)
+
+One note from the owner on that build:
+
+"where did the training settings, brain reset, and family tree go? also,
+seems like these should be accessible in the top row, might be good to
+have a training section up there. also there's a very long delay after
+clicking start or stop training and any response."
+
+**Where they went.** Since "Training in the top row, Play only plays" all
+three are in Lab only: Settings and Reset brain in the header of the
+Evolution panel (the Run panel for a robot without a body search), and
+the family tree is the Evolution panel itself. Nothing in the top row or
+in Play points at them.
+
+**The delay, measured** (a release server on a copy of the owner's data,
+on a machine that other programs keep busy; times from the click):
+
+| Click | Nothing on screen for | Where the time goes |
+| --- | --- | --- |
+| Stop, a body search of 6 bodies | 0.4 s to 6.5 s | The worker only reads Stop between generations. A generation is abandoned at once, but the evaluation after it (32 test courses and more, several tries each, then the standard test) and the comparison at a round's end are run to their end first: 1.5 s and 5.5 s of two stops. Then a body checkpoint and `state.json` (1.9 MB) are written: 0.5 s to 1 s. |
+| Train, the same search | 0.2 s to 3.1 s | Reading `state.json`: 0.17 s to 0.55 s. Rebuilding the six trainers: 6 ms when the thread pool is free, 2.5 s when it is not, because each builds its 32 test courses on the shared pool and waits behind the replays the page asked for when the training stopped. |
+| Train, a brain of 12,000 generations | 0.4 s to 5.2 s | Its 6 MB history is read and parsed twice (0.26 s to 1.5 s) and its 1,100 checkpoints are listed (up to 0.28 s). |
+| Pause | as Stop | The same wait for an evaluation. |
+
+Small trainings answer in 0.1 s to 0.6 s. In every case the page shows
+nothing until the server reports the new state: the button's "Starting…"
+is set and cleared in the same instant for a search, and exists only as a
+label that narrow windows do not show.
+
+**1. The training section.** The top row's training group becomes one
+outlined section, the same in Play and Lab. Every control in it is always
+there and always in the same place; one that cannot act is disabled and
+its tooltip says why. In this order:
+
+- **Train / Pause**: the main button, as now.
+- **Stop**: disabled while the robot does not train.
+- **Body search**: the switch, moved into the section, unchanged.
+- **Settings**: the dialog that changes how the robot trains from here
+  on; for a robot with no brain, the dialog Train opens.
+- **Reset brain**: asks first, as now. Disabled with no brain, and while
+  the robot trains.
+- **Family tree**: goes to Lab's Evolution panel, opened and scrolled
+  into view. Disabled for a robot without a body search.
+
+After them, as now and only when they apply: the state, another robot's
+pill, an error. They are text, not controls, so nothing a hand aims at
+moves when they come and go. Wide windows label every button; narrower
+ones drop the labels of Settings, Reset brain and Family tree first, then
+of Train and Stop, then show the state as its dot alone. It fits in one
+row at 800 px. Lab's panels lose their own Settings and Reset brain: each
+control is in one place. "Stop after N more rounds" and Discard stay with
+the Evolution panel, which they belong to.
+
+**2. A button answers at once.** A click on Train, Pause or Stop marks
+the robot as waiting, before anything is sent: the clicked button shows a
+spinner in place of its icon, Train/Pause and Stop are both disabled, and
+the state reads "Starting…", "Pausing…" or "Stopping…". Labels and widths
+do not change. It ends when the robot's training state changes, when the
+server answers with an error (shown as now), or after 30 s without either
+(an error says so). The waiting state is kept per robot outside the
+component, so Play, Lab and a change of view agree.
+
+**3. A stop that does not wait for a test.** In `tobor-train`,
+`Trainer::evaluate` and `Trainer::validation_score` get forms that take
+the cancel flag a step already takes and return nothing, with the trainer
+unchanged, when it is set; `Search::finish_round` gets one that returns
+before it changes anything when its comparison is cancelled. The server's
+two workers use them. An evaluation that was cancelled is owed, not lost:
+the run's record on disk (the server's own `RunMeta`, not the contract)
+notes the generation of its last evaluation, and a worker that finds one
+due and missing for the generation it is at runs it before the next step,
+after Train as after a pause. Evaluations draw nothing from training and
+have fixed seeds, so the late one equals the one that was cancelled. A
+cancelled comparison is simply made again. Records without the note are
+read as "nothing owed".
+
+**4. A start that does not wait.** A trainer builds its 32 test courses
+without the shared thread pool, so a start never queues behind replays.
+Resuming a brain reads its history once.
+
+**Not changed.** The writes at a stop (a checkpoint and the state, synced
+to disk) stay: Train must find them complete. They are the half second
+that "Stopping…" now covers.
+
+Built by two agents in their own worktrees, the server (3 and 4) and the
+page (1 and 2); the measurements above are repeated on the result.
