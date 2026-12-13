@@ -91,9 +91,13 @@ Server options: `--port N`, `--data-dir DIR`, `--presets-dir DIR`,
 
 ## Use
 
-There is one screen. The top bar holds the robot and its training: the
-robot picker and **Train**, which becomes **Pause** while it trains, with
-Stop and the state beside it. The **Play | Lab** switch chooses the view.
+There is one screen. The top bar holds the robot picker and the training
+section, the same in both views: **Train**, which becomes **Pause** while
+it trains, **Stop**, the **Body search** switch, **Settings**, **Reset
+brain** and **Family tree**, then the state. The buttons keep their places;
+one that cannot act is greyed and its tooltip says why. A click answers at
+once ("Starting…", "Stopping…"), also when the server needs a moment. The
+**Play | Lab** switch chooses the view.
 
 - **Play** only plays: the arena at full size, and the choice of what to
   watch. "Details" opens the facts about the body and brain on screen and
@@ -101,7 +105,7 @@ Stop and the state beside it. The **Play | Lab** switch chooses the view.
 - **Lab** shows every number: full playback controls, the latest
   evaluation, the charts, the brain's activity and its body, in panels you
   can fold away, and for a robot with several bodies its evolution, with
-  their family tree, on top. Settings and Reset brain are here.
+  their family tree, on top. **Family tree** in the top bar goes there.
 
 "?" in the top bar gives the overview.
 
@@ -177,8 +181,8 @@ beside play shows the newest at once.
 
 ### Settings
 
-**Settings**, in Lab, reopens the form the training was started with, at
-any time, also while it trains. Nothing trained is lost.
+**Settings**, in the top bar, reopens the form the training was started
+with, at any time, also while it trains. Nothing trained is lost.
 
 - Everything can change except what the brain is: its layers and clock, its
   seed, the way it learns and the two values that learning adjusts by

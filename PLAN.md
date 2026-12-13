@@ -2672,3 +2672,81 @@ that "Stopping…" now covers.
 
 Built by two agents in their own worktrees, the server (3 and 4) and the
 page (1 and 2); the measurements above are repeated on the result.
+
+**Built** (12 December 2026).
+
+- The page: the section and its six fixed controls
+  (`trainingGroupModel.ts`, `TrainingGroup.tsx`, `look.css`); the waiting
+  state per robot (`trainingWait.ts`, its rules `waitFor` and `waitEnd` in
+  the model); Settings and Reset brain gone from Lab's panels; gear and
+  tree icons; the help card's line.
+- The server: `Trainer::evaluate_until`, `Trainer::validation_score_until`
+  and `Search::finish_round_until`; `RunMeta::last_eval` and
+  `RunMeta::eval_owed` in the server's run record; both workers; the test
+  courses of a trainer built without the thread pool; one read of the
+  history at a resume (`RunDir::truncate_history_split`).
+
+**Changed after checking.**
+
+- The first server version made an owed evaluation only when its body was
+  stepped again. A body whose last evaluation of the round was given up is
+  not stepped again that round, so it would have come a round late, or
+  never for a body retired at the round's end; with an evaluation every 10
+  generations that is one of a body's few evaluations per round. The
+  search worker now keeps the bodies that owe one (found from their
+  records when it starts, added to when one is given up) and makes them
+  before the next body trains and before the comparison.
+- A new run's first evaluation cannot be given up: the rule "the last
+  evaluation is older than this generation" cannot say that one is owed.
+  A Stop in the first moment of a new run still waits for it.
+- The note of the last evaluation is cut back wherever a history is cut
+  back, so one that was rolled away cannot hide one that is owed.
+- Settings, Reset brain and Family tree keep their labels down to 1520 px,
+  not 1600, so a window of 1536 px shows them beside the full state.
+
+**Checked.**
+
+- `cargo test -p tobor-model -p tobor-train -p tobor-server`: 91, 117 and
+  75 pass. In one full run the old test
+  `cancel_mid_generation_leaves_state_untouched` failed its own time limit
+  ("cancel was not prompt", 2 s) on the busy machine; its file passed
+  33 of 33 when run again.
+- The page: type check clean, 538 tests in 47 files, build.
+- The measurements again, the new release server on a fresh copy of the
+  same data, the machine as busy as before:
+
+  | Click | Before | Now | First sign on screen |
+  | --- | --- | --- | --- |
+  | Stop, the search of 6 bodies (7 stops) | 0.4 s to 6.5 s | 0.08 s to 1.1 s | 1 ms to 40 ms |
+  | Train, the same search (7 starts) | 0.2 s to 3.1 s | 0.05 s to 0.34 s | 2 ms to 19 ms |
+  | Train, the brain of 11,000 generations (3 starts) | 0.4 s to 5.2 s | 0.44 s to 1.9 s | 1 ms to 2 ms |
+  | Stop, that brain (2 stops) | 0.04 s to 1.2 s | about 20 ms | 2 ms |
+  | Pause, that brain (once) | not measured | 8 ms | 2 ms |
+  | Train on one robot while another trains (once) | not measured | 81 ms | 3 ms |
+
+  The 1.9 s was a Train 0.8 s after a Stop. After these stops and starts
+  the body that trained had gone from generation 400 to 423 with
+  evaluations at 410 and 420, and the brain from about 11,350 to 11,426
+  with one at every tenth generation: none missing, none twice.
+- The six controls had the same left edges before, during and after a
+  training. One row with nothing cut off at 1700, 1536, 1440, 1100 and
+  800 px; at 800 px the state is its dot and the robot's name gives way.
+- Family tree from Play shows Lab with the Evolution panel at the top and
+  the keyboard focus on it. Settings opens the change form, and for a
+  robot with no brain the form Train opens. Reset brain asks first; with
+  no brain it is disabled and a real pointer over it shows "No brain
+  yet". Lab's Evolution panel has "stop after N more rounds" and Discard
+  only.
+- The README's two pictures are taken again from this build.
+
+**Not checked.**
+
+- A real Stop racing an evaluation in a test: the tests build the state a
+  given-up evaluation leaves by editing the files. In the browser runs I
+  cannot say which stops landed on an evaluation.
+- "No answer from the server." after 30 s, and a server error ending a
+  wait: unit tests only.
+- Settings that take hold at a round's end, against an evaluation made
+  late in that round.
+- The section with a keyboard alone or a screen reader.
+- The pictures on the repository's page.
