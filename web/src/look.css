@@ -75,7 +75,7 @@ body {
    error, in red. It keeps its width: the robot's name is what gives way.
 
    Where it narrows (the media queries at the end of this file):
-     1599.98 px  Settings, Reset brain and Family tree lose their labels
+     1519.98 px  Settings, Reset brain and Family tree lose their labels
      1199.98 px  Train / Pause and Stop lose theirs; the state is shortened
       899.98 px  the state is its dot alone (a spinner while it waits) */
 .train-group {
@@ -979,7 +979,7 @@ body {
 /* ---------- narrower windows (see state/layout.ts) ---------- */
 /* The training section's first step (see .train-group): Settings, Reset
    brain and Family tree as icons (their names in the tooltips). */
-@media (max-width: 1599.98px) {
+@media (max-width: 1519.98px) {
   .pill.tg-tool {
     width: 36px;
     padding: 0;
