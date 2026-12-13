@@ -52,7 +52,7 @@ describe("which settings are fixed after the start, and why", () => {
     expect(one((c) => (c.seed += 1))).toEqual([FIXED_REASONS.seed]);
     expect(one((c) => (c.brain.hidden = [8]))).toEqual([FIXED_REASONS.hidden]);
     expect(one((c) => (c.brain.clock_hz += 0.5))).toEqual([FIXED_REASONS.hidden]);
-    expect(one((c) => (c.fixed_test_courses = !c.fixed_test_courses))).toEqual(["Which test courses are used cannot be changed once training has started. Reset the brain to train with another."]);
+    expect(one((c) => (c.fixed_test_courses = !c.fixed_test_courses))).toEqual(["The generated test courses cannot be changed once training has started. Reset the brain to train with another."]);
     expect(one((c) => (c.body = { range: 0.2 } as unknown as TrainConfig["body"]))).toHaveLength(1);
     expect(one((c) => (c.learner = { type: "evolution" }))).toEqual(["The way the brain learns cannot be changed once training has started. Reset the brain to train with another."]);
     const rl = (f: (s: NonNullable<Extract<TrainConfig["learner"], { type: "reinforcement" }>["settings"]>) => void) =>

@@ -1,13 +1,13 @@
 // The settings dialog over the screen for the current robot, in two kinds:
-// "train" (the brain's settings: how it learns, what it practises on, the
-// advanced settings) for a robot without a brain while Body search is off,
-// and "search" for a robot without a body search while it is on: for a robot
+// "train" (the brain's settings: how it learns, its training and test
+// courses, the saved courses' roles, the advanced settings) for a robot
+// without a brain while Body search is off, and "search" for a robot without a body search while it is on: for a robot
 // with a brain only the search's own settings (SearchForm.tsx), since the
 // search starts from that brain with its settings; for one without (titled
 // "Train" all the same), the brain's settings first, then the search's.
 // A third kind, "change", opens the same dialog over a training that exists
 // (its Settings button, in every state): filled with the settings in force, a
-// brain without a search showing the training sections, a search "The bodies"
+// brain without a search showing the training sections, a search "Bodies"
 // too; the settings that say what the brain is are shown locked with the
 // reason in a tooltip, and what only belongs to a start is left out. "Apply"
 // sends only when something changed, and one line says when it holds.
@@ -20,12 +20,12 @@ import { Icon } from "../../components/icons";
 import { IssuesList } from "../../components/IssuesList";
 import { InfoTip, Tip } from "../../components/Tip";
 import { selectServerReady, useApp } from "../../state/appStore";
-import { CourseThumb } from "../../components/thumbs";
 import { ioLayout } from "../../model/layout";
 import { validateRobot, hasErrors } from "../../model/validate";
 import {
   ADVANCED_FIELDS,
   COURSES_PER_GEN_FIELD,
+  EVAL_EVERY_FIELD,
   EVAL_TRIES_FIELD,
   EVOLUTION_FIELDS,
   FALLBACK_TRAIN_DEFAULTS,
@@ -36,15 +36,19 @@ import {
   brainSummary,
   fromForm,
   parseHidden,
+  setCourseRole,
   toForm,
+  VALIDATION_COURSES,
   validateForm,
   type ConfigForm,
+  type CourseRole,
   type EvolutionFieldDef,
   type NumericFieldDef,
   type ReinforcementFieldDef,
 } from "./configForm";
 import { copyReinforcement, FALLBACK_REINFORCEMENT_DEFAULTS } from "../../model/learner";
 import { learnerWords } from "./learnerWords";
+import { CourseRoles } from "./CourseRoles";
 import { activeRun, trainStore, useTrain, type TrainSync } from "./trainStore";
 import type { BodySearchConfig } from "../../api/types";
 import { searchStore, useSearch } from "./searchStore";
@@ -59,16 +63,16 @@ const WORDS = learnerWords("reinforcement");
 
 /** What a body search is, for the search dialog's title. */
 export const SEARCH_TIP =
-  "A body search keeps a few bodies alive, each with its own brain, the robot itself among them as the starting design. Every round each body trains a little, all are compared on the same test, the worst are retired and changed copies of the better ones take their places: a new bone, a part removed or split, a copied limb, a sensor added or removed, a part resized. To change only its proportions, choose “Proportions only” under what may change. The starting design is never changed or retired, so it can always be compared against; its brain is the robot's brain, and while the search lasts it trains only as part of it.";
+  "A body search keeps several bodies, each with its own brain; the robot is the starting design. Every round each body trains, all are compared on the same test, the worst are retired and changed copies of the better ones replace them. The starting design is never changed or retired.";
 
-/** Training a robot without a brain while Body search is on: the first line of "The bodies". */
-export const NO_BRAIN_SEARCH_LINE = "Body search is on: changed bodies are tried alongside. The switch in the top bar turns it off.";
+/** Training a robot without a brain while Body search is on: the first line of "Bodies". */
+export const NO_BRAIN_SEARCH_LINE = "Body search is on. The switch in the top bar turns it off.";
 
 /** What the training settings are, for the training dialog's title. */
-export const TRAIN_TIP = "The settings are kept with the brain: training more goes on with them, and most of them can be changed later from Settings.";
+export const TRAIN_TIP = "Kept with the brain. Most can be changed later in Settings.";
 
 /** What changing the settings does, for the change dialog's title. */
-export const CHANGE_TIP = "Change how it trains from here on. Nothing trained is lost. The locked settings say what the brain is; to train with others, reset the brain.";
+export const CHANGE_TIP = "Applies from here on; nothing trained is lost. Locked settings define the brain: to change them, reset the brain.";
 
 /** What the change dialog changes: a brain without a search, or a search (its own settings and those of all its bodies). */
 export type ChangeTarget = { kind: "brain"; run: RunDetail } | { kind: "search"; detail: SearchDetail };
@@ -283,13 +287,29 @@ export function SettingsDialog({
     set.add("flat");
     edit({ features: ALL_TERRAIN_FEATURES.filter((x) => set.has(x)) });
   };
-  const togglePractice = (id: string, on: boolean) => {
-    const set = new Set(form.practiceCourses);
-    if (on) set.add(id);
-    else set.delete(id);
-    edit({ practiceCourses: courses.filter((c) => set.has(c.id)).map((c) => c.id) });
+  const setRole = (id: string, role: CourseRole) => {
+    setTouched(true);
+    setForm((f) => setCourseRole(f, id, role, courses));
   };
-  const heldOut = courses.filter((c) => !form.practiceCourses.includes(c.id));
+  const testField = (d: NumericFieldDef) => (
+    <div key={d.key} className="adv-field">
+      <NumberField
+        label={
+          <>
+            {d.label}
+            <InfoTip text={d.help} />
+          </>
+        }
+        value={form.numbers[d.key]}
+        onChange={(v) => editNum(d.key, Math.round(v))}
+        min={d.min}
+        max={d.max}
+        step={1}
+        precision={0}
+        unit={d.unit}
+      />
+    </div>
+  );
 
   // Apply a change: nothing is sent when nothing changed; the answer is put in the stores by the sync.
   const apply = async () => {
@@ -344,14 +364,14 @@ export function SettingsDialog({
           {!ready && <p className="note box">Training needs the Tobor server, which is not connected.</p>}
           {robot && hasErrors(robotIssues) && <p className="note" style={{ color: "var(--danger)" }}>This robot has errors; fix them in the robot editor first.</p>}
           {fromBrain && brain && (
-            <Tip text="The starting design carries on from the brain's newest saved state, with the settings it was trained with; the first changed bodies are bred from it and inherit it. To train with other settings, reset the brain first.">
+            <Tip text="The starting design keeps this brain and its settings; the first changed bodies inherit it. To train with other settings, reset the brain first.">
               <p className="note" tabIndex={0} style={{ margin: 0 }}>
                 {own ? "Starts from its brain: training stops where it is, and the search carries on from there" : startsFromText(brain)}
               </p>
             </Tip>
           )}
           {!fromBrain && shape && (
-            <Tip text={changing ? "What the brain is: inputs → hidden layers → outputs" : "What the brain will be: inputs → hidden layers → outputs"}>
+            <Tip text={changing ? "Inputs → hidden layers → outputs" : "Inputs → hidden layers → outputs"}>
               <div className="brain-shape" tabIndex={0}>
                 <div className="layers">
                   {shape.sizes.map((n, i) => (
@@ -374,14 +394,14 @@ export function SettingsDialog({
               </h3>
               <div className="adv-grid learn-main">{evolution ? EVOLUTION_FIELDS.map(evoField) : REINFORCEMENT_FIELDS.filter((d) => d.main).map(rlField)}</div>
 
-              <h3 className="modal-sub">What it practises on</h3>
+              <h3 className="modal-sub">Training courses</h3>
               <div className="row">
                 <Switch checked={form.generatedTerrain} onChange={(v) => edit({ generatedTerrain: v })} label="Generated terrain" />
                 <InfoTip
                   text={
                     form.generatedTerrain
-                      ? "Fresh courses invented every generation, so it learns to cope with terrain in general."
-                      : "Off: it will learn the ticked courses specifically and may not cope with anything else."
+                      ? "New courses every generation, so it learns terrain in general."
+                      : "Off: the saved training courses only, so it may not cope with other terrain."
                   }
                 />
               </div>
@@ -428,50 +448,18 @@ export function SettingsDialog({
                 </div>
               )}
 
-              <div className="field" style={{ marginTop: 14 }}>
-                <span className="label">
-                  saved courses · {heldOut.length} held out
-                  <InfoTip text="Ticked courses are practised on. Unticked ones are held out: it never practises on them, and they are used to test it." />
-                </span>
-                <div className="course-ticks">
-                  {courses.map((c) => {
-                    const on = form.practiceCourses.includes(c.id);
-                    return (
-                      <label key={c.id} className={`tick-tile${on ? " on" : ""}`}>
-                        <input type="checkbox" checked={on} onChange={(e) => togglePractice(c.id, e.target.checked)} />
-                        <CourseThumb course={c} width={120} height={34} />
-                        <span className="tick-name">
-                          <span className="tick-box" aria-hidden="true">
-                            {on && Icon.check}
-                          </span>
-                          {c.name}
-                        </span>
-                      </label>
-                    );
-                  })}
-                  {courses.length === 0 && <p className="note">No saved courses.</p>}
-                </div>
-              </div>
-              <div className="adv-field" style={{ marginTop: 10 }}>
-                <NumberField
-                  label={
-                    <>
-                      {EVAL_TRIES_FIELD.label}
-                      <InfoTip text={EVAL_TRIES_FIELD.help} />
-                    </>
-                  }
-                  value={form.numbers.eval_tries}
-                  onChange={(v) => editNum("eval_tries", Math.round(v))}
-                  min={EVAL_TRIES_FIELD.min}
-                  max={EVAL_TRIES_FIELD.max}
-                  step={1}
-                  precision={0}
-                />
-              </div>
+              <h3 className="modal-sub">Test courses</h3>
+              <p className="note" style={{ margin: "0 0 8px" }}>
+                {VALIDATION_COURSES} generated · fixed seeds · never trained on
+              </p>
+              <div className="adv-grid">{[EVAL_TRIES_FIELD, EVAL_EVERY_FIELD].map(testField)}</div>
+
+              <h3 className="modal-sub">Saved courses</h3>
+              <CourseRoles courses={courses} form={form} onRole={setRole} />
             </>
           )}
 
-          {searching && robot && <h3 className="modal-sub">The bodies</h3>}
+          {searching && robot && <h3 className="modal-sub">Bodies</h3>}
           {searching && robot && !fromBrain && !changing && (
             <p className="note" style={{ margin: "0 0 6px" }}>
               {NO_BRAIN_SEARCH_LINE}
@@ -594,7 +582,7 @@ export function SettingsDialog({
             )}
             {blocker && !busy && (
               <p className="note" style={{ margin: 0 }}>
-                {blocker}; only one thing trains at a time.
+                {blocker}; one robot trains at a time.
               </p>
             )}
             {!changing && (stopError || startError || searchStartError) && (

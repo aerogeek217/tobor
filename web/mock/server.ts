@@ -53,6 +53,7 @@ import { bodyStats, estimateBodyPlan, FALLBACK_BODY_DEFAULTS, MAX_BODY_BUDGET, M
 import { mutate } from "./structure";
 import { madeFrom } from "../src/workspaces/train/searchModel";
 import { fixedChanges, sameValue } from "../src/workspaces/train/settingsChange";
+import { MAX_TEST_COURSES } from "../src/workspaces/train/configForm";
 import { tunedRun, type TunedRun } from "./morph";
 import { copyReinforcement, FALLBACK_REINFORCEMENT_DEFAULTS, learnerKind, reinforcementOf, validateReinforcement } from "../src/model/learner";
 import { completionChance, courseDifficulty, episodeOutcome, generateCourse, hash, mirrorCourse, MockMovers, rng, skillAt, synthReplay } from "./sim";
@@ -150,10 +151,11 @@ function practiceIds(cfg: TrainConfig): string[] {
   return cfg.use_library_courses ? [...courses.values()].filter((c) => c.role === "train").map((c) => c.id) : [];
 }
 
-/** Held out: every saved course the session does not practise on. */
+/** Tested: every saved course the session does not practise on, of those `test_courses` names (null: all of them). */
 function heldOutCourses(cfg: TrainConfig): CourseSpec[] {
   const p = new Set(practiceIds(cfg));
-  return [...courses.values()].filter((c) => !p.has(c.id));
+  const named = cfg.test_courses ?? null;
+  return [...courses.values()].filter((c) => !p.has(c.id) && (named === null || named.includes(c.id)));
 }
 
 /** The robot's body without its name, to tell whether a session still matches it. */
@@ -1159,6 +1161,13 @@ function validateStart(robotId: string, cfg: TrainConfig): Issue[] {
   if (unknown.length) bad(`No saved course ${unknown.map((u) => `"${u}"`).join(", ")}.`);
   if (cfg.courses_per_gen < 0) bad("Courses per generation cannot be negative.");
   if (cfg.courses_per_gen === 0 && !(cfg.practice_courses && cfg.practice_courses.length)) bad("With generated terrain off it needs at least one saved course to practise on.");
+  // validate.rs: unknown ids are skipped, not refused.
+  const tests = cfg.test_courses ?? null;
+  if (tests !== null && !Array.isArray(tests)) bad("test_courses must be a list of course ids or null.");
+  else if (tests) {
+    if (tests.length > MAX_TEST_COURSES) bad(`At most ${MAX_TEST_COURSES} saved courses can be chosen for testing.`);
+    if (tests.some((id) => typeof id !== "string" || id === "")) bad("A test course has an empty id.");
+  }
   const rl = reinforcementOf(cfg.learner);
   if (rl) {
     // The real server's checks (validate.rs), in the interface's words.

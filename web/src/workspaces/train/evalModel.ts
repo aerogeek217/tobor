@@ -1,7 +1,8 @@
 // What Play and Lab read from a brain's evaluations: the "new courses" split
 // (every time / sometimes / never), the Lab table of every set, and the
 // standard-test figure over training. Pure; the screens only draw these.
-import type { CourseScore, EvalStats, SetScore } from "../../api/types";
+import type { CourseScore, EvalStats, SetScore, TrainConfig } from "../../api/types";
+import { testedCourses } from "./configForm";
 import { alwaysCompletion, courseTally, everCompletion, setTries } from "./tries";
 
 type SetLike = Pick<SetScore, "n" | "completion"> & Partial<Pick<SetScore, "tries" | "always" | "ever">>;
@@ -91,17 +92,43 @@ export function courseRow(key: EvalRow["key"], label: string, scores: CourseScor
 export function evalTableRows(ev: EvalStats, generated: boolean): EvalRow[] {
   const rows: EvalRow[] = [];
   const t = ev.validation_trained;
-  if (generated && t && t.n > 0) rows.push(setRow("trained", "trained range", t));
-  if (ev.validation && ev.validation.n > 0) rows.push(setRow("all", "all difficulties", ev.validation));
+  if (generated && t && t.n > 0) rows.push(setRow("trained", "trained difficulty", t));
+  if (ev.validation && ev.validation.n > 0) rows.push(setRow("all", "every difficulty", ev.validation));
   const b = ev.benchmark;
   if (b && b.n > 0 && !(ev.validation && sameSet(b, ev.validation))) rows.push(setRow("standard", "standard test", b));
-  if (ev.test && ev.test.n > 0) rows.push(setRow("held", "held-out saved", ev.test));
+  if (ev.test && ev.test.n > 0) rows.push(setRow("held", "saved test", ev.test));
   else {
-    const held = courseRow("held", "held-out saved", ev.test_courses ?? []);
+    const held = courseRow("held", "saved test", ev.test_courses ?? []);
     if (held) rows.push(held);
   }
-  const practised = courseRow("practised", "practised saved", ev.practice_courses ?? []);
+  const practised = courseRow("practised", "saved training", ev.practice_courses ?? []);
   if (practised) rows.push(practised);
+  return rows;
+}
+
+// ---------------------------------------------------------------- saved test courses
+
+export interface SavedCourseRow {
+  key: string;
+  /** Null for a score from before scores named their course. */
+  id: string | null;
+  name: string;
+  /** Null: not measured yet. */
+  score: CourseScore | null;
+}
+
+/**
+ * Lab's "Saved test courses": the saved courses the run tests now, in
+ * library order, each with its score in `ev` (null until measured), then
+ * any course `ev` scored that is no longer in the library. A course set to
+ * Neither or Training is not listed.
+ */
+export function savedTestRows(config: TrainConfig, library: ReadonlyArray<{ id: string; name: string; role: string }>, ev: EvalStats | null): SavedCourseRow[] {
+  const scores = ev?.test_courses ?? [];
+  const rows: SavedCourseRow[] = testedCourses(config, library).map((c) => ({ key: c.id, id: c.id, name: c.name, score: scores.find((s) => s.course_id === c.id) ?? null }));
+  scores.forEach((s, i) => {
+    if (!s.course_id || !library.some((c) => c.id === s.course_id)) rows.push({ key: s.course_id ?? `#${i}`, id: s.course_id, name: s.name, score: s });
+  });
   return rows;
 }
 

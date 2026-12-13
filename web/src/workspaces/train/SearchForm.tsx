@@ -101,15 +101,15 @@ export function SearchSettings({
   return (
     <div className="body-tune">
       <div className="adv-grid">
-        {num("Bodies at once", "How many bodies the search keeps alive, the starting design included. Each has its own brain, so more bodies take longer per round.", "variants", 2, MAX_SEARCH_VARIANTS)}
-        {num("Brain generations per round", "How many generations every living body's brain trains in a round before the bodies are compared.", "stage_generations", 1, MAX_STAGE_GENERATIONS, "gens")}
-        {num("Protection for a new body", "For this many comparisons a new body cannot be retired, so its brain has time to get used to the changed body.", "grace", 0, MAX_SEARCH_GRACE, "rounds")}
-        {num("Tries per course when compared", "When the bodies are compared, every test course is tried this many times: once exactly as it is and the other times with slightly different motor strength, grip and sensor noise. More tries make the comparison fairer.", "tries", 1, MAX_EVAL_TRIES)}
+        {num("Bodies at once", "Living bodies, the starting design included. Each has its own brain, so more bodies take longer per round.", "variants", 2, MAX_SEARCH_VARIANTS)}
+        {num("Brain generations per round", "Generations each living body's brain trains in a round, before the bodies are compared.", "stage_generations", 1, MAX_STAGE_GENERATIONS, "gens")}
+        {num("Protection for a new body", "Comparisons a new body is safe from retiring, so its brain can adapt to the changed body.", "grace", 0, MAX_SEARCH_GRACE, "rounds")}
+        {num("Tries per course when compared", "Tries per test course in a comparison: one as it is, the others with slightly different motor strength, grip and sensor noise. More is fairer.", "tries", 1, MAX_EVAL_TRIES)}
       </div>
 
       <div className="field" style={{ marginTop: 10 }}>
         <span className="label">
-          what may change
+          allowed changes
           <Tip text={onlyResize ? "Put back the kinds of change ticked before" : "Only resize parts: longer or shorter, thicker or thinner. Nothing is added, removed, split or copied."}>
             <button type="button" className={`chip-toggle inline-btn${onlyResize ? " on" : ""}`} aria-pressed={onlyResize} onClick={toggleProportions}>
               Proportions only
@@ -130,7 +130,7 @@ export function SearchSettings({
 
       <div className="row" style={{ marginTop: 10, justifyContent: "flex-start", gap: 6 }}>
         <Switch checked={search.mirror} onChange={(v) => set("mirror", v)} label="Keep mirror-image pairs identical" />
-        <InfoTip text="Two parts are a pair when one is the other reflected left to right through the middle of the core part. A change to one half of a pair is made to the other half too, so the body stays symmetrical." />
+        <InfoTip text="A pair is two parts mirrored left to right through the middle of the core part. A change to one is made to the other, so the body stays symmetrical." />
       </div>
       {search.mirror && (
         <div className="pair-list">
@@ -187,13 +187,13 @@ export function SearchSettings({
       </div>
 
       <div className="adv-grid" style={{ marginTop: 10 }}>
-        {num("Extra parts", `How many more parts than the starting design a body may have (${robot.parts.length} now; never more than ${LIMITS.MAX_PARTS}). 0 = never more parts than the design.`, "max_new_parts", 0, LIMITS.MAX_PARTS)}
+        {num("Extra parts", `Parts a body may have beyond the starting design's (${robot.parts.length} now; never more than ${LIMITS.MAX_PARTS} in all).`, "max_new_parts", 0, LIMITS.MAX_PARTS)}
         {onRounds && (
         <div className="adv-field">
           <label className="field">
             <span className="label">
               Stop after
-              <InfoTip text="Stop by itself after this many rounds. Leave it empty to keep going until you stop it; a stopped search can be resumed." />
+              <InfoTip text="Stops by itself after this many rounds. Empty: it goes on until stopped." />
             </span>
             <span className="num">
               <input className={`mono${roundsBad ? " invalid" : ""}`} value={rounds} onChange={(e) => onRounds(e.target.value)} placeholder="no limit" inputMode="numeric" aria-label="Stop after this many rounds" />

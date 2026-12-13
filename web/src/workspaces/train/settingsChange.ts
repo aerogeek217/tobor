@@ -62,7 +62,7 @@ export function fixedChanges(old: TrainConfig, next: TrainConfig): string[] {
   if (next.seed !== old.seed) out.push(FIXED_REASONS.seed);
   if (!sameValue(next.brain, old.brain)) out.push(FIXED_REASONS.hidden);
   if (!sameValue(next.body, old.body)) out.push(`Body tuning ${WHY}`);
-  if (next.fixed_test_courses !== old.fixed_test_courses) out.push(`Which test courses are used ${WHY}`);
+  if (next.fixed_test_courses !== old.fixed_test_courses) out.push(`The generated test courses ${WHY}`);
   const a = old.learner;
   const b = next.learner;
   if (a.type === "reinforcement" && b.type === "reinforcement") {

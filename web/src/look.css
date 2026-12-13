@@ -761,61 +761,115 @@ body {
   gap: 4px;
 }
 
-/* ---------- New brain: course tiles with ticks ---------- */
-.course-ticks {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-  gap: 8px;
-}
-.tick-tile {
-  position: relative;
+/* ---------- Settings: saved courses with a role each ---------- */
+.role-table {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 8px 10px;
-  border: 2px solid var(--outline);
-  border-radius: 18px;
-  background: var(--panel);
-  cursor: pointer;
-  min-width: 0;
 }
-.tick-tile.on {
+.role-head,
+.role-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) repeat(3, 64px);
+  align-items: center;
+}
+.role-head {
+  padding: 0 10px;
+  font: 600 12px var(--ui);
+  color: var(--text-2);
+}
+.role-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+}
+.role-col b {
+  font-weight: 500;
+  font-size: 11px;
+  color: var(--muted);
+}
+.role-col.training {
+  color: var(--accent);
+}
+.role-col.test {
+  color: var(--cool);
+}
+.role-row {
+  padding: 6px 10px;
+  border: 2px solid var(--outline);
+  border-radius: 16px;
+  background: var(--panel);
+}
+.role-row.training {
   border-color: var(--accent);
   background: var(--panel-2);
 }
-.tick-tile input {
+.role-row.test {
+  border-color: var(--cool);
+}
+.role-row.neither {
+  border-style: dashed;
+  border-color: var(--line-2);
+}
+.role-row.neither .role-course {
+  opacity: 0.5;
+}
+.role-course {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.role-course .course-thumb {
+  flex: none;
+  width: 84px;
+  height: 26px;
+}
+.role-name {
+  font: 700 14px var(--ui);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.role-cell {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 30px;
+  border-radius: 10px;
+  cursor: pointer;
+}
+.role-cell input {
   position: absolute;
   opacity: 0;
   pointer-events: none;
 }
-.tick-tile:focus-within {
+.role-cell:focus-within {
   outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline-offset: -2px;
 }
-.tick-name {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font: 700 14px var(--ui);
-  min-width: 0;
-}
-.tick-box {
-  flex: none;
+.role-dot {
   width: 18px;
   height: 18px;
-  border-radius: 6px;
+  border-radius: 50%;
   border: 2px solid var(--outline);
-  display: grid;
-  place-items: center;
-  color: var(--accent-ink);
 }
-.tick-tile.on .tick-box {
-  background: var(--accent);
-  border-color: var(--accent);
+.role-cell:hover .role-dot {
+  border-color: var(--text-2);
 }
-.tick-box svg {
-  width: 12px;
-  height: 12px;
+.role-cell.on .role-dot {
+  border-color: currentColor;
+  background: radial-gradient(circle, currentColor 0 4px, transparent 5px);
+}
+.role-cell.training {
+  color: var(--accent);
+}
+.role-cell.test {
+  color: var(--cool);
+}
+.role-cell.neither {
+  color: var(--text-2);
 }
 
 /* ---------- editor screens ---------- */

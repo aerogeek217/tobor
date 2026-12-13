@@ -1,6 +1,6 @@
 // Train's Lab panels about results: the latest evaluation as a table, new
-// courses over training, by difficulty, the courses it practises on, the
-// saved courses it has not practised on.
+// courses over training, by difficulty, its training courses, its saved
+// test courses.
 // Clicking a saved-course row shows that course in the arena.
 import { memo, useMemo } from "react";
 import type { CourseScore, EvalStats, GenStats, RunDetail } from "../../api/types";
@@ -14,7 +14,7 @@ import { requestReplay, useArena } from "./arenaStore";
 import { chooseCourse } from "./courseChoice";
 import { Tip } from "../../components/Tip";
 import { endClass, outcomeLine } from "./Arena";
-import { evalTableRows, newCoursesOverTraining } from "./evalModel";
+import { evalTableRows, newCoursesOverTraining, savedTestRows } from "./evalModel";
 import { LineChart, type Series } from "./Charts";
 import { generationDomain } from "./chartMath";
 
@@ -58,13 +58,13 @@ function CourseRow({ id, name, score, onWatch, watching }: { id: string; name: s
 
 /** Row tip with several tries: what the outcome and the attempt in the arena are, and how the others went. */
 export function courseTriesTip(score: CourseScore, tally: { finished: number; tries: number }): string {
-  return `${tally.finished} of ${tally.tries} tries reached the goal. The outcome shown, and the attempt in the arena, are the first try, made with nothing changed: ${outcomeLine(score.result).toLowerCase()}. The other ${tally.tries - 1} tries ran with slightly different motor strength, grip and sensor noise.`;
+  return `${tally.finished} of ${tally.tries} tries reached the goal. Shown here and in the arena: the first try, with nothing changed (${outcomeLine(score.result).toLowerCase()}). The other ${tally.tries - 1} vary motor strength, grip and sensor noise.`;
 }
 
 /** For a panel's tooltip: how a list of saved courses was tried. */
 function triesTip(scores: CourseScore[]): string {
   const tries = Math.max(1, ...scores.map((s) => courseTally(s).tries));
-  return tries > 1 ? ` Each course was tried ${tries} times. The outcome on the right, and the attempt in the arena, are the first try.` : "";
+  return tries > 1 ? ` ${tries} tries per course; the outcome shown is the first try.` : "";
 }
 
 /** The evaluation to describe: chart hover, else the generation picked in the arena, else the latest. */
@@ -85,7 +85,7 @@ export const EvalTablePanel = memo(function EvalTablePanel({ run }: { run: RunDe
       id="train.eval"
       title="Latest evaluation"
       meta={ev ? `brain ${ev.generation} · ${tries} ${tries === 1 ? "try" : "tries"} per course` : "not yet"}
-      tip="The best brain, measured every few generations on courses it never practises on (generated terrain: up to the difficulty reached, every difficulty, and the standard test of 32 courses that scores every brain alike) and on saved courses. Share is the share of all tries that reached the goal; every time and at least once count courses."
+      tip="The best brain on test courses (generated: up to the difficulty reached in training, every difficulty, and the standard test of 32) and on saved courses. Share: tries that reached the goal. Every time and at least once count courses."
     >
       {rows.length === 0 ? (
         <p className="panel-empty mono">—</p>
@@ -145,11 +145,11 @@ export const NewCoursesPanel = memo(function NewCoursesPanel({ run, version, onP
   return (
     <Panel
       id="train.newcourses"
-      title="New courses over training"
+      title="Test courses completed"
       meta={`of ${n}${data.source === "all" ? " · every difficulty" : ""}`}
-      tip="Courses finished out of the standard test's 32 at each evaluation (for brains from before the standard test: the every-difficulty set). The line is the share of tries times the courses; the band runs from courses finished every time to those finished at least once. Click to watch the best brain from that point."
+      tip="Test courses finished, of the standard test's 32, at each evaluation. Line: share of tries × courses. Band: from courses finished every time to courses finished at least once. Click to watch the best brain from that point."
     >
-      <LineChart bare title="New courses over training" series={series} xDomain={xDomain} yDomain={[0, n]} yTicks={[0, n / 2, n]} yFormat={(v) => String(Math.round(v))} version={version} onPick={onPick} empty={<>—</>} marks={run.config_changes} />
+      <LineChart bare title="Test courses completed" series={series} xDomain={xDomain} yDomain={[0, n]} yTicks={[0, n / 2, n]} yFormat={(v) => String(Math.round(v))} version={version} onPick={onPick} empty={<>—</>} marks={run.config_changes} />
     </Panel>
   );
 });
@@ -170,7 +170,7 @@ export const ByDifficultyPanel = memo(function ByDifficultyPanel({ run }: { run:
       id="train.bins"
       title="By difficulty"
       meta={bins && ev ? `brain ${ev.generation} · ${per} courses each${tries > 1 ? ` · ${tries} tries` : ""}` : null}
-      tip="New generated courses it has never practised on, in four equal bands of difficulty. Bars past the difficulty it has reached are dimmed. With several tries the figure is the share of tries that reached the goal."
+      tip="Generated test courses in four equal bands of difficulty. Dimmed: past the difficulty reached in training. Figure: share of tries that reached the goal."
     >
       {!bins ? (
         <p className="panel-empty mono">—</p>
@@ -205,9 +205,9 @@ export const PracticeSection = memo(function PracticeSection({ run }: { run: Run
   return (
     <Panel
       id="train.practice"
-      title="Practice courses"
+      title="Training courses"
       meta={ev ? `brain ${ev.generation}${head && !generated ? ` · ${pct(head.share)}` : ""}` : null}
-      tip={`How the best brain does on what it practises on, measured every few generations. Click a saved course to watch it.${triesTip(scores)}`}
+      tip={`The best brain on its training courses, at the latest evaluation. Click a saved course to watch it.${triesTip(scores)}`}
     >
       <div className="test-table">
         {generated && (
@@ -229,30 +229,31 @@ export const PracticeSection = memo(function PracticeSection({ run }: { run: Run
 // ---------------------------------------------------------------- held-out saved courses
 
 export const HeldOutSection = memo(function HeldOutSection({ run }: { run: RunDetail }) {
+  const library = useApp((s) => s.courses);
   const ev = useShownEval(run.evals);
   const current = useArena((s) => s.course);
   const courses = ev?.test_courses ?? [];
+  const rows = savedTestRows(run.config, library, ev);
   const head = courseListScore(courses);
   return (
     <Panel
       id="train.heldout"
-      title="Saved courses not practised on"
+      title="Saved test courses"
       meta={ev ? `brain ${ev.generation}${head ? ` · ${pct(head.share)}` : ""}` : null}
-      tip={`Saved courses left unticked when this brain was started: held out to test it. Click one to watch it.${triesTip(courses)}`}
+      tip={`Saved courses set to Test. Click one to watch it.${triesTip(courses)}`}
       defaultOpen={false}
     >
-      {!ev && <p className="panel-empty mono">not tested yet</p>}
-      {ev && courses.length === 0 && <p className="panel-empty mono">none</p>}
-      {courses.length > 0 && (
+      {rows.length === 0 && <p className="panel-empty mono">none</p>}
+      {rows.length > 0 && (
         <div className="test-table">
-          {courses.map((c, i) => (
+          {rows.map((r) => (
             <CourseRow
-              key={c.course_id ?? i}
-              id={c.course_id ?? String(i)}
-              name={c.name}
-              score={c}
-              watching={current?.kind === "library" && current.id === c.course_id}
-              onWatch={() => c.course_id && watch(c.course_id, ev, run.checkpoints)}
+              key={r.key}
+              id={r.key}
+              name={r.name}
+              score={r.score}
+              watching={current?.kind === "library" && current.id === r.id}
+              onWatch={() => r.id && watch(r.id, ev, run.checkpoints)}
             />
           ))}
         </div>

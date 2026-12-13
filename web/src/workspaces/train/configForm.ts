@@ -64,9 +64,9 @@ export const FEATURE_HELP: Record<TerrainFeature, { label: string; help: string 
   stairs: { label: "Stairs", help: "A run of steps in a row." },
   gap: { label: "Gaps", help: "A pit that has to be crossed." },
   hurdle: { label: "Hurdles", help: "A low wall or bump to get over." },
-  platform: { label: "Moving platforms", help: "A pit crossed by riding a platform that slides across it. Puts moving parts on the practice terrain." },
-  seesaw: { label: "Seesaws", help: "A seesaw to walk over, which tips under the robot. Puts moving parts on the practice terrain." },
-  loose: { label: "Loose things", help: "Loose bars and balls lying in the way, to push past or climb over. Puts moving parts on the practice terrain." },
+  platform: { label: "Moving platforms", help: "A pit crossed by riding a platform that slides across it. Puts moving parts on the training terrain." },
+  seesaw: { label: "Seesaws", help: "A seesaw to walk over, which tips under the robot. Puts moving parts on the training terrain." },
+  loose: { label: "Loose things", help: "Loose bars and balls lying in the way, to push past or climb over. Puts moving parts on the training terrain." },
 };
 
 /** Numeric fields shown under "Advanced", in display order. */
@@ -121,8 +121,7 @@ export const ADVANCED_FIELDS: NumericFieldDef[] = [
   { key: "motor_strength", group: "randomisation", label: "Motor strength jitter", help: "Each attempt scales motor torque by up to ± this fraction, so the brain cannot rely on exact strength.", min: 0, max: 0.9, step: 0.01, precision: 2, unit: "±" },
   { key: "friction", group: "randomisation", label: "Friction jitter", help: "Each attempt scales friction by up to ± this fraction.", min: 0, max: 0.9, step: 0.01, precision: 2, unit: "±" },
   { key: "sensor_noise", group: "randomisation", label: "Sensor noise", help: "Random noise added to every input, in input units.", min: 0, max: 1, step: 0.01, precision: 3 },
-  { key: "eval_every", group: "bookkeeping", label: "Evaluate every", help: "Test the champion on never-seen courses every this many generations.", min: 1, max: 1000, step: 1, precision: 0, integer: true, unit: "gens" },
-  { key: "checkpoint_every", group: "bookkeeping", label: "Checkpoint every", help: "Save the brain every this many generations. The arena and the timeline use these saved brains.", min: 1, max: 1000, step: 1, precision: 0, integer: true, unit: "gens" },
+  { key: "checkpoint_every", group: "bookkeeping", label: "Checkpoint every", help: "Generations between saved brains. The arena and the timeline use them.", min: 1, max: 1000, step: 1, precision: 0, integer: true, unit: "gens" },
   { key: "seed", group: "bookkeeping", label: "Seed", help: "Random seed. The same seed and settings reproduce the same run.", min: 0, max: 4294967295, step: 1, precision: 0, integer: true },
 ];
 
@@ -149,14 +148,14 @@ export interface ReinforcementFieldDef {
  * positive minimum here).
  */
 export const REINFORCEMENT_FIELDS: ReinforcementFieldDef[] = [
-  { key: "attempts", main: true, label: "Attempts per generation", help: "How many attempts the brain makes each generation before it learns from them. More learns steadier; each generation takes longer.", min: MIN_ATTEMPTS, max: MAX_ATTEMPTS, step: 8, precision: 0, integer: true },
-  { key: "action_noise", main: true, label: "Random nudges", help: "How big the random nudges added to its motor commands are when training starts (a command goes from −1 to 1). Bigger nudges try out more; it learns how big they should be as it goes.", min: 0.01, max: 2, step: 0.05, precision: 2 },
-  { key: "learning_rate", main: true, label: "Starting step size", help: "How big a step the brain takes each time it learns, when training starts. From then on the step adjusts by itself: it shrinks when a step changed the brain too much and grows when it barely changed it.", min: 0.000001, max: 1, step: 0.00005, precision: 6 },
-  { key: "horizon_secs", label: "Looks ahead", help: "How far ahead what happens still counts toward a motor command, roughly. Longer helps moves that take a while to pay off; shorter learns quicker.", min: 0.1, max: 60, step: 0.5, precision: 1, unit: "s" },
+  { key: "attempts", main: true, label: "Attempts per generation", help: "Attempts the brain makes each generation before it learns from them. More is steadier and slower.", min: MIN_ATTEMPTS, max: MAX_ATTEMPTS, step: 8, precision: 0, integer: true },
+  { key: "action_noise", main: true, label: "Random nudges", help: "Size of the random nudges added to motor commands when training starts (a command goes from −1 to 1). Bigger tries out more; the size then adjusts by itself.", min: 0.01, max: 2, step: 0.05, precision: 2 },
+  { key: "learning_rate", main: true, label: "Starting step size", help: "Size of a learning step when training starts. It then adjusts by itself: smaller after a step that changed the brain too much, larger after one that barely changed it.", min: 0.000001, max: 1, step: 0.00005, precision: 6 },
+  { key: "horizon_secs", label: "Looks ahead", help: "Roughly the time ahead that still counts toward a motor command. Longer helps moves that take a while to pay off; shorter learns quicker.", min: 0.1, max: 60, step: 0.5, precision: 1, unit: "s" },
   { key: "gae_lambda", label: "Trust in what happened", help: "When it judges a command: 1 trusts only what actually happened afterwards, 0 trusts only its own expectation. Higher is fairer but noisier.", min: 0, max: 1, step: 0.01, precision: 3 },
-  { key: "clip", label: "Largest change per update", help: "How much one update may change how likely a command is, as a fraction. Smaller is steadier but slower.", min: 0.01, max: 1, step: 0.01, precision: 2 },
-  { key: "epochs", label: "Passes per update", help: "How many times it goes over a generation's attempts when it learns from them.", min: 1, max: MAX_EPOCHS, step: 1, precision: 0, integer: true },
-  { key: "minibatch", label: "Moments per learning step", help: "How many moments of the attempts each small learning step looks at. Larger is steadier; smaller takes more steps.", min: MIN_MINIBATCH, max: MAX_MINIBATCH, step: 256, precision: 0, integer: true },
+  { key: "clip", label: "Largest change per update", help: "Most that one update may change the likelihood of a command, as a fraction. Smaller is steadier but slower.", min: 0.01, max: 1, step: 0.01, precision: 2 },
+  { key: "epochs", label: "Passes per update", help: "Passes over a generation's attempts when it learns from them.", min: 1, max: MAX_EPOCHS, step: 1, precision: 0, integer: true },
+  { key: "minibatch", label: "Moments per learning step", help: "Moments of the attempts in each small learning step. Larger is steadier; smaller takes more steps.", min: MIN_MINIBATCH, max: MAX_MINIBATCH, step: 256, precision: 0, integer: true },
 ];
 
 /** A setting of the earlier learner, evolution (only brains trained that way show these). */
@@ -182,10 +181,10 @@ export const MAX_POPULATION = 8192;
  * evolution has its settings changed: a new brain always learns step by step.
  */
 export const EVOLUTION_FIELDS: EvolutionFieldDef[] = [
-  { key: "population", label: "Variations per generation", help: `How many changed copies of the brain try the courses each generation, an even number from 8 to ${MAX_POPULATION}. More moves steadier; each generation takes longer.`, min: 8, max: MAX_POPULATION, step: 2, precision: 0, integer: true },
-  { key: "sigma", label: "Size of a change", help: "How far each copy's numbers are moved from the brain's. Bigger tries out more; smaller fine-tunes.", min: 0.0001, max: 10, step: 0.005, precision: 4 },
-  { key: "learning_rate", label: "Step size", help: "How far the brain moves toward the copies that did better, each generation.", min: 0.00001, max: 10, step: 0.005, precision: 5 },
-  { key: "weight_decay", label: "Pull toward zero", help: "How strongly the brain's numbers are pulled back toward zero each generation, which keeps them from growing without need. 0 switches it off.", min: 0, max: 1, step: 0.001, precision: 4 },
+  { key: "population", label: "Variations per generation", help: `Changed copies of the brain that try the courses each generation: an even number from 8 to ${MAX_POPULATION}. More is steadier and slower.`, min: 8, max: MAX_POPULATION, step: 2, precision: 0, integer: true },
+  { key: "sigma", label: "Size of a change", help: "Distance of each copy's numbers from the brain's. Bigger tries out more; smaller fine-tunes.", min: 0.0001, max: 10, step: 0.005, precision: 4 },
+  { key: "learning_rate", label: "Step size", help: "Step of the brain toward the copies that did better, each generation.", min: 0.00001, max: 10, step: 0.005, precision: 5 },
+  { key: "weight_decay", label: "Pull toward zero", help: "Pull of the brain's numbers back toward zero each generation, which keeps them from growing without need. 0 switches it off.", min: 0, max: 1, step: 0.001, precision: 4 },
 ];
 
 export const VALUE_HIDDEN_HELP = `Neurons per hidden layer of a second network that guesses how well things will go from each moment. It is used only while training and is never part of the brain. Up to ${MAX_HIDDEN_LAYERS} layers of 1 to ${MAX_HIDDEN_UNITS}.`;
@@ -195,7 +194,7 @@ export const COURSES_PER_GEN_FIELD: NumericFieldDef = {
   key: "courses_per_gen",
   group: "episodes",
   label: "Generated courses per generation",
-  help: "How many freshly generated courses every variation of the brain tries each generation. More is fairer but slower.",
+  help: "Freshly generated courses every variation tries each generation. More is fairer but slower.",
   min: 1,
   max: 64,
   step: 1,
@@ -203,12 +202,26 @@ export const COURSES_PER_GEN_FIELD: NumericFieldDef = {
   integer: true,
 };
 
-/** Shown with the saved courses (what tests it), not under Advanced. */
+/** Shown under "Test courses", not under Advanced. */
+export const EVAL_EVERY_FIELD: NumericFieldDef = {
+  key: "eval_every",
+  group: "bookkeeping",
+  label: "Test every",
+  help: "Generations between tests of the best brain.",
+  min: 1,
+  max: 1000,
+  step: 1,
+  precision: 0,
+  integer: true,
+  unit: "gens",
+};
+
+/** Shown under "Test courses", not under Advanced. */
 export const EVAL_TRIES_FIELD: NumericFieldDef = {
   key: "eval_tries",
   group: "bookkeeping",
-  label: "Tries per test course",
-  help: "Each time the brain is tested, every test course is tried this many times: once exactly as it is, and the other times with slightly different motor strength, grip and sensor noise. The score is the share of tries that reach the goal, so more tries give a steadier score that luck moves less. Testing is quick next to training.",
+  label: "Tries per course",
+  help: "Tries per test course: one as it is, the others with slightly different motor strength, grip and sensor noise. The score is the share of tries that reach the goal; more tries give a steadier score.",
   min: 1,
   max: MAX_EVAL_TRIES,
   step: 1,
@@ -219,10 +232,10 @@ export const EVAL_TRIES_FIELD: NumericFieldDef = {
 export const GROUP_LABELS: Record<NumericFieldDef["group"], string> = {
   optimiser: "Learning",
   episodes: "Courses & episodes",
-  fitness: "Fitness (what counts as good)",
-  gait: "Gait quality (divides what an attempt earned, so moving always beats standing still)",
+  fitness: "Fitness",
+  gait: "Gait quality (divides the score)",
   randomisation: "Randomisation",
-  bookkeeping: "Evaluation & checkpoints",
+  bookkeeping: "Checkpoints & seed",
 };
 
 /** The editable form. Everything is a plain value; `hidden` is text like "32, 32". */
@@ -231,10 +244,16 @@ export interface ConfigForm {
   auto_curriculum: boolean;
   start_difficulty: number;
   use_library_courses: boolean;
-  /** Practise on terrain generated fresh each generation. */
+  /** Train on terrain generated fresh each generation. */
   generatedTerrain: boolean;
-  /** Saved courses it practises on (ticked); the rest are held out to test it. */
+  /** Saved courses set to Training (`practice_courses`). */
   practiceCourses: string[];
+  /**
+   * Saved courses set to Test (`test_courses`): null when no saved course is
+   * set to Neither, so every saved course not trained on is tested (also one
+   * saved later). See `courseRole` and `setCourseRole`.
+   */
+  testCourses: string[] | null;
   hidden: string;
   numbers: Record<NumericKey, number>;
   /** Step-by-step settings; `value_hidden` is edited as `valueHidden`. */
@@ -249,9 +268,69 @@ export interface ConfigForm {
  * The saved courses a config practises on: `practice_courses` when set,
  * otherwise (older sessions) the courses whose role is "train".
  */
-export function practiceIds(c: TrainConfig, library: Array<{ id: string; role: string }>): string[] {
+export function practiceIds(c: TrainConfig, library: ReadonlyArray<{ id: string; role: string }>): string[] {
   if (c.practice_courses) return c.practice_courses.slice();
   return c.use_library_courses ? library.filter((x) => x.role === "train").map((x) => x.id) : [];
+}
+
+/** What a run does with a saved course. */
+export type CourseRole = "training" | "test" | "neither";
+
+/** `VALIDATION_COURSES` (trainer.rs): the generated test courses, fixed seeds, never trained on. */
+export const VALIDATION_COURSES = 32;
+/** `MAX_PRACTICE_COURSES` (limits.rs). */
+export const MAX_PRACTICE_COURSES = 64;
+/** `MAX_TEST_COURSES` (limits.rs). */
+export const MAX_TEST_COURSES = 256;
+
+/** A saved course's role in a form: Training if trained on, else Test if tested, else Neither. */
+export function courseRole(f: Pick<ConfigForm, "practiceCourses" | "testCourses">, id: string): CourseRole {
+  if (f.practiceCourses.includes(id)) return "training";
+  return f.testCourses === null || f.testCourses.includes(id) ? "test" : "neither";
+}
+
+/**
+ * The test list as the form keeps it: null when no saved course in
+ * `library` is Neither, else the named ids that are not trained on.
+ */
+function normalTests(practice: string[], tests: string[] | null, library: ReadonlyArray<{ id: string }>): string[] | null {
+  if (tests === null) return null;
+  const named = tests.filter((id) => !practice.includes(id));
+  return library.every((c) => practice.includes(c.id) || named.includes(c.id)) ? null : named;
+}
+
+/** The saved courses a config tests (`test_courses`, kept as the form keeps it). */
+export function testIds(c: TrainConfig, library: ReadonlyArray<{ id: string; role: string }>): string[] | null {
+  const practice = practiceIds(c, library);
+  return normalTests(practice, c.test_courses ?? null, library);
+}
+
+/** The saved courses a config tests, in library order (those in `library` only). */
+export function testedCourses<T extends { id: string; role: string }>(c: TrainConfig, library: readonly T[]): T[] {
+  const f = { practiceCourses: practiceIds(c, library), testCourses: c.test_courses ?? null };
+  return library.filter((x) => courseRole(f, x.id) === "test");
+}
+
+/** The form with one saved course set to `role`; Training and Test lists follow the library's order. */
+export function setCourseRole(f: ConfigForm, id: string, role: CourseRole, library: ReadonlyArray<{ id: string }>): ConfigForm {
+  const order = (ids: Set<string>) => [...library.map((c) => c.id).filter((x) => ids.has(x)), ...[...ids].filter((x) => !library.some((c) => c.id === x))];
+  const practice = new Set(f.practiceCourses);
+  if (role === "training") practice.add(id);
+  else practice.delete(id);
+  // Every saved course that is Test now (a null list names all of them).
+  const tests = new Set(f.testCourses ?? library.map((c) => c.id).filter((x) => !f.practiceCourses.includes(x)));
+  if (role === "test") tests.add(id);
+  else tests.delete(id);
+  const practiceCourses = order(practice);
+  const wasNull = f.testCourses === null && role !== "neither";
+  return { ...f, practiceCourses, testCourses: wasNull ? null : normalTests(practiceCourses, order(tests), library) };
+}
+
+/** How many saved courses have each role. */
+export function roleCounts(f: Pick<ConfigForm, "practiceCourses" | "testCourses">, library: ReadonlyArray<{ id: string }>): Record<CourseRole, number> {
+  const n: Record<CourseRole, number> = { training: 0, test: 0, neither: 0 };
+  for (const c of library) n[courseRole(f, c.id)]++;
+  return n;
 }
 
 /**
@@ -272,6 +351,7 @@ export function toForm(
     evolution: { population: c.population, sigma: c.sigma, learning_rate: c.learning_rate, weight_decay: c.weight_decay },
     generatedTerrain: c.courses_per_gen > 0,
     practiceCourses: practiceIds(c, library),
+    testCourses: testIds(c, library),
     features: c.terrain.features.slice(),
     auto_curriculum: c.terrain.auto_curriculum,
     start_difficulty: c.terrain.start_difficulty,
@@ -346,7 +426,9 @@ export function validateForm(f: ConfigForm, learner: "evolution" | "reinforcemen
   const p: FormProblem[] = [];
   if (parseHidden(f.hidden) === null) p.push({ field: "hidden", message: "Hidden layers: up to 8 whole numbers between 1 and 1024, e.g. 32, 32." });
   if (f.start_difficulty > f.numbers.max_difficulty) p.push({ field: "start_difficulty", message: "Start difficulty is above the maximum difficulty." });
-  if (!f.generatedTerrain && f.practiceCourses.length === 0) p.push({ field: "practice", message: "Tick at least one saved course to practise on, or switch generated terrain on." });
+  if (!f.generatedTerrain && f.practiceCourses.length === 0) p.push({ field: "practice", message: "Nothing to train on: set a saved course to Training, or switch generated terrain on." });
+  if (f.practiceCourses.length > MAX_PRACTICE_COURSES) p.push({ field: "practice.max", message: `At most ${MAX_PRACTICE_COURSES} training courses.` });
+  if (f.testCourses !== null && f.testCourses.length > MAX_TEST_COURSES) p.push({ field: "test.max", message: `At most ${MAX_TEST_COURSES} saved test courses.` });
   if (learner === "evolution") return [...p, ...validateEvolution(f.evolution)];
   const rl = reinforcementFromForm(f);
   if (rl === null) p.push({ field: "rl.value_hidden", message: `Expectation network: up to ${MAX_HIDDEN_LAYERS} whole numbers between 1 and ${MAX_HIDDEN_UNITS}, e.g. 64, 64.` });
@@ -383,6 +465,7 @@ export function fromForm(f: ConfigForm, base: TrainConfig): TrainConfig {
     },
     use_library_courses: f.practiceCourses.length > 0,
     practice_courses: f.practiceCourses.slice(),
+    test_courses: f.testCourses === null ? null : f.testCourses.filter((id) => !f.practiceCourses.includes(id)),
     max_episode_secs: n.max_episode_secs,
     min_avg_speed: n.min_avg_speed,
     fitness: {

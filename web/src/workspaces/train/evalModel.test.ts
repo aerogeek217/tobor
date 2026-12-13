@@ -75,7 +75,7 @@ describe("the latest evaluation table", () => {
 
   it("scores held-out saved courses from their list when there is no set", () => {
     const rows = evalTableRows(ev(1, { test_courses: [course({ result: result(true) }), course({ result: result(false) })] }), false);
-    expect(rows.find((r) => r.key === "held")).toEqual({ key: "held", label: "held-out saved", n: 2, share: 0.5, always: 1, ever: 1 });
+    expect(rows.find((r) => r.key === "held")).toEqual({ key: "held", label: "saved test", n: 2, share: 0.5, always: 1, ever: 1 });
   });
 });
 

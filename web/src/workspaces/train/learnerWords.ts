@@ -45,8 +45,8 @@ const EVOLUTION: LearnerWords = {
   scoreBest: "Best variation",
   scoreMean: "Average",
   scoreTip: "Best variation and average are over every attempt by the generation's variations; best brain is the brain itself on the generation's courses.",
-  practiceTip: (f, s) => `All variations together practise ${f} faster than real time (physics steps per second: ${s})`,
-  coursesPerGenTip: "How many freshly generated courses every variation of the brain tries each generation. More is fairer but slower.",
+  practiceTip: (f, s) => `All variations together: ${f} faster than real time (${s} physics steps per second)`,
+  coursesPerGenTip: "Freshly generated courses every variation tries each generation. More is fairer but slower.",
 };
 
 const STEP_BY_STEP: LearnerWords = {
@@ -56,9 +56,9 @@ const STEP_BY_STEP: LearnerWords = {
   reachedOf: (r, n) => `${r} of ${n} attempts reached the goal`,
   scoreBest: "Best attempt",
   scoreMean: "Average attempt",
-  scoreTip: "Best attempt and average attempt are over the generation's practice attempts, made with small random nudges; best brain is the brain without nudges on the generation's courses.",
-  practiceTip: (f, s) => `All its attempts together practise ${f} faster than real time (physics steps per second: ${s})`,
-  coursesPerGenTip: "How many freshly generated courses it practises on each generation; its attempts are made on these and on the ticked saved courses. More is fairer but slower.",
+  scoreTip: "Best attempt and average attempt are over the generation's training attempts, made with small random nudges; best brain is the brain without nudges on the generation's courses.",
+  practiceTip: (f, s) => `All attempts together: ${f} faster than real time (${s} physics steps per second)`,
+  coursesPerGenTip: "Freshly generated courses per generation, besides the saved training courses. More is fairer but slower.",
 };
 
 export function learnerWords(kind: LearnerKind | undefined | null): LearnerWords {
