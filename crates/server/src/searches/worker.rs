@@ -43,6 +43,9 @@ struct Worker {
     runs: Arc<RunManager>,
     body: Option<Body>,
     paused: bool,
+    /// Bodies that owe an evaluation (one given up for a command), made
+    /// before anything else trains and before a round's comparison.
+    owed: Vec<u32>,
 }
 
 pub(super) fn run(ctx: Ctx) {
@@ -65,6 +68,7 @@ pub(super) fn run(ctx: Ctx) {
         runs: runs.clone(),
         body: None,
         paused: false,
+        owed: Vec::new(),
     };
     let outcome = catch_unwind(AssertUnwindSafe(|| w.main(&cmd)));
     let crashed = outcome.is_err();
@@ -353,8 +357,62 @@ impl Worker {
         }
     }
 
+    /// The living bodies whose run records say they owe an evaluation (a
+    /// search resumed after a Stop that gave one up).
+    fn find_owed(&self) -> Vec<u32> {
+        self.search
+            .living()
+            .into_iter()
+            .filter(|&v| {
+                let Some(t) = self.search.trainer(v) else { return false };
+                let Some(run_id) = self.meta.run_of(v) else { return false };
+                RunDir::new(&self.runs.runs_dir, run_id)
+                    .read_meta()
+                    .is_ok_and(|m| m.eval_owed(t.generation(), t.config().eval_every))
+            })
+            .collect()
+    }
+
+    /// Makes the evaluations owed, in order. False when one was given up
+    /// for a command (it stays owed).
+    fn make_owed(&mut self) -> bool {
+        while let Some(&v) = self.owed.first() {
+            if self.search.trainer(v).is_none() {
+                self.owed.remove(0);
+                continue;
+            }
+            if self.body.as_ref().map(|b| b.variant) != Some(v) {
+                self.leave_body();
+                self.enter_body(v);
+            }
+            let Some(b) = self.body.as_ref().filter(|b| b.variant == v) else {
+                self.owed.remove(0);
+                continue;
+            };
+            let t = self.search.trainer_mut(v).expect("living");
+            if !b.meta.eval_owed(t.generation(), t.config().eval_every) {
+                self.owed.remove(0);
+                continue;
+            }
+            let Some(e) = t.evaluate_until(&self.shared.cancel) else { return false };
+            let done = t.generation() >= self.search.round_target();
+            let Some(mut b) = self.body.take() else { return false };
+            self.record_eval(&mut b, e);
+            self.publish_body(&mut b);
+            self.body = Some(b);
+            self.owed.remove(0);
+            if done {
+                // Its training for the round was done already.
+                self.leave_body();
+                self.update();
+            }
+        }
+        true
+    }
+
     fn main(&mut self, cmd: &std_mpsc::Receiver<Cmd>) -> Option<oneshot::Sender<()>> {
         self.update();
+        self.owed = self.find_owed();
         loop {
             loop {
                 let c = if self.paused {
@@ -397,6 +455,9 @@ impl Worker {
                 return self.finish(None);
             }
             self.shared.cancel.store(false, Ordering::SeqCst);
+            if !self.make_owed() {
+                continue;
+            }
             match self.search.next_training() {
                 Some((variant, target)) => {
                     if self.body.as_ref().map(|b| b.variant) != Some(variant) {
@@ -404,25 +465,16 @@ impl Worker {
                         self.enter_body(variant);
                     }
                     let Some(t) = self.search.trainer_mut(variant) else { continue };
-                    // An evaluation given up for a command comes first.
-                    let owed = self
-                        .body
-                        .as_ref()
-                        .is_some_and(|b| b.meta.eval_owed(t.generation(), t.config().eval_every));
-                    if owed {
-                        let Some(e) = t.evaluate_until(&self.shared.cancel) else { continue };
-                        let Some(mut b) = self.body.take() else { continue };
-                        self.record_eval(&mut b, e);
-                        self.publish_body(&mut b);
-                        self.body = Some(b);
-                        continue;
-                    }
                     let Some(stats) = t.step(&self.shared.cancel) else { continue };
                     let g = t.generation();
                     let eval_every = t.config().eval_every.max(1);
                     let checkpoint_every = t.config().checkpoint_every.max(1);
-                    // Given up for a command, it is owed (see above).
-                    let eval = if g.is_multiple_of(eval_every) { t.evaluate_until(&self.shared.cancel) } else { None };
+                    let due = g.is_multiple_of(eval_every);
+                    let eval = if due { t.evaluate_until(&self.shared.cancel) } else { None };
+                    if due && eval.is_none() && !self.owed.contains(&variant) {
+                        // Given up for a command: owed (see `make_owed`).
+                        self.owed.push(variant);
+                    }
                     let Some(mut b) = self.body.take() else { continue };
                     let r = b.dir.append(&HistoryEntry::Gen(stats.clone()));
                     self.log_err("append history", r);

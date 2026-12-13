@@ -325,6 +325,92 @@ async fn stopped_mid_round_and_resumed_equals_an_uninterrupted_search() {
     let db: SearchDetail = get(&b, &format!("/api/searches/{idb}")).await;
     assert_eq!(db.summary, da.summary);
     assert_eq!(histories(&b, &db).await, histories(&a, &da).await);
+    // The same evaluations: none lost, none made twice, none extra.
+    assert_eq!(evaluations(&b, &db).await, evaluations(&a, &da).await);
+}
+
+/// Every body's evaluations by variant: (generation, completion).
+async fn evaluations(s: &TestServer, d: &SearchDetail) -> Vec<(u32, Vec<(u32, f32)>)> {
+    let mut out = Vec::new();
+    for b in &d.bodies {
+        let r: RunDetail = get(s, &format!("/api/runs/{}", b.run_id)).await;
+        out.push((b.variant, r.evals.iter().map(|e| (e.generation, e.validation.completion)).collect()));
+    }
+    out
+}
+
+/// A body's run as a cancelled evaluation at `g` leaves it: no evaluation
+/// at `g` in its history, its record's newest at `before`.
+fn give_up_evaluation(s: &TestServer, run_id: &str, g: u32, before: u32) {
+    let dir = s.data_dir.join("runs").join(run_id);
+    let mut meta: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("run.json")).unwrap()).unwrap();
+    meta.as_object_mut().unwrap().insert("last_eval".into(), serde_json::json!(before));
+    std::fs::write(dir.join("run.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
+    let history = std::fs::read_to_string(dir.join("history.jsonl")).unwrap();
+    let kept: String = history
+        .lines()
+        .filter(|l| {
+            let v: serde_json::Value = serde_json::from_str(l).unwrap();
+            !(v["type"] == "eval" && v["generation"] == g)
+        })
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(dir.join("history.jsonl"), kept).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_evaluation_owed_by_a_body_done_with_its_round_is_made_before_the_round_ends() {
+    let s = TestServer::start().await;
+    let mut c = Client::connect(&s).await;
+    c.send(&start_msg(None)).await;
+    let id = wait_search(&mut c, |i| i.status == RunStatus::Running).await.id;
+    // Body 0 has trained its round (to generation 2) and body 1 has begun.
+    wait_search(&mut c, |i| i.training == Some(1)).await;
+    c.until(T, |m| match m {
+        ServerMsg::Gen { stats } if stats.run_id.ends_with("body001") => Some(()),
+        _ => None,
+    })
+    .await;
+    c.send(&ClientMsg::SearchStop { search_id: id.clone() }).await;
+    let stopped = wait_search(&mut c, |i| i.id == id && i.status == RunStatus::Stopped).await;
+    assert_eq!(stopped.round, 0, "stopped mid-round");
+    let d: SearchDetail = get(&s, &format!("/api/searches/{id}")).await;
+    let run0 = d.bodies.iter().find(|b| b.variant == 0).unwrap().run_id.clone();
+    let before: RunDetail = get(&s, &format!("/api/runs/{run0}")).await;
+    assert_eq!(before.summary.generation, 2);
+    assert!(before.evals.iter().any(|e| e.generation == 2));
+    // Its round-final evaluation was given up for the Stop.
+    give_up_evaluation(&s, &run0, 2, 0);
+
+    c.send(&ClientMsg::SearchResume {
+        search_id: id.clone(),
+        rounds: Some(1),
+    })
+    .await;
+    // The owed evaluation comes before anything trains.
+    let mut evals = Vec::new();
+    loop {
+        match c.json().await {
+            ServerMsg::Eval { stats } => evals.push((stats.run_id.clone(), stats.generation)),
+            ServerMsg::Gen { .. } => break,
+            _ => {}
+        }
+    }
+    assert_eq!(evals.iter().filter(|e| **e == (run0.clone(), 2)).count(), 1, "{evals:?}");
+    let done = wait_search(&mut c, |i| i.id == id && i.status == RunStatus::Stopped).await;
+    assert_eq!(done.round, 1);
+    let after: RunDetail = get(&s, &format!("/api/runs/{run0}")).await;
+    assert_eq!(after.evals.iter().filter(|e| e.generation == 2).count(), 1);
+    assert_eq!(after.evals.iter().map(|e| e.generation).collect::<Vec<_>>(), [0, 2]);
+    let d: SearchDetail = get(&s, &format!("/api/searches/{id}")).await;
+    assert_eq!(d.summary.variants[0].scores.len(), 1, "compared once, after the evaluation");
+    // The record notes it.
+    let meta: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(s.data_dir.join("runs").join(&run0).join("run.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(meta["last_eval"], 2);
+    s.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
