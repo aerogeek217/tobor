@@ -50,7 +50,7 @@ export function LearnerTag({ kind }: { kind: RunSummary["learner"] | undefined }
 // ---------------------------------------------------------------- header
 
 /** Elapsed training time that ticks between generation messages while running. */
-function useLiveElapsed(run: RunDetail): number {
+export function useLiveElapsed(run: RunDetail): number {
   const base = run.summary.elapsed_secs;
   const [anchor, setAnchor] = useState({ base, at: performance.now() });
   const [, setN] = useState(0);
@@ -129,16 +129,16 @@ export function useTrainingControls(robotId: string) {
     /** Train asks the body search's settings first, before anything trains. */
     asksSettings: fresh || step === "settings",
     trainMoreTip: fresh
-      ? `${evolve ? "Body search is on: choose the body search's settings, then it trains this body and changed copies of it, each with its own brain" : "Choose how it trains, then it trains a brain for this body from nothing"}${blocker ? `, stopping ${blocker} first` : ""}`
+      ? `${evolve ? "Opens the settings, then trains this body and changed copies of it, each with its own brain" : "Opens the settings, then trains a brain for this body"}${blocker ? `, stopping ${blocker} first` : ""}`
       : step === "settings"
-        ? `Body search is on: asks the body search's settings, then it starts from this brain${blocker ? `, stopping ${blocker} first` : ""}`
+        ? `Opens the body search's settings, then starts from this brain${blocker ? `, stopping ${blocker} first` : ""}`
         : blocker
-          ? `Only one thing trains at a time: this stops ${blocker} first`
+          ? `Stops ${blocker} first: one robot trains at a time`
           : search
             ? `Carry on with the evolution exactly where it stopped${search.evolving !== evolve ? (evolve ? ", trying changed bodies again" : ", keeping the bodies as they are") : ""}`
             : "Continue training this brain from where it stopped",
     pauseTip: search ? "Pause evolution: the brains stop training and no body changes. Train carries on exactly where it was" : "Pause training; Train continues where it left off",
-    stopTip: search ? "Stop evolution. Everything is kept, the middle of a round included, and it can be trained more later." : "Stop training. The brain is kept and can be trained more later.",
+    stopTip: search ? "Stop evolution. Everything is kept, the middle of a round included." : "Stop training. The brain is kept.",
     pause: () => send(search ? getSearchSync().pause(search.id) : brain ? getTrainSync().pause(brain.id) : false),
     unpause: () => send(search ? getSearchSync().unpause(search.id) : brain ? getTrainSync().unpause(brain.id) : false),
     stop: () => send(search ? getSearchSync().stop(search.id) : brain ? getTrainSync().stop(brain.id) : false),
@@ -177,7 +177,7 @@ export function ResetBrainButton({ robotId, className = "btn small danger-btn" }
   const r = useResetBrain(robotId);
   if (!r.offered) return null;
   return (
-    <Tip text={r.withSearch ? "Delete this brain and the body search built on it, so the robot can be trained from nothing, with other settings if wanted" : "Delete this brain, so the robot can be trained from nothing, with other settings if wanted"}>
+    <Tip text={r.withSearch ? "Delete this brain and its body search. The robot can then be trained from nothing, with any settings." : "Delete this brain. The robot can then be trained from nothing, with any settings."}>
       <button type="button" className={className} disabled={!r.canReset} onClick={() => void r.reset()}>
         {Icon.reset} {r.busy ? "Resetting…" : "Reset brain"}
       </button>
@@ -249,7 +249,7 @@ export function RunHeader({ run, sync }: { run: RunDetail; sync: TrainSync }) {
         {!inSearch && <LearnerTag kind={s.learner} />}
         {!inSearch && <SettingsButton />}
         {!inSearch && <ResetBrainButton robotId={s.robot_id} />}
-        <Tip text="Open the body this brain was trained on in the robot editor as a new, unsaved robot (the saved robot is not touched)">
+        <Tip text="Opens this body in the robot editor as a new, unsaved robot">
           <button className="btn small ghost" onClick={() => editRobotCopy(run.robot, `${run.robot.name} (from training)`)}>
             Edit a copy of this body
           </button>
@@ -258,9 +258,9 @@ export function RunHeader({ run, sync }: { run: RunDetail; sync: TrainSync }) {
       <div className="rh-stats">
         <Stat label="brain" value={String(s.generation)} tip={`The brain after this many generations of training. ${words.generation}`} />
         <Stat label="training time" value={formatDuration(elapsed)} />
-        {run.config.courses_per_gen > 0 && <Stat label="difficulty" value={s.difficulty.toFixed(2)} tip="How hard the generated terrain it practises on is now, 0–1" />}
+        {run.config.courses_per_gen > 0 && <Stat label="difficulty" value={s.difficulty.toFixed(2)} tip="Generated training terrain now, 0–1" />}
         {rt !== null ? (
-          <Stat label="practice per second" value={practicePerSecond(rt)} tip={words.practiceTip(formatFactor(rt), g ? formatRate(g.steps_per_sec) : "—")} />
+          <Stat label="sim time / s" value={practicePerSecond(rt)} tip={words.practiceTip(formatFactor(rt), g ? formatRate(g.steps_per_sec) : "—")} />
         ) : (
           <Stat label="physics steps / s" value={g ? formatRate(g.steps_per_sec) : "—"} />
         )}

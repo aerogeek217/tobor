@@ -48,6 +48,7 @@ import {
   latestScore,
   lifeText,
   lineage,
+  ordinal,
   nextParentsText,
   protectedFor,
   revertOffer,
@@ -89,12 +90,6 @@ export function useSteadyTraining(s: Pick<SearchInfo, "id" | "status" | "trainin
 /** Rounds listed under a body; older ones are in the chart. */
 const MAX_SCORE_ROWS = 8;
 
-
-/** "1st", "2nd", "3rd", "4th" … */
-export function ordinal(n: number): string {
-  const s = n % 100 >= 11 && n % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th");
-  return `${n}${s}`;
-}
 
 // ---------------------------------------------------------------- status and controls
 
@@ -185,7 +180,7 @@ export function SearchPanel({ detail }: { detail: SearchDetail }) {
     <Panel
       id="search.view"
       title="Evolution"
-      tip="The robot's evolution: several bodies, each with its own brain, drawn as a family tree, the starting design on the left and every body beside the one it was made from. Every round each living body's brain trains in turn, then all are compared on the same test. With Body search on, weaker bodies are then retired and changed copies of better ones take their places, starting with the parent's brain; with it off, the bodies stay as they are. The starting design is the robot itself, its brain the robot's brain, and it is never retired. Click a body to watch it: every panel shows that body. Drag the tree to move it and scroll to zoom; drag the bar under it to give the tree or the arena more room."
+      tip="A family tree of the robot's bodies, the starting design on the left. Every round each living body's brain trains, then all are compared on the same test. With Body search on, the weaker are retired and changed copies of the better replace them. Click a body to watch it. Drag to move, scroll to zoom; the bar under the tree resizes it."
       meta={<SearchStatus detail={detail} s={s} />}
       right={<SearchControls s={s} onError={setErr} />}
       className="search-panel"
@@ -660,7 +655,7 @@ export function SearchChartPanel({ detail }: { detail: SearchDetail }) {
     <Panel
       id="search.chart"
       title="Best body vs start"
-      tip={`After every round all living bodies are compared on the same new courses, each tried ${detail.summary.config.tries} times. Scores are in courses out of ${n}: the share of tries that reached the goal, times the number of courses. The starting design trains like every other body, so the gap is what a different body is worth at the same training.`}
+      tip={`After every round the living bodies are compared on the same test courses, ${detail.summary.config.tries} tries each. Scores are in courses out of ${n}: share of tries that reached the goal × courses. The starting design trains like every other body, so the gap is what the body itself is worth.`}
     >
       <SearchChart detail={detail} />
     </Panel>
@@ -888,8 +883,8 @@ function SaveBody({ detail, id, beside }: { detail: SearchDetail; id: number; be
 const SEARCH_LIVE: LiveControl = {
   offered: true,
   onSwitch: (on) => getSearchSync().setLive(on),
-  tipOn: "Live: shows the body that is training now, with its newest brain. Each attempt plays to its end, then the newest plays next. Click to stay on the body shown.",
-  tipOff: "Live: show the body that is training now, with its newest brain. Each attempt plays to its end, then the newest plays next.",
+  tipOn: "Live: when an attempt ends, the body training now plays next. Click to stay on the body shown.",
+  tipOff: "Live: when an attempt ends, the body training now plays next.",
 };
 const SEARCH_NOT_LIVE: LiveControl = { ...SEARCH_LIVE, offered: false };
 

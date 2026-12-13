@@ -182,6 +182,12 @@ export function stopAtText(s: Pick<SearchInfo, "status" | "round" | "stop_at_rou
 
 // ---------------------------------------------------------------- scores in courses
 
+/** "1st", "2nd", "3rd", "4th" … */
+export function ordinal(n: number): string {
+  const s = n % 100 >= 11 && n % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th");
+  return `${n}${s}`;
+}
+
 /** Courses out of the set's size: a share of tries times the number of courses (21.4 of 32). */
 export const inCourses = (completion: number, n: number): number => completion * n;
 

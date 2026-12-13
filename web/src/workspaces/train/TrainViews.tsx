@@ -3,13 +3,14 @@
 // for a robot with a body search: the same choice as Lab's family tree; the
 // brain; the course) and a simple playback bar; in its top-right corner the
 // random terrain's controls while that is the course, and "Details", a small
-// palette with the New courses numbers. Training is started, paused and
-// stopped in the top row (TrainingGroup.tsx). Lab: every panel, collapsible,
+// palette about the robot on screen (body, brain, test courses, the
+// attempt). Training is started, paused and stopped in the top row
+// (TrainingGroup.tsx). Lab: every panel, collapsible,
 // in two columns (one below 1000 px), the course picker in the arena's
 // header, Settings and Reset brain in the Run panel; for a robot with a body
 // search one view, the search's panels on top and every brain panel showing
 // the body chosen in the search's strip.
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import type { RobotSpec, RunDetail, SearchDetail } from "../../api/types";
 import { Panel } from "../../components/Panel";
 import { RobotIcon } from "../../components/thumbs";
@@ -18,20 +19,22 @@ import { Tip } from "../../components/Tip";
 import { SplitHandle } from "../../components/SplitHandle";
 import { panelOpen, useDetails, usePanels, useSizes } from "../../state/view";
 import { useArenaHandle, clock, trainArena, useArena } from "./arenaStore";
-import { ArenaCanvas, GenTimeline, PlaybackBar, SimplePlaybackBar } from "./Arena";
+import { ArenaCanvas, GenTimeline, PlaybackBar, SimplePlaybackBar, useAtEnd } from "./Arena";
 import { TrainCharts } from "./Charts";
 import { BrainView } from "./BrainView";
-import { PauseGlyph, RunHeader } from "./TrainPanels";
+import { PauseGlyph, RunHeader, useLiveElapsed } from "./TrainPanels";
 import { ByDifficultyPanel, EvalTablePanel, HeldOutSection, NewCoursesPanel, PracticeSection } from "./TrainResults";
 import { BodySection } from "./BodySummary";
-import { newCourseSplit } from "./evalModel";
+import type { NewCourseSplit } from "./evalModel";
+import { playDetails, robotFacts, searchBodyFacts, type DetailRow } from "./playDetails";
+import { shownBody } from "./bodies";
 import { CoursePicker, RandomTerrainControls } from "../pickers/CoursePicker";
 import { useTrain, type TrainSync } from "./trainStore";
 import type { RunData } from "./runModel";
-import { ordinal, SearchArenaPanel, SearchBodySection, SearchChartPanel, SearchPanel, treeAreaHeight, useSteadyTraining } from "./SearchPanels";
+import { SearchArenaPanel, SearchBodySection, SearchChartPanel, SearchPanel, treeAreaHeight, useSteadyTraining } from "./SearchPanels";
 import { useSearch } from "./searchStore";
 import { getSearchSync } from "./sync";
-import { bodyChipName, bodyName, coursesText, inCourses, inSearch, pickerBodies, searchSetSize } from "./searchModel";
+import { bodyChipName, bodyName, coursesText, inCourses, inSearch, ordinal, pickerBodies, searchSetSize } from "./searchModel";
 import { BodyPicture } from "./BodyPicture";
 import { treeHeightRange } from "./treeView";
 
@@ -50,7 +53,7 @@ export function BrainActivityPanel({ id = "train.brain" }: { id?: string }) {
       title="Brain activity"
       meta={sizes ? sizes.join(" · ") : null}
       defaultOpen={false}
-      tip="Each dot is a neuron, coloured by its value this frame (blue negative, orange positive); lines are the strongest connections. Hover a dot to see its connections and the joint or sensor it belongs to. Shown for the best brain only."
+      tip="Each dot is a neuron, coloured by its value this frame (blue negative, orange positive); lines are the strongest connections. Hover a dot for its connections and its joint or sensor. Best brain only."
     >
       {who === "swarm" ? (
         <p className="panel-empty">
@@ -88,45 +91,89 @@ function usePlainPlayback() {
   }, []);
 }
 
-/** "Details": the New courses numbers of the brain on screen, in a small palette over the arena's corner. */
-function DetailsPalette({ run }: { run: RunDetail }) {
-  const split = newCourseSplit(run.evals);
-  const tip = split
-    ? `Latest evaluation, ${split.source === "standard" ? `the standard test: ${split.n} new courses that score every brain alike` : `${split.n} new generated courses of every difficulty`}${split.tries > 1 ? `, each tried ${split.tries} times` : ""}. Every time: reached the goal at every try; sometimes: at some; never: at none.`
-    : "Measured every few generations, on courses it never practises on.";
+/** The Test courses group: every time / sometimes / never at the latest evaluation, as a bar and three counts. */
+function TestCoursesSplit({ split }: { split: NewCourseSplit | null }) {
+  if (!split) return <p className="pd-none">not measured yet</p>;
+  const tip = `Latest evaluation, ${split.source === "standard" ? `the standard test: ${split.n} test courses that score every brain alike` : `${split.n} generated test courses of every difficulty`}${split.tries > 1 ? `, each tried ${split.tries} times` : ""}. Every time: reached the goal at every try; sometimes: at some; never: at none.`;
+  return (
+    <>
+      <Tip text={tip}>
+        <div className="split-bar" role="img" tabIndex={0} aria-label={`${split.always} every time, ${split.sometimes} sometimes, ${split.never} never, of ${split.n}`}>
+          {split.always > 0 && <i className="always" style={{ flexGrow: split.always }} />}
+          {split.sometimes > 0 && <i className="sometimes" style={{ flexGrow: split.sometimes }} />}
+          {split.never > 0 && <i className="never" style={{ flexGrow: split.never }} />}
+        </div>
+      </Tip>
+      <div className="split-rows">
+        <div>
+          <span className="dot always" />
+          <span>Every time</span>
+          <b>{split.always}</b>
+        </div>
+        <div>
+          <span className="dot sometimes" />
+          <span>Sometimes</span>
+          <b>{split.sometimes}</b>
+        </div>
+        <div>
+          <span className="dot never" />
+          <span>Never</span>
+          <b>{split.never}</b>
+        </div>
+      </div>
+    </>
+  );
+}
+
+function DetailRows({ rows }: { rows: DetailRow[] }) {
+  return (
+    <dl className="pd-rows">
+      {rows.map((r) => {
+        const row = (
+          <div key={r.label} className="pd-row" tabIndex={r.tip ? 0 : undefined}>
+            <dt className="label">{r.label}</dt>
+            <dd>{r.value}</dd>
+          </div>
+        );
+        return r.tip ? (
+          <Tip key={r.label} text={r.tip}>
+            {row}
+          </Tip>
+        ) : (
+          row
+        );
+      })}
+    </dl>
+  );
+}
+
+/**
+ * "Details": the robot on screen in a small palette over the arena's corner:
+ * its body, its brain, the test courses and, once the attempt on screen has
+ * ended, that attempt (`playDetails`).
+ */
+function DetailsPalette({ run, detail }: { run: RunDetail; detail?: SearchDetail }) {
+  const replay = useArena((a) => a.replay);
+  const atEnd = useAtEnd();
+  const elapsed = useLiveElapsed(run);
+  const header = replay?.header ?? null;
+  const tuned = shownBody(run, header)?.body ?? run.robot;
+  const variant = detail ? detail.summary.variants.find((v) => v.id === detail.bodies.find((b) => b.run_id === run.summary.id)?.variant) : undefined;
+  const body = useMemo(
+    () => (detail && variant ? searchBodyFacts(detail.info.robot_name, variant, detail.summary.variants, searchSetSize(detail.summary)) : robotFacts(run.robot.name, tuned)),
+    [detail, variant, run.robot.name, tuned],
+  );
+  const ended = atEnd && header ? (header.robots[0]?.result ?? null) : null;
+  const s = run.summary;
+  const groups = playDetails({ body, brain: { generation: s.generation, elapsedSecs: elapsed, benchmark: s.benchmark, evals: run.evals }, ended });
   return (
     <div className="play-details" role="region" aria-label="Details">
-      <h3>New courses</h3>
-      <Tip text={tip}>
-        {split ? (
-          <div className="split-bar" role="img" tabIndex={0} aria-label={`${split.always} every time, ${split.sometimes} sometimes, ${split.never} never, of ${split.n}`}>
-            {split.always > 0 && <i className="always" style={{ flexGrow: split.always }} />}
-            {split.sometimes > 0 && <i className="sometimes" style={{ flexGrow: split.sometimes }} />}
-            {split.never > 0 && <i className="never" style={{ flexGrow: split.never }} />}
-          </div>
-        ) : (
-          <div className="split-bar empty" role="img" tabIndex={0} aria-label="Not measured yet" />
-        )}
-      </Tip>
-      {split && (
-        <div className="split-rows">
-          <div>
-            <span className="dot always" />
-            <span>Every time</span>
-            <b>{split.always}</b>
-          </div>
-          <div>
-            <span className="dot sometimes" />
-            <span>Sometimes</span>
-            <b>{split.sometimes}</b>
-          </div>
-          <div>
-            <span className="dot never" />
-            <span>Never</span>
-            <b>{split.never}</b>
-          </div>
-        </div>
-      )}
+      {groups.map((g) => (
+        <section key={g.key} className="pd-group">
+          <h3>{g.title}</h3>
+          {"rows" in g ? <DetailRows rows={g.rows} /> : <TestCoursesSplit split={g.split} />}
+        </section>
+      ))}
     </div>
   );
 }
@@ -208,7 +255,7 @@ function BodyChip({ detail }: { detail: SearchDetail }) {
       {(close) => (
         <>
           {follow && (
-            <Tip text="Show the body that trains now, and move on with it from body to body">
+            <Tip text="Follow the body that is training">
               <button
                 type="button"
                 {...PICK_ATTR}
@@ -274,7 +321,7 @@ function BodyChip({ detail }: { detail: SearchDetail }) {
 function DetailsChip() {
   const open = useDetails((d) => d.open);
   return (
-    <Tip text={open ? "Hide the details" : "How the brain on screen does on new courses"}>
+    <Tip text={open ? "Hide the details" : "Body, brain, test courses and this attempt"}>
       <button type="button" className={`play-chip details-chip${open ? " on" : ""}`} aria-pressed={open} onClick={() => useDetails.getState().setOpen(!open)}>
         Details
       </button>
@@ -306,7 +353,7 @@ export function TrainPlay({ run, detail }: { run: RunDetail; detail?: SearchDeta
           <div className="play-corner">
             <DetailsChip />
             <RandomTerrainControls className="play-float" />
-            {details && <DetailsPalette run={run} />}
+            {details && <DetailsPalette run={run} detail={detail} />}
           </div>
         </div>
         <div className="arena">
@@ -372,7 +419,7 @@ function BrainSide({ run, version, onPick }: { run: RunDetail; version: number; 
     <>
       <NewCoursesPanel run={run} version={version} onPick={onPick} />
       <ByDifficultyPanel run={run} />
-      <Panel id="train.signals" title="Training signals" defaultOpen={false} tip="Practice and new-terrain success, the score, and the difficulty of its practice terrain, by generation. Click a chart to watch the best brain from that point.">
+      <Panel id="train.signals" title="Training signals" defaultOpen={false} tip="Goal reached, score and difficulty by generation. Click a chart to watch the best brain from that point.">
         <TrainCharts run={run} version={version} onPick={onPick} />
       </Panel>
       <BrainActivityPanel />

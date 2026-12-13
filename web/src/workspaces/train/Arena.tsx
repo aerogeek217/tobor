@@ -20,20 +20,13 @@ import { sensorReadingsFromActivations } from "./brainLayout";
 import { drawSwarm } from "./drawSwarm";
 import { SWARM_COUNTS, useArenaHandle } from "./arenaStore";
 import { learnerWords } from "./learnerWords";
-import { brainWord, newestGeneration, skipWords } from "./arenaWords";
+import { brainWord, END_LABEL, gaitWords, newestGeneration, skipWords } from "./arenaWords";
+
+export { END_LABEL, gaitWords };
 import { InfoTip, Tip } from "../../components/Tip";
 import { linearScale } from "./chartMath";
 import { gaitQuality, nearestCheckpoint } from "./runModel";
 import { replayBodies } from "./bodies";
-
-/** Plain outcome of an attempt. */
-export const END_LABEL: Record<EndReason, string> = {
-  reached: "Reached the goal",
-  fell: "Fell over",
-  stalled: "Got stuck",
-  time_up: "Ran out of time",
-  out_of_bounds: "Left the course",
-};
 
 /** One-line result: "Reached the goal in 12.3 s" / "Fell over · got 64% of the way". */
 export function outcomeLine(r: { end: EndReason; reached: boolean; secs: number; progress: number }): string {
@@ -307,20 +300,6 @@ function OutcomeBadge({ simple = false, label }: { simple?: boolean; label?: str
   );
 }
 
-/**
- * How it moved, in words: body posture, feet, motor commands. Words carry the
- * meaning (a bare "grip 47%" read as a failing grade); the percentage is in
- * the tooltip.
- */
-export function gaitWords(gait: { upright: number; grip: number; smooth: number }): Array<{ label: string; word: string; value: number; title: string }> {
-  const pick = (v: number, good: string, ok: string, poor: string) => (v >= 0.75 ? good : v >= 0.45 ? ok : poor);
-  return [
-    { label: "body", word: pick(gait.upright, "upright", "leans a little", "leans or bobs a lot"), value: gait.upright, title: "How well the body stayed upright and at its designed height" },
-    { label: "feet", word: pick(gait.grip, "planted", "slide a little", "slide a lot"), value: gait.grip, title: "How little the feet or wheels skated or spun while touching the ground" },
-    { label: "motors", word: pick(gait.smooth, "smooth", "a bit jerky", "jerky"), value: gait.smooth, title: "How steady the brain's motor commands were" },
-  ];
-}
-
 export function GaitReadout({ gait }: { gait: { upright: number; grip: number; smooth: number } }) {
   return (
     <span className="gait">
@@ -368,8 +347,8 @@ function SimpleOverlays({ followCam }: { followCam: boolean }) {
   );
 }
 
-const LIVE_TIP_ON = "Live: show the newest brain. Each attempt plays to its end, then the newest brain plays next. Click to stay on the brain shown.";
-const LIVE_TIP_OFF = "Live: show the newest brain. Each attempt plays to its end, then the newest brain plays next.";
+const LIVE_TIP_ON = "Live: when an attempt ends, the newest brain plays next. Click to stay on the brain shown.";
+const LIVE_TIP_OFF = "Live: when an attempt ends, the newest brain plays next.";
 
 function ArenaOverlays({ training, followCam, live, label }: { training: boolean; followCam: boolean; live?: LiveControl; label?: string }) {
   const { useArena, updateArena, pickGeneration, useRunMeta, onRunChanged } = useArenaHandle();
@@ -732,7 +711,7 @@ export const GenTimeline = memo(function GenTimeline({ checkpoints, generation: 
     <div className="timeline">
       <span className="label">
         brain
-        <InfoTip text="The brain is saved every few generations: drag to watch it at any point of its training" />
+        <InfoTip text="The brain is saved every few generations. Drag to watch any saved brain." />
       </span>
       <div
         className={`tl-track${checkpoints.length ? "" : " empty"}`}

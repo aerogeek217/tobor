@@ -1,7 +1,7 @@
 // Words for which brain the arena shows and which is the newest. A replay is
 // a recorded attempt by a brain at one generation; while it plays, training
 // may make newer brains, so the one on screen is not always the newest.
-import type { RunStatus } from "../../api/types";
+import type { EndReason, RunStatus } from "../../api/types";
 
 /**
  * The session's newest brain right now: the generation training has reached,
@@ -50,4 +50,27 @@ export function skipWords(p: { target: SkipTarget | null; shown: number | null; 
   const label = String(target.generation);
   if (status === "stopped") return { label, tip: `Skip to brain ${target.generation}, the final saved one.${playing}` };
   return { label, tip: `Skip to brain ${target.generation}, the newest.${playing}${follow ? " It plays by itself when this attempt ends." : ""}` };
+}
+
+/** Plain outcome of an attempt. */
+export const END_LABEL: Record<EndReason, string> = {
+  reached: "Reached the goal",
+  fell: "Fell over",
+  stalled: "Got stuck",
+  time_up: "Ran out of time",
+  out_of_bounds: "Left the course",
+};
+
+/**
+ * How it moved, in words: body posture, feet, motor commands. Words carry the
+ * meaning (a bare "grip 47%" read as a failing grade); the percentage is in
+ * the tooltip.
+ */
+export function gaitWords(gait: { upright: number; grip: number; smooth: number }): Array<{ label: string; word: string; value: number; title: string }> {
+  const pick = (v: number, good: string, ok: string, poor: string) => (v >= 0.75 ? good : v >= 0.45 ? ok : poor);
+  return [
+    { label: "body", word: pick(gait.upright, "upright", "leans a little", "leans or bobs a lot"), value: gait.upright, title: "Upright and at its designed height" },
+    { label: "feet", word: pick(gait.grip, "planted", "slide a little", "slide a lot"), value: gait.grip, title: "Feet or wheels on the ground without skating or spinning" },
+    { label: "motors", word: pick(gait.smooth, "smooth", "a bit jerky", "jerky"), value: gait.smooth, title: "Steadiness of the motor commands" },
+  ];
 }

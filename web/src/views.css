@@ -84,8 +84,10 @@
   top: 16px;
   left: 16px;
   /* Bounded by the arena, so in a narrow window the chips take a second
-     line and none is cut off. */
+     line and none is cut off; above the playback bar (56px), so the Details
+     palette scrolls inside itself in a short arena. */
   right: 16px;
+  bottom: 72px;
   z-index: 3;
   display: flex;
   align-items: flex-start;
@@ -107,35 +109,90 @@
   align-items: flex-end;
   gap: 8px;
   max-width: min(280px, 45%);
+  max-height: 100%;
+  min-height: 0;
 }
 .play-corner > * {
   pointer-events: auto;
+  flex: none;
 }
 /* The random terrain's controls and the Details palette: small cards floating over the corner. */
 .play-float,
 .play-details {
-  width: 250px;
+  width: 264px;
   max-width: 100%;
   padding: 12px 14px;
   border: 2px solid var(--outline);
   border-radius: 18px;
   background: rgba(15, 18, 21, 0.9);
 }
+/* The Details palette: groups of label/value rows; scrolls inside itself
+   when the arena is short. */
 .play-details {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
+}
+.play-corner > .play-details {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+.pd-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pd-group + .pd-group {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
 }
 .play-details h3 {
   margin: 0;
-  font: 700 14px var(--ui);
+  font: 700 12px var(--ui);
   color: var(--text-2);
 }
+.pd-rows {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.pd-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.pd-row dt {
+  flex: none;
+}
+.pd-row dd {
+  margin: 0;
+  min-width: 0;
+  text-align: right;
+  font: 500 13px var(--mono);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.pd-none {
+  margin: 0;
+  font: 500 12px var(--mono);
+  color: var(--muted);
+}
+.play-details .split-bar {
+  height: 12px;
+}
 .play-details .split-rows {
-  gap: 4px;
+  gap: 3px;
 }
 .play-details .split-rows > div {
-  font-size: 14px;
+  font: 500 13px var(--ui);
+  color: var(--text-2);
+}
+.play-details .split-rows b {
+  font: 500 13px var(--mono);
+  color: var(--text);
 }
 .play-chip {
   display: inline-flex;
