@@ -555,18 +555,44 @@ impl Search {
     /// # Panics
     /// If a living body has not finished the round's training.
     pub fn finish_round(&mut self) -> RoundReport {
+        let scored = self.compare(None).expect("an uncancelled comparison always finishes");
+        self.close_round(scored)
+    }
+
+    /// [`Search::finish_round`], given up when `cancel` is raised during
+    /// the comparison: `None` then, with the search exactly as it was, so a
+    /// later call gives the report an uncancelled one would have.
+    ///
+    /// # Panics
+    /// If a living body has not finished the round's training.
+    pub fn finish_round_until(&mut self, cancel: &AtomicBool) -> Option<RoundReport> {
+        let scored = self.compare(Some(cancel))?;
+        Some(self.close_round(scored))
+    }
+
+    /// Step 2 of a round: every living body's score, changing nothing.
+    fn compare(&self, cancel: Option<&AtomicBool>) -> Option<Vec<(u32, SetScore)>> {
         assert!(self.next_training().is_none(), "the round's training is not done");
+        let tries = self.summary.config.tries;
+        self.trainers
+            .iter()
+            .map(|(&id, t)| {
+                let score = match cancel {
+                    None => t.validation_score(tries),
+                    Some(c) => t.validation_score_until(tries, c)?,
+                };
+                Some((id, score))
+            })
+            .collect()
+    }
+
+    /// Steps 2 (the ranking) to 4 of a round, from the comparison's scores.
+    fn close_round(&mut self, mut scored: Vec<(u32, SetScore)>) -> RoundReport {
         let round = self.summary.round + 1;
-        let cfg = self.summary.config.clone();
         for (&id, t) in &self.trainers {
             self.summary.variants[id as usize].generations = t.generation();
         }
         // 2. Compare.
-        let mut scored: Vec<(u32, SetScore)> = self
-            .trainers
-            .iter()
-            .map(|(&id, t)| (id, t.validation_score(cfg.tries)))
-            .collect();
         scored.sort_by(better);
         let mut ranked = Vec::with_capacity(scored.len());
         for (rank, (id, score)) in scored.iter().enumerate() {

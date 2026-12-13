@@ -380,6 +380,7 @@ fn write_run_of(
         robot: robot.clone(),
         layout: t.layout().clone(),
         config_changes: Vec::new(),
+        last_eval: None,
     };
     let dir = RunDir::new(&data.join("runs"), id);
     dir.create(&meta).unwrap();

@@ -1394,3 +1394,32 @@ fn the_round_in_progress_is_compared_with_its_old_tries() {
     }
     assert!(seen > 0);
 }
+
+#[test]
+fn a_cancelled_comparison_changes_nothing_and_is_made_again_the_same() {
+    let train = |s: &mut Search| {
+        let c = AtomicBool::new(false);
+        while let Some((id, target)) = s.next_training() {
+            let t = s.trainer_mut(id).unwrap();
+            while t.generation() < target {
+                t.step(&c).unwrap();
+            }
+        }
+    };
+    let new = || Search::new("s", robot("rover"), config(Learner::Evolution), search_config(), vec![], test_mutate).unwrap();
+    let (mut a, mut b) = (new(), new());
+    let (raised, low) = (AtomicBool::new(true), AtomicBool::new(false));
+    // The second round's end retires and breeds.
+    for _ in 0..2 {
+        train(&mut a);
+        train(&mut b);
+        let before = a.checkpoint();
+        assert!(a.finish_round_until(&raised).is_none());
+        assert_eq!(a.checkpoint(), before);
+        let ra = a.finish_round_until(&low).unwrap();
+        let rb = b.finish_round();
+        assert_eq!(ra, rb);
+        assert_eq!(a.summary(), b.summary());
+        assert_eq!(brains(&a), brains(&b));
+    }
+}

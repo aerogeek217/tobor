@@ -217,6 +217,7 @@ pub(crate) fn create_body_run(
         robot: robot.clone(),
         layout: trainer.layout().clone(),
         config_changes: Vec::new(),
+        last_eval: Some(e.generation),
     };
     if dir.dir.exists() {
         // Left over from a crash before the search recorded the body.
@@ -579,6 +580,7 @@ impl SearchManager {
                     // run) is not part of the brain the search continues.
                     let g = s.trainer(0).expect("body 0 lives").generation();
                     rd.truncate_history(g)?;
+                    m.truncate_last_eval(g);
                     let mut summary = m.summary.clone();
                     summary.search = Some(SearchRef {
                         search: id.clone(),
@@ -1128,6 +1130,7 @@ impl SearchManager {
                 robot: robot.clone(),
                 layout: src_meta.layout.clone(),
                 config_changes,
+                last_eval: src_meta.last_eval.map(|g| g.min(generation)),
             };
             dst.create(&new_meta)?;
             for e in &history {
@@ -1630,6 +1633,7 @@ pub(crate) fn recover(runs: &RunManager, d: &SearchDir) -> io::Result<()> {
             if let Ok(mut m) = rd.read_meta() {
                 let (gens, evals) = rd.history_split()?;
                 let (v, t) = latest_completions(&evals);
+                m.truncate_last_eval(g);
                 let s = &mut m.summary;
                 s.status = RunStatus::Stopped;
                 s.generation = g;

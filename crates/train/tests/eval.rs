@@ -222,3 +222,33 @@ fn try_seeds_differ_by_try_and_by_course_and_not_by_library_order() {
         assert_eq!((c.result, c.finished), (d.result, d.finished));
     }
 }
+
+#[test]
+fn a_cancelled_evaluation_changes_nothing_and_an_uncancelled_one_is_the_same() {
+    let mut t = trained(2, 2);
+    let mut twin = trained(2, 2);
+    let before = t.checkpoint();
+    let raised = AtomicBool::new(true);
+    assert!(t.evaluate_until(&raised).is_none());
+    assert!(t.validation_score_until(2, &raised).is_none());
+    assert_eq!(t.checkpoint(), before);
+    // Raised part-way through: given up with nothing changed, or finished
+    // with the result of an uncancelled one.
+    let want = twin.evaluate();
+    let flag = AtomicBool::new(false);
+    let got = std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        t.evaluate_until(&flag)
+    });
+    match got {
+        None => assert_eq!(t.checkpoint(), before),
+        Some(e) => assert_eq!(e, want),
+    }
+    let low = AtomicBool::new(false);
+    let mut t = trained(2, 2);
+    assert_eq!(t.evaluate_until(&low), Some(want));
+    assert_eq!(t.validation_score_until(3, &low), Some(twin.validation_score(3)));
+}

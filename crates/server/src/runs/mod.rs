@@ -542,6 +542,7 @@ impl RunManager {
                 config,
                 robot,
                 config_changes: Vec::new(),
+                last_eval: None,
             };
             let dir = RunDir::new(&runs_dir, &id);
             dir.create(&meta)?;
@@ -579,7 +580,7 @@ impl RunManager {
                 .ok_or_else(|| OpError::new("This run has no checkpoint to resume from."))?;
             let generation = cp.generation();
             let mut trainer = Trainer::restore(cp, library).map_err(train_error)?;
-            dir.truncate_history(generation)?;
+            let (gens, evals) = dir.truncate_history_split(generation)?;
             meta.truncate_changes(generation);
             // The record's settings win: they may be newer than the
             // checkpoint's.
@@ -587,7 +588,6 @@ impl RunManager {
                 trainer.set_config(meta.config.clone()).map_err(train_error)?;
                 meta.record_change(generation);
             }
-            let (gens, evals) = dir.history_split()?;
             let (v, t) = latest_completions(&evals);
             let s = &mut meta.summary;
             s.champion_completion = latest_champion_completion(&gens);

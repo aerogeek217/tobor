@@ -251,7 +251,11 @@ async fn run_lifecycle_broadcasts_and_persistence() {
     );
     assert_eq!(d.evals[0].generation, 0);
     assert!(d.evals.iter().all(|e| e.generation % 2 == 0));
-    assert_eq!(d.evals.len() as u32, stopped.generation / 2 + 1);
+    // The evaluation at the stop's generation may have been given up for
+    // the Stop: it is then owed, not recorded.
+    let full = stopped.generation / 2 + 1;
+    let n = d.evals.len() as u32;
+    assert!(n == full || (stopped.generation % 2 == 0 && n + 1 == full), "{n} of {full}");
     let mut want_cps: Vec<u32> = (0..=stopped.generation).step_by(3).collect();
     if *want_cps.last().unwrap() != stopped.generation {
         want_cps.push(stopped.generation);
@@ -1151,5 +1155,99 @@ async fn the_standard_test_follows_evaluations_and_can_be_requested() {
     assert!(list(&s).await.iter().any(|r| r.id == id && r.benchmark == Some(b)));
     let res = post("no-such-run".into()).await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    s.shutdown().await;
+}
+
+/// The run's record and history as a cancelled evaluation at `g` leaves
+/// them: no evaluation at `g` in the history, the record's newest older.
+/// With `old`, a record from before the newest evaluation was kept.
+fn give_up_evaluation(s: &TestServer, id: &str, g: u32, old: bool) {
+    let dir = s.data_dir.join("runs").join(id);
+    let mut meta: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("run.json")).unwrap()).unwrap();
+    let o = meta.as_object_mut().unwrap();
+    if old {
+        o.remove("last_eval");
+    } else {
+        o.insert("last_eval".into(), serde_json::json!(g - 1));
+    }
+    std::fs::write(dir.join("run.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
+    let history = std::fs::read_to_string(dir.join("history.jsonl")).unwrap();
+    let kept: String = history
+        .lines()
+        .filter(|l| {
+            let v: serde_json::Value = serde_json::from_str(l).unwrap();
+            !(v["type"] == "eval" && v["generation"] == g)
+        })
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(dir.join("history.jsonl"), kept).unwrap();
+}
+
+fn last_eval(s: &TestServer, id: &str) -> Option<u64> {
+    let dir = s.data_dir.join("runs").join(id);
+    let meta: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("run.json")).unwrap()).unwrap();
+    meta.get("last_eval").and_then(|v| v.as_u64())
+}
+
+/// What comes after a resume up to its first generation: the evaluations.
+async fn evals_before_first_gen(c: &mut Client) -> Vec<u32> {
+    let mut evals = Vec::new();
+    loop {
+        match c.json().await {
+            ServerMsg::Eval { stats } => evals.push(stats.generation),
+            ServerMsg::Gen { .. } => return evals,
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_evaluation_given_up_for_a_stop_is_made_first_at_the_resume() {
+    let s = TestServer::start().await;
+    let mut c = Client::connect(&s).await;
+    let mut cfg = tiny();
+    cfg.eval_every = 1;
+    let run = start_run_of(&mut c, "rover", cfg).await;
+    let id = run.id.clone();
+    wait_gen(&mut c, 3).await;
+    let stopped = stop_run(&mut c, &id).await;
+    let g = stopped.generation;
+    // Every evaluation is noted in the run's record: the newest is at the
+    // stopped generation, or one before when the Stop gave it up.
+    assert!(last_eval(&s, &id).is_some_and(|e| e + 1 >= g as u64));
+
+    // Owed: made before the first generation, at the stopped generation.
+    give_up_evaluation(&s, &id, g, false);
+    c.send(&ClientMsg::TrainResume { run_id: id.clone() }).await;
+    wait_update(&mut c, |r| r.id == id && r.status == RunStatus::Running).await;
+    assert_eq!(evals_before_first_gen(&mut c).await, [g]);
+    c.until(T, |m| match m {
+        ServerMsg::Eval { stats } if stats.generation > g => Some(()),
+        _ => None,
+    })
+    .await;
+    let stopped = stop_run(&mut c, &id).await;
+    let d = detail(&s, &id).await;
+    let at: Vec<u32> = d.evals.iter().map(|e| e.generation).collect();
+    assert_eq!(at.iter().filter(|&&e| e == g).count(), 1, "{at:?}");
+    assert!(at.windows(2).all(|w| w[0] < w[1]), "{at:?}");
+    assert_eq!(last_eval(&s, &id), at.last().map(|&e| e as u64));
+
+    // A record without the note owes nothing.
+    let g2 = stopped.generation;
+    give_up_evaluation(&s, &id, g2, true);
+    c.send(&ClientMsg::TrainResume { run_id: id.clone() }).await;
+    wait_update(&mut c, |r| r.id == id && r.status == RunStatus::Running).await;
+    assert_eq!(evals_before_first_gen(&mut c).await, Vec::<u32>::new());
+    c.until(T, |m| match m {
+        ServerMsg::Eval { stats } if stats.generation > g2 => Some(()),
+        _ => None,
+    })
+    .await;
+    stop_run(&mut c, &id).await;
+    let d = detail(&s, &id).await;
+    assert!(d.evals.iter().all(|e| e.generation != g2));
+    // The next evaluation is noted again.
+    assert!(last_eval(&s, &id).is_some_and(|e| e > g2 as u64));
     s.shutdown().await;
 }

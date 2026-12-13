@@ -121,10 +121,22 @@ impl Worker {
         *lock(&self.shared.champion) = Some(Arc::new(c));
     }
 
-    fn evaluate(&mut self) {
-        let e: EvalStats = self.trainer.evaluate();
+    /// Evaluates the champion. With `cancellable` it is given up when a
+    /// command comes: false then, nothing is recorded and the evaluation is
+    /// owed (`RunMeta::eval_owed`). The record's `last_eval` reaches disk
+    /// with the next `run_update`.
+    fn evaluate(&mut self, cancellable: bool) -> bool {
+        let e: EvalStats = if cancellable {
+            match self.trainer.evaluate_until(&self.shared.cancel) {
+                Some(e) => e,
+                None => return false,
+            }
+        } else {
+            self.trainer.evaluate()
+        };
         let r = self.dir.append(&HistoryEntry::Eval(e.clone()));
         self.log_err("append history", r);
+        self.meta.last_eval = Some(e.generation);
         {
             let mut s = lock(&self.shared.summary);
             s.validation_completion = Some(e.headline_completion());
@@ -134,6 +146,7 @@ impl Worker {
             }
         }
         self.send(ServerMsg::Eval { stats: e });
+        true
     }
 
     fn checkpoint(&mut self) {
@@ -160,7 +173,7 @@ impl Worker {
         // Creation (fresh) or status change to Running (resume).
         self.run_update();
         if fresh {
-            self.evaluate();
+            self.evaluate(false);
             self.checkpoint();
             self.run_update();
         }
@@ -199,6 +212,14 @@ impl Worker {
             }
 
             self.shared.cancel.store(false, Ordering::SeqCst);
+            // An evaluation given up for a command comes first.
+            let g = self.trainer.generation();
+            if self.meta.eval_owed(g, self.trainer.config().eval_every) {
+                if !self.evaluate(true) {
+                    continue;
+                }
+                self.run_update();
+            }
             let Some(stats) = self.trainer.step(&self.shared.cancel) else {
                 // Abandoned for a command; the trainer is unchanged.
                 continue;
@@ -214,8 +235,7 @@ impl Worker {
             let eval_every = self.trainer.config().eval_every.max(1);
             let checkpoint_every = self.trainer.config().checkpoint_every.max(1);
             let mut changed = false;
-            if g.is_multiple_of(eval_every) {
-                self.evaluate();
+            if g.is_multiple_of(eval_every) && self.evaluate(true) {
                 changed = true;
             }
             if g.is_multiple_of(checkpoint_every) {

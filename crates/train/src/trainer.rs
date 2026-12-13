@@ -644,8 +644,10 @@ fn build_parts(robot: &RobotSpec, config: &TrainConfig, reference: Option<f32>) 
     };
     let layout = io_layout(robot, &config.brain);
     let mlp = Mlp::new(&config.brain, layout.n_inputs(), layout.n_outputs());
+    // Not on the thread pool: restoring a trainer must not wait behind
+    // other work queued there.
     let validation = validation_params_at(reference.unwrap_or_else(|| robot.scale()), config)
-        .par_iter()
+        .iter()
         .map(|p| {
             CourseBlueprint::new(&tobor_terrain::generate(p)).map(|bp| (p.difficulty, bp))
         })
@@ -816,15 +818,25 @@ impl Trainer {
     /// course (as an evaluation tries them), without the held-out and
     /// practised courses. Not counted in `elapsed_secs`.
     pub fn validation_score(&self, tries: u32) -> SetScore {
+        self.score_validation(tries, None).expect("an uncancelled score always finishes")
+    }
+
+    /// [`Self::validation_score`], given up as soon as `cancel` is raised:
+    /// `None` then. Otherwise exactly what `validation_score` gives.
+    pub fn validation_score_until(&self, tries: u32, cancel: &AtomicBool) -> Option<SetScore> {
+        self.score_validation(tries, Some(cancel))
+    }
+
+    fn score_validation(&self, tries: u32, cancel: Option<&AtomicBool>) -> Option<SetScore> {
         let courses: Vec<(&CourseBlueprint, TryCourse)> = self
             .validation
             .iter()
             .enumerate()
             .map(|(i, (_, bp))| (bp, TryCourse::Validation(i as u32)))
             .collect();
-        let r = self.run_tries(&courses, tries.clamp(1, tobor_model::MAX_EVAL_TRIES));
+        let r = self.run_tries_until(&courses, tries.clamp(1, tobor_model::MAX_EVAL_TRIES), cancel)?;
         let refs: Vec<&Vec<EpisodeResult>> = r.iter().collect();
-        set_score(&refs)
+        Some(set_score(&refs))
     }
 
     /// For experiments: before the first generation, replace the untrained
@@ -1824,6 +1836,21 @@ impl Trainer {
     /// (see [`EvalTries`]). All tries of all courses run in one parallel
     /// batch; nothing here draws from what training uses.
     pub fn evaluate(&mut self) -> EvalStats {
+        self.evaluate_inner(None).expect("an uncancelled evaluation always finishes")
+    }
+
+    /// [`Self::evaluate`], given up as soon as `cancel` is raised: `None`
+    /// then, with the trainer as it was (no time counted; only cached
+    /// courses may have been built). Otherwise exactly what `evaluate`
+    /// gives.
+    pub fn evaluate_until(&mut self, cancel: &AtomicBool) -> Option<EvalStats> {
+        self.evaluate_inner(Some(cancel))
+    }
+
+    fn evaluate_inner(&mut self, cancel: Option<&AtomicBool>) -> Option<EvalStats> {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return None;
+        }
         let t0 = Instant::now();
         let tests = self.test_courses();
         let practice = self.practice_eval_courses();
@@ -1843,7 +1870,7 @@ impl Trainer {
             courses.push((bp, TryCourse::Saved(seeds::saved_course_key(&spec.id))));
         }
         let n_eval = courses.len();
-        let tries = self.run_tries(&courses, self.eval_tries());
+        let tries = self.run_tries_until(&courses, self.eval_tries(), cancel)?;
         let bench_tries = if reuse {
             None
         } else {
@@ -1856,7 +1883,7 @@ impl Trainer {
                 .enumerate()
                 .map(|(i, bp)| (bp, TryCourse::Benchmark(i as u32)))
                 .collect();
-            Some(self.run_tries(&bench, tobor_model::BENCHMARK_TRIES))
+            Some(self.run_tries_until(&bench, tobor_model::BENCHMARK_TRIES, cancel)?)
         };
         debug_assert_eq!(tries.len(), n_eval);
         let (val, rest) = tries.split_at(n_val);
@@ -1911,7 +1938,7 @@ impl Trainer {
             body: self.champion_body_stats(),
         };
         self.elapsed += t0.elapsed().as_secs_f64();
-        stats
+        Some(stats)
     }
 
     /// Builds the standard test's courses for the current scale, once.
@@ -1977,6 +2004,17 @@ impl Trainer {
     /// Runs the champion `tries` times on each course (see [`EvalTries`]),
     /// all in one parallel batch; results by course, then by try.
     fn run_tries(&self, courses: &[(&CourseBlueprint, TryCourse)], tries: u32) -> Vec<Vec<EpisodeResult>> {
+        self.run_tries_until(courses, tries, None)
+            .expect("uncancellable rollout always finishes")
+    }
+
+    /// [`Self::run_tries`], given up (`None`) when `cancel` is raised.
+    fn run_tries_until(
+        &self,
+        courses: &[(&CourseBlueprint, TryCourse)],
+        tries: u32,
+        cancel: Option<&AtomicBool>,
+    ) -> Option<Vec<Vec<EpisodeResult>>> {
         let mean = self.mean().to_vec();
         let mlp = &self.mlp;
         let champion_bp = self.champion_blueprint();
@@ -1985,7 +2023,7 @@ impl Trainer {
         let scale = self.scale();
         let config = &self.config;
         let t = tries.max(1) as usize;
-        let flat: Vec<EpisodeResult> = (0..courses.len() * t)
+        let flat: Vec<Option<EpisodeResult>> = (0..courses.len() * t)
             .into_par_iter()
             .map_init(
                 || {
@@ -1995,15 +2033,20 @@ impl Trainer {
                     w
                 },
                 |w, k| {
+                    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                        return None;
+                    }
                     let (bp, key) = courses[k / t];
                     let opts = eval_try_options(config, scale, bp, key, (k % t) as u32);
-                    w.run(robot, bp, &opts, None)
-                        .expect("uncancellable rollout always finishes")
-                        .result
+                    w.run(robot, bp, &opts, cancel).map(|r| r.result)
                 },
             )
             .collect();
-        flat.chunks(t).map(|c| c.to_vec()).collect()
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return None;
+        }
+        let flat: Vec<EpisodeResult> = flat.into_iter().collect::<Option<_>>()?;
+        Some(flat.chunks(t).map(|c| c.to_vec()).collect())
     }
 
     /// Per-course validation results of the current champion (difficulty,

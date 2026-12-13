@@ -12,7 +12,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex};
-use tobor_model::{RunStatus, ServerMsg};
+use tobor_model::{EvalStats, RunStatus, ServerMsg};
 use tobor_train::search::Search;
 use tokio::sync::oneshot;
 
@@ -225,6 +225,24 @@ impl Worker {
         self.runs.publish(&b.dir, &mut b.meta, s);
     }
 
+    /// Records an evaluation of `b`: its history, its summary, then the
+    /// broadcast. Its record (with `last_eval`) is written by the next
+    /// `publish_body`.
+    fn record_eval(&self, b: &mut Body, e: EvalStats) {
+        let r = b.dir.append(&HistoryEntry::Eval(e.clone()));
+        self.log_err("append history", r);
+        b.meta.last_eval = Some(e.generation);
+        {
+            let mut s = lock(&b.shared.summary);
+            s.validation_completion = Some(e.headline_completion());
+            s.test_completion = e.test.map(|t| t.completion);
+            if let Some(b) = &e.benchmark {
+                s.benchmark = Some(b.completion);
+            }
+        }
+        let _ = self.manager.broadcast.send(Broadcast::Msg(Arc::new(ServerMsg::Eval { stats: e })));
+    }
+
     fn publish_champion(&self, b: &Body) {
         let Some(t) = self.search.trainer(b.variant) else { return };
         let c = LiveChampion {
@@ -386,11 +404,25 @@ impl Worker {
                         self.enter_body(variant);
                     }
                     let Some(t) = self.search.trainer_mut(variant) else { continue };
+                    // An evaluation given up for a command comes first.
+                    let owed = self
+                        .body
+                        .as_ref()
+                        .is_some_and(|b| b.meta.eval_owed(t.generation(), t.config().eval_every));
+                    if owed {
+                        let Some(e) = t.evaluate_until(&self.shared.cancel) else { continue };
+                        let Some(mut b) = self.body.take() else { continue };
+                        self.record_eval(&mut b, e);
+                        self.publish_body(&mut b);
+                        self.body = Some(b);
+                        continue;
+                    }
                     let Some(stats) = t.step(&self.shared.cancel) else { continue };
                     let g = t.generation();
                     let eval_every = t.config().eval_every.max(1);
                     let checkpoint_every = t.config().checkpoint_every.max(1);
-                    let eval = g.is_multiple_of(eval_every).then(|| t.evaluate());
+                    // Given up for a command, it is owed (see above).
+                    let eval = if g.is_multiple_of(eval_every) { t.evaluate_until(&self.shared.cancel) } else { None };
                     let Some(mut b) = self.body.take() else { continue };
                     let r = b.dir.append(&HistoryEntry::Gen(stats.clone()));
                     self.log_err("append history", r);
@@ -406,17 +438,7 @@ impl Worker {
                     let _ = self.manager.broadcast.send(Broadcast::Msg(Arc::new(ServerMsg::Gen { stats })));
                     let mut changed = false;
                     if let Some(e) = eval {
-                        let r = b.dir.append(&HistoryEntry::Eval(e.clone()));
-                        self.log_err("append history", r);
-                        {
-                            let mut s = lock(&b.shared.summary);
-                            s.validation_completion = Some(e.headline_completion());
-                            s.test_completion = e.test.map(|t| t.completion);
-                            if let Some(b) = &e.benchmark {
-                                s.benchmark = Some(b.completion);
-                            }
-                        }
-                        let _ = self.manager.broadcast.send(Broadcast::Msg(Arc::new(ServerMsg::Eval { stats: e })));
+                        self.record_eval(&mut b, e);
                         changed = true;
                     }
                     let done = g >= target;
@@ -441,7 +463,8 @@ impl Worker {
                     // and breed steps.
                     self.sync_evolving();
                     self.sync_settings();
-                    let report = self.search.finish_round();
+                    // Given up for a command: made again once it is handled.
+                    let Some(report) = self.search.finish_round_until(&self.shared.cancel) else { continue };
                     if let Some(why) = &report.settings_refused {
                         eprintln!(
                             "tobor-server: body search {}: its new settings wait another round: {why}",

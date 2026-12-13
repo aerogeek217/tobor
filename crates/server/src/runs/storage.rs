@@ -29,6 +29,11 @@ pub struct RunMeta {
     /// `RunDetail::config_changes`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub config_changes: Vec<u32>,
+    /// The generation of the newest evaluation in the history. An
+    /// evaluation given up for a command is owed (see [`Self::eval_owed`]);
+    /// absent in records written before this was kept, which owe nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_eval: Option<u32>,
 }
 
 impl RunMeta {
@@ -46,7 +51,29 @@ impl RunMeta {
     pub fn truncate_changes(&mut self, generation: u32) {
         self.config_changes.retain(|&g| g <= generation);
         self.summary.settings_changes = self.config_changes.len() as u32;
+        self.truncate_last_eval(generation);
     }
+
+    /// The history was cut back to `generation`: an evaluation recorded
+    /// after it went with it. Evaluations are made in order, so one due at
+    /// `generation` was made before the newest.
+    pub fn truncate_last_eval(&mut self, generation: u32) {
+        if let Some(g) = &mut self.last_eval {
+            *g = (*g).min(generation);
+        }
+    }
+
+    /// Whether a run whose trainer is at `generation` owes the evaluation
+    /// due there: one is due (`eval_every`) and the newest recorded is
+    /// older (it was given up for a command). A record that does not say
+    /// owes nothing.
+    pub fn eval_owed(&self, generation: u32, eval_every: u32) -> bool {
+        eval_owed(self.last_eval, generation, eval_every)
+    }
+}
+
+fn eval_owed(last_eval: Option<u32>, generation: u32, eval_every: u32) -> bool {
+    generation.is_multiple_of(eval_every.max(1)) && last_eval.is_some_and(|g| g < generation)
 }
 
 /// One line of `history.jsonl`.
@@ -153,30 +180,30 @@ impl RunDir {
 
     /// Splits the history into `(gens, evals)`.
     pub fn history_split(&self) -> io::Result<(Vec<GenStats>, Vec<EvalStats>)> {
-        let mut gens = Vec::new();
-        let mut evals = Vec::new();
-        for e in self.history()? {
-            match e {
-                HistoryEntry::Gen(g) => gens.push(g),
-                HistoryEntry::Eval(v) => evals.push(v),
-            }
-        }
-        Ok((gens, evals))
+        Ok(split(self.history()?))
     }
 
     /// Drops history entries for generations after `generation` (work done
     /// after the last checkpoint by a run that was not stopped cleanly).
     pub fn truncate_history(&self, generation: u32) -> io::Result<()> {
-        let entries = self.history()?;
-        if entries.iter().all(|e| e.generation() <= generation) {
-            return Ok(());
+        self.truncate_history_split(generation).map(|_| ())
+    }
+
+    /// [`Self::truncate_history`] then [`Self::history_split`], reading
+    /// the file once: the file is rewritten only when it has entries after
+    /// `generation`.
+    pub fn truncate_history_split(&self, generation: u32) -> io::Result<(Vec<GenStats>, Vec<EvalStats>)> {
+        let mut entries = self.history()?;
+        if entries.iter().any(|e| e.generation() > generation) {
+            entries.retain(|e| e.generation() <= generation);
+            let mut out = Vec::new();
+            for e in &entries {
+                out.extend(serde_json::to_vec(e).map_err(io::Error::other)?);
+                out.push(b'\n');
+            }
+            write_atomic(&self.history_path(), &out)?;
         }
-        let mut out = Vec::new();
-        for e in entries.iter().filter(|e| e.generation() <= generation) {
-            out.extend(serde_json::to_vec(e).map_err(io::Error::other)?);
-            out.push(b'\n');
-        }
-        write_atomic(&self.history_path(), &out)
+        Ok(split(entries))
     }
 
     /// Checkpointed generations, ascending.
@@ -313,6 +340,19 @@ pub(crate) fn now_unix() -> f64 {
         .unwrap_or(0.0)
 }
 
+/// History entries as `(gens, evals)`, each in order.
+fn split(entries: Vec<HistoryEntry>) -> (Vec<GenStats>, Vec<EvalStats>) {
+    let mut gens = Vec::new();
+    let mut evals = Vec::new();
+    for e in entries {
+        match e {
+            HistoryEntry::Gen(g) => gens.push(g),
+            HistoryEntry::Eval(v) => evals.push(v),
+        }
+    }
+    (gens, evals)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -327,6 +367,68 @@ mod tests {
             let back: f64 = serde_json::from_str(&text).unwrap();
             assert_eq!(serde_json::to_string(&back).unwrap(), text);
         }
+    }
+
+    #[test]
+    fn an_evaluation_is_owed_when_due_and_the_newest_is_older() {
+        // Due at 20 (every 10), the newest at 10: owed.
+        assert!(eval_owed(Some(10), 20, 10));
+        // Made already.
+        assert!(!eval_owed(Some(20), 20, 10));
+        // Not due at 25.
+        assert!(!eval_owed(Some(10), 25, 10));
+        // A record that does not say owes nothing.
+        assert!(!eval_owed(None, 20, 10));
+        // Every generation, and `eval_every = 0` read as 1.
+        assert!(eval_owed(Some(4), 5, 1));
+        assert!(eval_owed(Some(4), 5, 0));
+        // Generation 0 is never owed.
+        assert!(!eval_owed(Some(0), 0, 10));
+    }
+
+    fn gen_entry(g: u32) -> HistoryEntry {
+        HistoryEntry::Gen(GenStats {
+            run_id: "r".into(),
+            generation: g,
+            elapsed_secs: 0.0,
+            fitness_best: 0.0,
+            fitness_mean: 0.0,
+            fitness_median: 0.0,
+            champion_fitness: 0.0,
+            champion_completion: 0.0,
+            population_completion: 0.0,
+            difficulty: 0.0,
+            episodes: 1,
+            sim_steps: 1.0,
+            steps_per_sec: 0.0,
+            sim_secs: 0.0,
+        })
+    }
+
+    #[test]
+    fn cutting_the_history_reads_it_once_and_rewrites_only_what_goes() {
+        let tmp = std::env::temp_dir().join(format!("tobor-cut-history-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let dir = RunDir::new(&tmp, "r");
+        fs::create_dir_all(&dir.dir).unwrap();
+        // No file: nothing.
+        assert_eq!(dir.truncate_history_split(3).unwrap(), (Vec::new(), Vec::new()));
+        for g in 1..=5 {
+            dir.append(&gen_entry(g)).unwrap();
+        }
+        let before = fs::read(dir.history_path()).unwrap();
+        // Nothing after 5: the split, the file untouched.
+        let (gens, evals) = dir.truncate_history_split(5).unwrap();
+        assert_eq!(gens.iter().map(|g| g.generation).collect::<Vec<_>>(), [1, 2, 3, 4, 5]);
+        assert!(evals.is_empty());
+        assert_eq!(fs::read(dir.history_path()).unwrap(), before);
+        // Cut back to 3: the split of what is left, which is what the file
+        // now holds.
+        let cut = dir.truncate_history_split(3).unwrap();
+        assert_eq!(cut.0.iter().map(|g| g.generation).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(dir.history_split().unwrap(), cut);
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]

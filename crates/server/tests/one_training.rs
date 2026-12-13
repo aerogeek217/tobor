@@ -507,6 +507,7 @@ fn write_run_of(data: &Path, id: &str, robot: &RobotSpec, t: &Trainer, generatio
         robot: robot.clone(),
         layout: t.layout().clone(),
         config_changes: Vec::new(),
+        last_eval: None,
     };
     let dir = RunDir::new(&data.join("runs"), id);
     dir.create(&meta).unwrap();
