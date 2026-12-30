@@ -83,7 +83,9 @@ is up.
 
 **Determinism.** An attempt is a pure function of robot, course, brain and
 seed, bit for bit, whatever else runs at the same time. A replay therefore
-shows exactly what was scored. A course without moving parts must behave bit
+shows exactly what was scored. This holds for one build on one kind of
+processor: the workspace compiles with `target-cpu=native`, so another machine
+can give slightly different results. A course without moving parts must behave bit
 for bit as if they did not exist.
 
 ### Moving course parts
@@ -201,7 +203,8 @@ What keeps the comparison honest:
   design, never to the changed body.
 - Size, weight and motor power are capped as multiples of the design's.
 - A new body can't be retired at its first comparisons (`grace`, 2).
-- Settings change for all bodies at once, at the end of a round.
+- Settings change for all bodies together: at the end of the round, or at once
+  if no body has trained in it yet.
 
 With the Body search switch off (`evolving` false), rounds still train and
 compare, and nothing is retired or made. Reverting to a body removes everything
@@ -215,8 +218,9 @@ line only.
 
 `PUT /runs/{id}/config` and `PUT /searches/{id}/config`. Everything can change
 except what a brain or its learner is made of: the seed, the layers and clock,
-body tuning, the kind of learner, its second network and its two starting
-values. A brain alone takes new settings at its next generation. Each change is
+body tuning, whether the test courses are the fixed ones, the kind of learner,
+its second network and its two starting values
+(`validate_train_config_change`). A brain alone takes new settings at its next generation. Each change is
 recorded (`RunDetail::config_changes`), and the charts mark it.
 
 ### Pausing, crashes and saved data
@@ -229,8 +233,10 @@ recorded (`RunDetail::config_changes`), and the charts mark it.
   that was given up is owed, and is made before the next step. A new run's very
   first evaluation can't be given up.
 - After a crash, a run or search is rolled back to its last consistent state
-  when the server starts. The order of writes that makes this safe is described
-  in `crates/server/src/searches/mod.rs`.
+  when the server starts. What it goes back to is described in
+  `crates/server/src/searches/storage.rs` and `crates/server/src/runs/`, and the
+  order of writes for a start, a discard, a reset and a revert in
+  `crates/server/src/searches/mod.rs`.
 - Repairs at start-up delete only on positive evidence, such as the marker that
   a Discard writes first. Anything else that looks wrong is kept and logged.
 - Data from before "one robot, one brain" is brought under the rules at
@@ -278,8 +284,25 @@ Rules it keeps:
   *body search* its optional part, *training* what a brain does. A number names
   a brain ("Body 5 · brain 150"). *Training courses* and *test courses*, never
   practice, new or held-out courses. The code and the command line keep their
-  older names.
+  older names, see below.
 - Labels are short noun phrases. Explanations are in tooltips.
 - The arena, the pickers and the thumbnails draw rounded, outlined robots; the
   editors draw exact lines.
 - It works in windows from 800 x 600 up, without scrolling sideways.
+
+### Words on the screen and in the code
+
+| On the screen | In the code |
+|---|---|
+| brain | a run and its champion |
+| brain 150 | the champion at generation 150 |
+| variations | the population, or a sample of it ("swarm") |
+| score of an attempt | fitness |
+| attempt | episode; recorded, a replay |
+| training courses | practice courses (`practice_courses`), generated courses |
+| test courses | the validation set; saved ones: held-out library courses |
+| evolution | a body search (`/api/searches`) with `evolving` true or false |
+| Body search switch | `evolving` |
+| your design, the robot itself | body 0 |
+| Save as | adopt |
+| Pause | `TrainStop`, `SearchStop` |
