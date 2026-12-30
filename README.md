@@ -224,7 +224,8 @@ cargo test -p tobor-model
 Copy-Item target/ts-export/*.ts web/src/protocol/
 ```
 
-The design and the reasoning behind it are in [PLAN.md](PLAN.md).
+How it works inside is in [docs/design.md](docs/design.md), and what was
+measured along the way in [docs/measurements.md](docs/measurements.md).
 
 ### Test
 
@@ -247,6 +248,7 @@ npm --prefix web test
 | `crates/server` | HTTP and WebSocket server |
 | `web` | Browser front end (React, Canvas) |
 | `presets` | Starter robots and courses |
+| `docs` | How Tobor works inside, and what was measured |
 
 ## Train without the browser
 

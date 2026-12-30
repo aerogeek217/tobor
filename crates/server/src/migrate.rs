@@ -1,7 +1,6 @@
 //! One robot, one brain, and one training: brings data saved before these
 //! rules under them, at start-up, before the server serves anything
-//! (PLAN.md, "What happens to what is already saved" under "One robot, one
-//! brain" and "One training").
+//! (docs/design.md, "One robot, one training").
 //!
 //! - **Brains.** Ordinary runs (not bodies of a search) are grouped by
 //!   robot id. The robot keeps, among the runs whose snapshot body equals

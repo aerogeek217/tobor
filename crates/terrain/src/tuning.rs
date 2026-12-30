@@ -133,8 +133,8 @@ pub struct Tuning {
     //
     // These numbers were first chosen before moving parts could be
     // simulated; those still marked GUESS have not been checked against the
-    // physics since. The easy ends have been (PLAN.md, "Moving kinds' easy
-    // ends, measured": the Walker and the rover trained on flat ground plus
+    // physics since. The easy ends have been (docs/measurements.md, "Moving
+    // kinds' easy ends, measured": the Walker and the rover trained on flat ground plus
     // one moving kind, 120 generations). They are reasoned from the starter
     // robots as the static kinds were measured: the rover
     // (scale 0.5 m, wheel radius 0.5 scales, 1.8-scale wheelbase, about
@@ -165,7 +165,8 @@ pub struct Tuning {
     // (1 scale), at 1 up to 1 (4 scales). Before this, a platform pit was
     // never gentle (it was always at least 4.1 scales wide and 2 deep, the
     // deck moving at least 0.43 scales) and the Walker fell in at difficulty
-    // 0.19 (measured; see PLAN.md, "Generated moving kinds, measured").
+    // 0.19 (measured; see docs/measurements.md, "Generated moving
+    // kinds, measured").
     // Measured with this curve: the Walker, trained on flat ground and
     // platforms, finished 18 of the 19 platform courses in the easy half of
     // its validation sets (seeds 1 and 2; before: 4 of 19; it finished all

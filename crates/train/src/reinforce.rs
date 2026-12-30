@@ -26,7 +26,7 @@
 //!    step to keep its approximate KL divergence near [`DESIRED_KL`]; the
 //!    adapted value is part of the checkpoint.
 //!
-//! # Why these defaults (measured on the Walker, see `PLAN.md`)
+//! # Why these defaults (measured on the Walker, see `docs/measurements.md`)
 //!
 //! - The action change in the feedback is measured on the brain's own
 //!   commands, not the nudged ones (see below): measured on the nudged

@@ -653,7 +653,7 @@ impl Default for ReinforcementConfig {
         Self {
             attempts: 128,
             // Measured on the Walker (crates/train/src/reinforce.rs docs and
-            // PLAN.md): a fixed 3e-4 learned a third as fast; 10 s instead of
+            // docs/measurements.md): a fixed 3e-4 learned a third as fast; 10 s instead of
             // 3 s weighs speed less against gait quality.
             learning_rate: 1.0e-3,
             action_noise: 0.5,

@@ -1,0 +1,951 @@
+# Measurements
+
+What was measured while Tobor was built, how, and what was kept. Each entry
+says what the program did at that time, so a number here can differ from what
+today's build gives. How Tobor works now is in [design.md](design.md).
+
+Unless an entry says otherwise: scores are courses finished out of 32 test
+courses, the machine is an i7-10700 (8 cores, 16 threads), and "Walker",
+"dog", "rover", "biped" and "hopper" are the starter robots in `presets/`.
+The runs themselves are not kept.
+
+## Physics engine
+
+Throughput target: ≥ 1,000,000 physics steps per second across all cores for
+the biped preset.
+
+**Measured first (Rapier2D, 2 physics steps per tick):** biped ≈ 190–220k
+ticks/s ≈ 380–440k physics steps/s on 16 threads; rover ≈ 300–340k ticks/s.
+That is under half the target, and profiling shows the time is Rapier's fixed
+per-step overhead on tiny worlds, not our code. Decision: training proceeds on
+the Rapier simulator so nothing is blocked, while a purpose-built engine
+(`crates/physics`, `tobor-physics`) is written in parallel — one articulated
+robot against static terrain, no generic broad phase or island machinery, no
+allocation per step. If it passes the simulator's existing test suite it
+replaces Rapier behind the unchanged `tobor-sim` API; Rapier stays as the
+reference backend.
+
+**Outcome:** it did. `tobor-physics` is now the default engine. The same 50
+simulator tests pass on both engines. Through whole episodes it runs about
+6–9× Rapier's rate: on 16 threads roughly 1.7–1.9M ticks/s for the biped and
+2.3–2.7M for the rover (one tick = 1/60 s of simulated time, one physics step
+of 8 sub-steps). Training on it (before the tuning pass below): the rover
+reached 100 % unseen completion in about 5 s; the biped 84 % at generation
+60, about 90 s in (12 minutes on Rapier).
+
+## Gait and difficulty
+
+**Tuning pass (measured with `tobor-train gait`).** The biped's learned gait
+was a low bound: torso pitching 37–54° on average (5–95 % range up to 97°),
+hips at ~0.7 of standing height, flight in 29–45 % of ticks, feet sliding in
+37–66 % of contact ticks. With the gait-quality fitness terms, the 50 ms
+motor response and course-scaled time limits it alternates its feet (one
+stance per foot per clock cycle), with mean torso tilt 12–18°, hips at
+0.88–0.97 of standing height and slip 23–30 % (two seeds, 200 generations).
+The terrain maxima were raised about fivefold (in robot heights) with a
+quadratic difficulty curve, because the rover cleared the old difficulty 1
+(and twice it) without a failure; it now completes 4–6 of the 8 hardest
+validation courses, the dog 2–4, the biped none, so the curriculum level is
+a measure of the body. Rapier remains selectable for cross-checks with
+`--features tobor-sim/backend-rapier` (or `--features backend-rapier` when
+building `tobor-sim` itself). Brains do not transfer exactly between engines.
+
+**Legged pass (measured, 120 generations, seeds 1 and 2 unless stated).**
+Default settings throughout. Biped all-difficulty validation 14/32 and 9/32
+(mean tilt 16–19°, hips at 0.81–0.97). The same biped with feet (driven
+ankles) reached 16 and 14; feet plus six forward rangefinders instead of
+three reached 14 and 14 with the best gait in both seeds: tilt 11°, hips at
+0.99–1.00, slip 16–17 %, flight 16 %. A 64×64 brain gave 13 and 16 with a
+worse gait. An hour-long run of the footed, six-ray biped (seed 1, 495
+generations) plateaued: 12–15/32 from minute 7 to minute 60, curriculum
+level 0.45–0.50, at most 1/8 in the third difficulty bin and 0/8 in the
+hardest. Its gait at the end: tilt 11.8°, hips at 1.02, slip 16 %, flight 19 %.
+Most failures were at gaps, hurdles and ledges. The hopper's stall is a trap at
+the start of training: until it can hop, a hop that ends in a fall scores below
+standing still. The default hopper (seed 1) stood still until about generation
+90, with curriculum level 0 throughout. Fall penalty 0.03 got it hopping by
+generation 40–60 in both seeds, but it finished level with the default (25 and
+22 against 16 and 31). A bent-knee rest pose made the trap worse (0/32 in both
+seeds). The dog (69 %, seed 1) and the biped were no worse with fall penalty
+0.03, but no default was changed on this evidence.
+
+## Walker plateau
+
+All of this is about the evolution strategy, the first learner.
+
+**Walker plateau diagnosis (measured, 120 generations, default settings,
+seed 1 unless stated).** The Walker preset's feet weigh 150 (not 50): with
+light feet under a heavy body the rest pose settled too slowly (core speed
+0.0014 after 1 s, test limit 0.001); now 0.0002. It walks as before: 15/32 and
+16/32 (seeds 1 and 2), tilt 9.9° and 8.0°, hips 1.00 and 0.98. The plateau at
+level 0.40–0.45 is not the terrain mix: trained on gaps alone, hurdles alone or
+steps and stairs alone it stalls at the same level 0.40. Near the frontier a
+course is completed by nearly the whole population or by almost none of it.
+At hurdles and steps about 90 % of candidates stall in front of the obstacle
+with almost the same progress (0.63 ± 0.08 on one course), so those courses
+rank nobody for crossing. Course sampling is not the limit either: two
+gradients estimated on independent sets of 6 courses agree with cosine 0.43.
+It is exploration. Practising only three fixed hurdle courses (hurdles
+0.07–0.22 robot heights, walls and wedges), σ 0.04 and the default 0.08 learn
+none of them in 150 generations, while σ 0.16 learns all three and reaches
+18/32 on validation from those courses alone. But σ 0.16 on the normal task
+gives a crude crouching gait (tilt 37°, hips at 0.72–0.75, 61–68 % of actions
+saturated) for 16/32 and 17/32 at level 0.55. Three learner changes did not
+beat seed noise and were not kept: per-kind single-obstacle "focus" courses
+(2 of 6, difficulty kept where the population's completion is 25–60 %):
+13/32, seed 1. Half the antithetic pairs at σ 0.16, weighted 1/2: 14/32 and
+12/32, gait kept. A fall penalty capped at half of what the episode earned:
+the hopper left level 0 at generation 75 (seed 1; the default never did
+within 120) and 92 (seed 2; the default at 69), finishing at 10/32 and 7/32
+against 5/32 and 10/32.
+
+**Walker plateau, third pass (measured; default settings, seeds 1–3, mean of
+the last three evaluations at 120 generations).** Unchanged learner: 13.3,
+12.3 and 15.3 of 32 (final 15, 16, 15; level 0.40, 0.45, 0.40; tilt 8–10°).
+Probing the whole population at plateau checkpoints on 60–120 fresh courses
+at the curriculum's spread: at σ 0.08 a few candidates do get past the
+obstacle the champion stalls at (0–23 of 256 at steps, stairs and hurdles,
+many more at gaps) and the ranking already puts them high (mean centred rank
++0.13 to +0.47). Getting past is a trait of the candidate, not luck:
+crossings on one half of the failed courses correlate 0.34 and 0.54 (seeds 3
+and 1) with crossings on the other half, and crossers also fail fewer easy
+courses and walk better (gait divisor correlation −0.29 and −0.31), so it
+is no trade-off. The generation's rank gradient points 0.34 of the way
+(cosine) toward the crossing gradient over 120 courses, 0.20 per 6-course
+generation; courses the champion completes carry about 90 % of the fitness
+variance. Everything tried offline to raise that alignment failed: per-course
+rank or z-score normalisation (cosine 0.19–0.24), finish bonus 0–0.5
+(0.29–0.39), weighting courses by difficulty (0.30–0.39). Among candidates
+that stall, progress, reach of the foremost point and foot lift do not
+predict crossing on other courses (correlations −0.26 to +0.24, signs not
+consistent), so a fitness term for them would rank on noise. Widening σ at
+the plateau hurts exploration: the same candidates at σ 0.16 complete 17 %
+of courses instead of 65 % and fewer get past (21 → 3 at a 0.09 step, 174 →
+66 at a gap). Averaging the means of generations 90–120 scores like the
+average of those generations (13, 13, 16). Learning rate 0.01: 13.0, 11.0,
+15.3. Population 512 (seed 1): 11/32 at generation 70. A stall schedule (σ
+grows ×1.02 per generation up to 0.16 once the highest level has not risen
+for 20 generations, shrinks ÷1.05 per generation after a new high; a
+trigger on "level unchanged" barely fires because the level keeps stepping
+between 0.35 and 0.45): 13.3, 12.3, 14.7, because σ only starts rising after
+generation 60–100; continued to 300 generations (seed 1) it read 14.7
+against 12.7 for the unchanged learner, with the level still 0.40–0.45 and
+the walk kept (tilt 8.0°, hips 0.98) but 64 % of actions saturated against
+26 %. None of these was kept.
+
+**Other update rules, offline (measured at generation 120 of seeds 1–3, same
+probes: the whole population on 120 fresh courses).** (a) Moving the mean to
+a CMA-ES-style weighted recombination of the best μ candidates (log weights)
+points less toward crossing than the current rule, for every μ and seed:
+cosine with the crossing direction 0.11–0.31 for μ = 128 and −0.00–0.20 for
+μ = 16, against 0.33–0.34; within one generation's 6 courses 0.03–0.18
+against 0.20–0.27, falling as μ shrinks. Against a crossing direction
+estimated the same top-weighted way it is no better (−0.06 to 0.28). Applied
+once to the mean, neither rule's single step changed completion on 120 more
+fresh courses beyond noise (88–96 against 91–95 of 120). Selecting the best
+few amplifies whatever separates the top of the ranking, which is mostly the
+courses the champion already finishes, not the rare crossers. (b) For
+step sizes per parameter, the rank-μ variance estimate from the best 64
+(what separable CMA-ES accumulates) barely repeats between two halves of
+the selected set (correlation over parameters 0.04–0.09) and is no more
+related to the parameters the crossing direction uses (0.03–0.07) than to
+those the finished courses use (0.05–0.09), so there is no sign that it
+would widen the search where crossing needs it while keeping it narrow for
+the gait. This is a one-generation proxy; separable CMA-ES averages it over
+many generations, which was not run. Neither rule was built.
+
+**Following the best single candidate, offline (measured at generation 120
+of seeds 1–3; 256 candidates and the champion on 120 fresh courses, 300
+random splits per size).** The candidate (or champion) that completes most
+of a selection set of 12, 24 or 48 courses, ties broken by fitness, does
+not complete clearly more of the remaining courses than the champion: −2.5
+to +0.2 percentage points with 12 or 24 selection courses and +1.3, +1.6 and
++1.8 with 48 (champion 72–82 %), beating it in 56–69 % of splits at best.
+Picking only among the 16 best of one generation's 6 courses does worse:
+−3.3 to +1.0 points. A pick still walks (tilt 7–10° against 6.5–8.6°,
+height 0.97–0.99), but it is brittle: 64 candidates around it at σ 0.08
+complete 48–61 % of the held-back courses, against 64–78 % around the
+champion, so training continued from it would start from a worse
+neighbourhood. Not built.
+
+## Body tuning
+
+**Measured (120 generations, default settings and `BodyTuning::default()`,
+seeds 1 and 2, all-difficulty validation; "mean" is the mean of the last
+three evaluations).** Walker: fixed 15 and 16/32 (mean 13.3, 12.3), tuned
+15 and 15 (mean 15.0, 15.7). Dog: fixed 22 and 24 (mean 21.7, 23.0), tuned
+24 and 25 (mean 21.7, 24.3). Rover: fixed 29 and 30 (mean 29.7, 30.0), tuned
+31 and 30 (seed 2 mean 29.3; seed 1 read 31, 0, 31 at generations 100–120:
+at generation 100 that champion stood still on every course without
+randomisation: it starts with one wheel driven forward and the other
+backward, and on its tuned body, whose wheels push 154 N against about
+178 N of weight each and so grip instead of slipping, the two equal torques
+cancel exactly; motor-strength randomisation, always on in training, breaks
+the tie, and 2 % more torque on either wheel is enough. A property of that
+brain, exposed by evaluating without randomisation, not a body-tuning
+defect). None of these differences is larger than seed
+noise. The bodies did move: `change` 0.57–0.61 (Walker), 0.53–0.54 (dog),
+0.57–0.59 (rover). Both Walkers got lighter, to or near the mass budget's floor
+(×0.83–0.84) with a longer torso (×1.28) and longer feet (×1.27–1.29), and
+walked faster (1.34 against 0.75–0.96 m/s on validation); both dogs got
+lighter (×0.86) and longer (width ×1.15–1.19) with longer thighs (×1.26–1.28);
+one rover grew to the size budget (×1.2) on a thinner chassis. Body values
+are optimised in steps of 3 × σ (`BODY_STEP`): with 1 the Walker's body
+barely moved (`change` 0.19–0.24) and validation was again level (13 and
+14/32). Cost, 30 generations alone on 16 threads: Walker 14.5 against 14.8
+generations per minute, dog 17.7 against 19.0 (physics steps per second
+−26 % for the dog, offset by shorter episodes). A fixed-body run gives the
+same log, line for line (timing fields aside), as before this stage
+(rover 20 and Walker 15 generations, seed 3).
+
+## Body search
+
+**First measurement (default search settings: 6 bodies, 50 generations per
+round, grace 2, 9 tries; reinforcement learner; seed 1; the Walker and the
+dog side by side on 8 threads each, the machine otherwise shared).** Scores
+are the share of tries finished times 32 (courses finished every time / at
+least once in brackets).
+
+- *Dog, 6 rounds (300 generations).* A changed body led from round 2 on:
+  best against the design 21.1 (18/27) vs 20.1 (14/26) at 100
+  generations, 22.8 vs 20.0, 24.4 (21/28) vs 19.6 (14/25), 24.4 vs 22.3,
+  25.1 (22/27) vs 22.3 (15/27) at 300. The lead, 2.1–4.9 courses from
+  round 3, is several times the design's own swing between rounds (mean
+  0.71, range 19.6–22.3). The leading line is body 5, made before the
+  first round: a short toe (0.10 m, about 40 % of the shin) on a weak new
+  servo at the tip of one front and one hind shin, the mirror pair, which
+  makes the dog 15 % taller; then body 9, the same with toes 10 % thinner.
+  Mass 19.1 kg against 18.2 (budget 21.8), height 0.71 m against 0.62
+  (budget 0.74), motor power 4400 (at its budget of 1.0: the other motors
+  gave up 2.4 % of their torque).
+- *Walker, 10 rounds (500 generations).* The design led in 9 rounds of 10
+  (12.9 at 50 generations rising to 15.6–16.2 from 350); the one exception
+  was a body with a copied foot at round 4, 14.4 against 14.0, within the
+  design's own swing (mean 0.58). At round 10 the best changed bodies
+  were 15.7 (toes grown on both shins, 9 % taller) and 15.3 (a copied
+  limb), against the design's 15.9.
+- *Family.* Every place was filled (17 Walker children, 11 dog
+  children). Most children were retired at their first unprotected
+  comparison: 9 of the Walker's 16 compared children and 4 of the dog's 9.
+  Removing parts did worst in both (a foot on the Walker: 10.1 against
+  12.9 after 50 generations; two lower legs on the dog: 15.6 against 19.9
+  and, made later, 18.3 against 22.3). On the dog, grown toes survived;
+  copied limbs did not.
+- *A child's start.* At its first comparison (50 generations after it
+  was made) a child bred later in the run scored close to its parent at
+  the same round: Walker −1.5 to +0.8 courses, dog −0.9 to +0.3, except
+  removals; children bred before the first round, from the untrained
+  design, trailed it by 0.8–2.8 (Walker) and 2.7–4.3 (dog) after the same 50 generations. Inheritance
+  gives a working start; it does not collapse and relearn.
+- *Cost.* 4–14 minutes per round per search (6 × 50 generations of
+  training; the comparisons, 6 × 32 courses × 9 tries, take seconds), the
+  longer rounds while both ran together; 40 minutes for the dog, 64 for
+  the Walker.
+
+**Second seeds (same settings, seed 2; checked from the searches' own
+records).**
+
+- *Dog, 6 rounds.* A changed body led in every round, by less: best against
+  the design 18.3 vs 17.2, 19.6 vs 18.3, 20.9 vs 19.1, 20.8 vs 19.1, 21.4 vs
+  20.8, 21.8 (14/25) vs 19.9 (13/28). The leader changed from round to round
+  (added sensors, a thinner body, then bones grown on it); at round 6 it was
+  again a body with toes that make it taller (0.71 m against 0.61).
+- *Walker, 10 rounds.* A changed body led from round 2 on, by 1.9–4.3
+  courses: 15.6 vs 13.7 at 100 generations, 17.3 vs 14.2 at 200, 17.8 vs
+  14.6 at 300, 18.8 vs 14.4 at 400, 19.1 (11/22) vs 15.1 (10/19) at 500. The
+  leading line is the Walker without its rear foot (part 6), made before the
+  first round, and its descendants (a sensor removed, a resize, a bone grown
+  and removed again): four or five related bodies at 17.7–19.1 while the
+  design stayed at 14.2–15.3. It is lighter (24.7 kg against 27.3) and no
+  taller. Removing the front foot instead did worst in both seeds (about 10).
+  On seed 1 the rear foot was only removed late and on other lines.
+
+Reading the four searches together: the best of five changed bodies is
+flattered by the choice itself, by roughly one course at this noise (the
+design's own score moves by 0.6–0.7 between rounds). Beyond that, the dog on
+seed 1 (2–5 courses) and the Walker on seed 2 (2–4 courses) are real leads,
+the dog on seed 2 (1–2) is small, and the Walker on seed 1 is none. So the
+search finds better bodies some of the time at this budget, where tuning
+proportions (stage 1) found none. Part of the dog's gain is height inside
+the size budget: terrain stays sized to the design. Which change helps is
+not found reliably in 10 rounds: the Walker's rear foot was tried early on
+one seed and late on the other.
+
+## Moving course parts
+
+**Measured (engine, simulator, replays; the browser part is the web
+agent's).** The starter course `moving-parts` (rover-sized: a seesaw ramp,
+a turning drum in a slot, a 3 s shuttle platform over a pit, a loose ball
+before the goal) was crossed by a rover practising on it alone
+(`--practice moving-parts --set courses_per_gen=0`, seed 1) from generation
+20 on, in 10.1 s, at every later evaluation; it reaches the pit just as the
+platform is at the near rim and drives along it as it travels. Practising
+on it alongside generated terrain (same seed), the champion crossed at 9 of
+the 16 evaluations from generation 70 on; every failure stops at the pit
+(progress 0.66): the platform's timing is the hard part. Both runs also
+completed all four other starters held out and 29–30 of the 32 validation
+courses. A Walker run on the static starters (20 generations, seed 2) gives
+the same log, line for line apart from timing, as before this phase, and the
+same `history.jsonl`. Speed without moving parts, against the binaries from
+before this phase, alternating runs on a shared machine: rover median of six
+`sim_bench` rounds +1.0 % single-threaded and −1.2 % on 16 threads; biped,
+hopper and dog within ±5 % in both directions across rounds (noise of the
+same size both ways). With moving parts a rover on the starter course runs
+at about 64 % of the physics steps per second of the mixed run. Robot bodies
+touching movers use contacts with two bodies; scheduled movers carry what
+rests on them through their velocity; loose balls have a rolling resistance
+of 0.02 × radius, without which a nudged ball rolls for ever.
+
+**Generated moving kinds, measured (all ten kinds on, default settings
+otherwise, 120 generations, seed 1; the validation set then holds 3
+platforms, 3 seesaws and 4 loose clusters among 32 courses).** Rover: 31/32,
+curriculum level 1.00, no failure at a platform, seesaw or loose cluster (its
+one failure is a 1.56-scale gap); 120 generations took 40 s. Walker: 11/32,
+level 0.35, and it failed at all three platforms (a fall at the pit even at
+difficulty 0.19), all three seesaws (stalled in front of one 0.07 scales
+high) and two of four loose clusters. The Walker also stalls at static
+obstacles of that size (a 0.08-scale hurdle in the same set), so this is its
+known weakness rather than something the moving kinds add; but a platform
+pit is never gentle (always at least 4.1 scales wide and 2 deep), so for
+legged robots this kind has no easy end. In the browser, against the real
+server, a rover that practised on the starter course alone reached its goal
+in 10.0 s by generation 260, riding the platform across the pit. A static
+Walker run (20 generations, seed 2, the four static starters) matches the
+binary from before this phase line for line; three alternating runs of each
+took 60.1 s and 60.2 s (medians).
+
+**Boxes and the engine's weak spots, measured.** A box is a core rectangle
+(its size less the corner rounding) thickened by the rounding radius and
+collided through that core: separating-axis test and edge clipping against
+bars and boxes (Box2D v3's polygon manifold), point against rectangle for
+balls, corner by corner and cap by cap against terrain; its mass and
+inertia are those of the exact rounded outline, and a box rounded to its
+half height is simulated as a bar (to both, as a ball). A loose box rests
+flat without creeping (under 1 mm in 10 s), boxes of every angle land on a
+side, the contract's smallest and largest boxes rest, towers of 8 boxes, a
+4-3-2-1 pyramid and pits of 16 balls, bars, boxes or a mix come to rest and
+stay there. Soft contacts overlap about 0.6 mm per box of load above, so the
+8-box tower stands about 3 cm lower than drawn. Bars whose cores cross now
+go through the same polygon test (before, a deep crossing had no contact
+and a bar fell through). Wedging rule: a contact through which a slide or
+turn part pushes a body held on the opposite side, by terrain directly or
+through other bodies, or a hinged part pushed along its arm or into a limit
+it is at, pushes with at most 2 × the weight of the lightest body in the
+chain (the robot counts whole); beyond that the part passes through the
+body, which is pushed out at the 3 m/s push-out speed. Without it, test
+bodies were pushed up to 475 m through the ground; with it nothing ends
+more than a few millimetres inside terrain and speeds stay within the
+part's speed plus the push-out speed. A rover practising on the starter
+course alone (seed 1) reached the goal at every evaluation from generation
+10 to 60, and as well with a loose box added at x = 20.5 (10.4 s against
+10.1 s); the box is not in the preset because `crates/train`'s replay test
+expects exactly four moving parts. A static Walker run (20 generations,
+seed 2) matches the binary from before boxes line for line, timing aside.
+Speed without moving parts, alternating runs on a heavily shared machine
+(single runs varied by up to ±80 %): over 20 rounds the median per-round
+ratio was +2.7 % (hopper) and +2.8 % (rover) on 16 threads, +4.6 % and
++2.5 % single-threaded; the robot-only code path is unchanged.
+
+**Moving kinds' easy ends, measured (120 generations, default settings,
+`terrain.features` = flat plus one moving kind unless stated; "easy half" =
+validation courses of difficulty below 0.5).** A platform now has a late
+curve of its own: its ride (deck travel, deck length, acceleration,
+boarding window, rim rise) follows `m · M(d)` instead of `m`, equal at
+difficulty 1 and at most `d⁴` below it, so up to difficulty ~0.45 it is a
+bridge whose deck moves 0.02–0.2 robot heights; the pit is only as deep as
+the open stretch needs (0.4 at the least travel, the full 2 from half a
+height of travel), and at the easy end the deck is thinner (radius 0.03,
+not 0.08) and fits closer to the walls (0.02, not 0.06), both following
+`M(d)²` back to the old values at difficulty 1. A first version without the
+thinner deck still left a 0.25-height dip at each rim, and the Walker
+stalled at the far end of three nearly motionless decks. Walker on flat and
+platforms: 11/32 and 7/32 at curriculum level 0.25 and 0.20 before (seeds 1
+and 2), 18/32 and 20/32 at 0.60 and 0.65 after; in the easy half it
+finished 4 of 19 platform courses before and 18 of 19 after, against 13 of
+13 plain flat courses both times. It still falls at nearly every platform
+whose deck must really be ridden (difficulty 0.6 and up). A seesaw's bar
+was 0.12 thick at every difficulty, so its near end was a 0.12 step: the
+Walker (seed 1) stalled in front of all 26 seesaws in its validation set,
+even one tilted 0.04, at 6/32 and level 0.20. The bar is now 0.03 thick at
+the easy end, thickening along `M(d)²` to 0.12 at difficulty 1, with its
+density raised so its mass is unchanged: 30/32 at level 0.95, failing only
+the seesaws at difficulty 0.94 and 1. Loose clusters were already gentle and
+are unchanged: the Walker (seed 1) finished all 16 easy-half courses, 17/32
+at level 0.65, stalling at objects 0.12 high and taller. Rover with all ten
+kinds (seed 1): 31/32 at level 1.00 before and after, its one failure the
+same 1.56-height gap. At difficulty 1 seesaws and loose clusters are as
+before; platform decks are the same except that the least travel of the
+range fell from 0.5 to 0.02, so a difficulty-1 deck travels 1.2–4 heights
+instead of 1.5–4. Moving kinds still first appear at difficulty about 0.14
+(`moving_min_intensity`); generation without moving kinds is unchanged
+(`tests/static_golden.rs`).
+
+**After merging the polish work (boxes, the squeeze rule, crossed bars, the
+gentler easy ends), measured on the merged tree.** The starter course has a
+fifth moving part, a loose box; a rover practising on it alone reaches the
+goal from generation 10, and the brain trained before the box existed still
+crosses it (10.4 s, in the browser against the real server). The Walker on
+flat ground plus platforms (seed 1, 120 generations) finishes 18/32 at level
+0.65. A static Walker run (20 generations, seed 2, the four static starters)
+matches the binary from before the polish line for line; four alternating
+runs of each on an idle machine took 77.7 s and 79.9 s (medians; means 78.6 s
+and 79.6 s), so static terrain is 1–3 % slower by this measurement, at the
+edge of what it can resolve.
+
+## The step-by-step learner
+
+**Measured (Walker, default settings, all-difficulty validation, mean of the
+last three evaluations).** Built as specified (feedback formula in
+`crates/train/src/reinforce.rs`). The reinforcement learner reaches
+evolution's plateau far sooner (15 of 32 after 1–3 minutes against about 9)
+but plateaus itself only a little higher: 16.3, 16.3 and 16.0 of 32 after
+3022 rounds, about an hour (seeds 1–3; final 17, 17, 16; best single
+evaluation 21, 19, 18; level 0.50–0.65), against evolution's 13.7. The bar
+of 20 was not reached. Gait: tilt 12–14°, hips at 1.04–1.07, but flight
+42–46 % and slip 28–40 %: a bounding run rather than evolution's walk.
+Three findings. (1) Measuring the smoothness term on the nudged commands
+made it penalise the nudges themselves (spread 0.5 alone adds ≈ 0.28) and
+drove the spread to its floor; it is measured on the brain's own commands.
+(2) The champion's single deterministic attempt on a course is close to a
+coin toss: copies of it with nudges a twentieth of its learned spread
+finish 57 of 64 times on a course it fails, so one evaluation moves by
+±1–2 courses. (3) The plateau is exploration again, as for evolution: on
+the courses it fails at difficulty ≥ 0.48 (hurdles above ~0.15 robot
+heights, steps above ~0.22, gaps near one robot height) 0–1 of 64 nudged
+copies finish, at 1×, 2× or 4× the learned spread, so per-tick feedback
+has nothing to reinforce there. Not the cause (15-minute runs, all within
+14–16): a nudge floor of 0.2, a 64×64 brain, 64 or 256 attempts, horizon
+3 or 10 s, training on hurdles alone (level stuck at 0.45 as with
+evolution). What did matter: the step size adapting to a KL divergence of
+0.01 (15 of 32 in 2–3 minutes instead of 4–7). Rover: 28.0 of 32 in 3
+minutes (evolution 28.3 in the same 3 minutes). Dog: 24.3 of 32 in 6
+minutes, 20 within the first minute (evolution 22.7, 20 after 3 minutes).
+
+**Nudges that last, probed (measured; not built).** White nudges reach the
+joints weakly: through the 50 ms command lag only 0.41 of their spread
+reaches the motor target, against 0.76–0.97 for a nudge held 0.1–1 s and
+0.82–0.98 for first-order autoregressive nudges with time constants
+0.1–1 s. On the 45 validation courses of difficulty ≥ 0.48 that the three
+hour-long champions fail, 64 copies each (`crates/train/examples/
+rl_lasting.rs`, learned spread × 1, 2, 4): white nudges finish 173, 170 and
+139 times in all, on 8–10 courses with at least 3 of 64; held nudges
+165–175 at × 1 and 65–91 at × 4; autoregressive 162–185 at × 1 and 61–84
+at × 4; courses with at least 3 of 64: 4–10 for every form. The best
+copy's extra progress over the champion is 0.18 for white and 0.15–0.22
+for the others. The courses white nudges never finish (about 35 of 45:
+gaps near one robot height, steps above ~0.3, hurdles above ~0.25) no
+lasting form finishes either, and at larger sizes lasting nudges only
+make the robot fall more. So exploration that lasts in time does not
+reach what the champion cannot do; it was not built into training. The
+courses some copies do finish are near misses of the champion's own gait
+(up to 52 of 64 under any noise), the coin-toss effect described above.
+
+**The ceiling, measured: what one course practised alone allows.** The
+seed-1 hour-long champion finishes 17 of its 32 validation courses. Each of
+the 15 it fails was trained alone (saved as a course, practised with no
+generated terrain, reinforcement defaults, up to 1000 rounds or until
+finished at three evaluations in a row). From an untrained brain nothing
+was learned: 190–530 rounds on the first four courses reached progress
+0.26–0.61, because an early obstacle stops progress before any walking
+is learned; that test was abandoned. Started from the generalist
+(`tobor-train --warm-start`), 6 of the 15 were finished at three
+evaluations in a row and a seventh at one evaluation only (a specialist's
+finish flips from one evaluation to the next: v15 was finished at 9 of 17
+evaluations). Finished three times in a row: hurdles 0.18–0.28 robot
+heights (v15, first finished in round 20; v16, 90), a 0.22 step and a 0.15
+hurdle (v18, 30), a 0.99 gap with a 0.83 drop (v20, 140), a 0.67 drop then
+a 0.24 step (v24, 20), a 0.38 hurdle then 0.23 stairs down (v26, 20);
+finished once: a 0.23 hurdle then a 0.32 step (v22, round 730). The other 8
+were not finished by a second reinforcement seed (1000 rounds) or by
+evolution at σ 0.16 (300 generations); seven stop at a step up of
+0.34–0.44 or a gap of 1.13–1.23 robot heights, and v31 at the 0.78 step
+down that follows a 0.57 step up. So the measured ceiling is 23–24 of 32:
+the bar of 20 is under it, and the generalist's 16–17 is 6–7 courses short
+of what this body showed it can do one course at a time. Not finishing a
+course alone does not prove it impossible, only that this budget found no
+way.
+
+**Practising failed courses again (measured; not kept).** Built for the
+reinforcement learner behind an optional setting (off by default; with it
+off, runs were identical to before): it keeps up to 16 fresh training
+courses the champion failed and reruns the 3 oldest each round, beside the
+6 fresh and 2 saved courses, until the champion finishes one or it has
+been practised for 50 rounds; the curriculum judges fresh courses only, the
+set is in the checkpoint, and runs stay deterministic. Three was chosen as
+about a quarter of a round's courses, so fresh terrain still dominates.
+Walker, seeds 1–3, three runs at once on 5 threads each while other
+programs took about two thirds of the machine; stopped at round 1500 by
+the agreed early-stop rule (no seed at 18 or more). Mean of the last three
+evaluations at round 1500: 14.3, 16.0 and 15.3 of 32 (best single
+evaluation 16, 19, 18), against 16.7, 16.0 and 13.7 (best 18, 19, 17)
+without it at the same round: no gain. The set was full almost all the
+time (15.6 of 16 on average), so most new failures could not join it. Up
+to round 1500 the three runs put 1265 courses into it; 1075 left because
+the champion finished them and 142 after 50 rounds unfinished. The 165
+that timed out over the whole runs (to rounds 1560–1818) stopped mostly at
+moderate obstacles inside the curriculum's range: stairs of 0.06–0.27
+robot heights (70), hurdles of 0.10–0.32 (46), steps of 0.10–0.34 (35),
+gaps of 0.23–0.67 (7), slopes (5) and open ground (2), at difficulties
+0.30–0.60. Since a
+single champion attempt is close to a coin toss on a near-miss course,
+"finished once, so it leaves" mostly removes courses the champion could
+already do sometimes, and repetition did not turn the rest into reliable
+finishes. The code was taken out again.
+
+**Checked independently after the learner landed.** A Walker evolution run
+(seed 2, 20 generations) matches the binary from before this phase line for
+line; a reinforcement run gives the same history on 16 and on 4 threads; a
+12-minute reinforcement Walker run (seed 1, 1450 rounds) read 13/32 at round
+60 and 15–17/32 from round 300 on, ending at curriculum level 0.55, which
+agrees with the hour-long runs above. In the browser against the real server
+a step-by-step Walker brain trained, stopped, replayed (best brain and
+attempts) and ran a saved course.
+
+## Tries per course
+
+**Measured (before building the rest; saved brains scored again with 1,
+3, 5 and 9 tries; tries are nested, so 5 tries are the first five of 9).**
+The further tries do differ from the plain one. Final champions, courses
+of 32 finished every time / sometimes / never:
+
+| Brain | 1 try | 3 tries | 5 tries | 9 tries |
+|---|---|---|---|---|
+| Walker, reinforcement, hour-long, seed 1 | 17 / 0 / 15 | 15 / 4 / 13 | 14 / 6 / 12 | 14 / 6 / 12 |
+| same, seed 2 | 17 / 0 / 15 | 15 / 4 / 13 | 13 / 6 / 13 | 12 / 7 / 13 |
+| same, seed 3 | 16 / 0 / 16 | 14 / 3 / 15 | 13 / 4 / 15 | 13 / 4 / 15 |
+| Walker, evolution, 120 generations | 15 / 0 / 17 | 13 / 2 / 17 | 12 / 3 / 17 | 10 / 5 / 17 |
+| Dog, reinforcement, 6 minutes | 26 / 0 / 6 | 20 / 7 / 5 | 20 / 8 / 4 | 17 / 11 / 4 |
+| Dog, evolution, 6 minutes | 24 / 0 / 8 | 21 / 4 / 7 | 20 / 5 / 7 | 20 / 5 / 7 |
+| Rover, reinforcement, 3 minutes | 28 / 0 / 4 | 28 / 0 / 4 | 28 / 0 / 4 | 28 / 0 / 4 |
+| Rover, evolution, 3 minutes | 28 / 0 / 4 | 28 / 2 / 2 | 28 / 2 / 2 | 28 / 2 / 2 |
+
+Steadiness, over the last 20 saved checkpoints of each hour-long Walker
+run (all 32 courses, share of tries times 32; standard deviation / mean
+absolute change between successive checkpoints): 1 try 1.35 / 1.42, 1.34 /
+1.58, 1.03 / 1.00 (seeds 1–3); 3 tries 0.83 / 0.84, 0.66 / 0.84, 0.51 /
+0.61; 5 tries 0.67 / 0.80, 0.52 / 0.65, 0.43 / 0.56; 9 tries 0.42 / 0.43,
+0.44 / 0.56, 0.26 / 0.32. The headline (trained range, %) goes from a
+standard deviation of 4.9–7.5 points with 1 try to 3.3–5.1 with 5. The dog
+(reinforcement, last 20 checkpoints): 1.55 / 1.63 with 1 try, 0.69 / 0.77
+with 5. So 5 tries halve the swing between evaluations, and 9 cut it to
+about a third. Cost: an evaluation with 5 tries took about 1 % of the
+training time of the 10 generations between two evaluations, for both
+learners (evolution Walker 0.2 s against 33.6 s; reinforcement Walker
+0.1 s against 5.4 s), and 9 tries 1–3 %, because the validation and saved
+courses are a few dozen episodes against tens of thousands per
+generation. The numbers would allow 9 tries at negligible cost; the default
+stays 5.
+
+## The standard test
+
+**Checked.** Walker, 20 generations or rounds, against the baseline
+histories (evolution seed 2, reinforcement seed 1): with
+`fixed_test_courses=false` and `eval_tries=1` every history record matches
+apart from fields added since and the two timing fields; with the defaults
+every generation record matches, and every evaluation's standard test
+equals its validation set field for field.
+
+## One learner
+
+**The question.** The page offered two learners to choose from, which was one
+too many. A review of how legged robots are trained and how robot bodies are optimized
+(December 2026) pointed to one layered design, which is also what the body
+search already did:
+
+- **Step-by-step learning trains every brain.** Deployed legged robots train
+  their networks this way in simulation; evolution appears only around it
+  (tuning a simulator, searching bodies).
+- **Evolution changes bodies.** A wide, mutation-only search over structure
+  on the outside, a local learner for each body's brain on the inside.
+  "Tune its proportions" becomes the body search's resize change, so it no
+  longer needs the evolution strategy.
+- **The evolution strategy leaves the page** unless the steps below overturn
+  the step-by-step learner's lead. It stays in the code as a baseline.
+
+They didn't, and it left.
+
+**What the review said about the open problems of that time.**
+
+- *The bounding gait is a reward question.* Both learners share the same
+  gait terms, tuned under evolution on the biped; they do not bind for the
+  step-by-step learner. The terms the field relies on are missing for both:
+  a cap on rewarded speed (we pay a bonus for finishing sooner), penalties
+  on vertical and pitch velocity, a mechanical-power term, foot slip
+  measured on the foot's speed in contact, and terms tied to the clock.
+- *The Walker's ceiling may be sensing, not body.* A memoryless network
+  with forward sensing fails obstacles a network with memory clears
+  (reported 0 % and 1 % against 86 % and 80 % on climbing and leaping).
+  Our brains have no memory and three to six forward rangefinders; the 2D
+  benchmarks give ten rays or a height profile.
+- *Reliability near the limit is normal,* and is handled by curricula that
+  also step down, wider randomisation in training than in testing, and
+  scoring over many tries.
+- *The body search is under-powered and its comparison is not yet fair.*
+  Published searches use 50 or more bodies and 10 to 30 runs. New bodies
+  are usually protected by age since their last body change, not for a
+  fixed number of comparisons; children that inherit training age can win
+  by having trained longer; a body that grows within its budget meets
+  relatively smaller obstacles.
+
+**The steps, each starting with a measurement that could stop it.** All five
+are finished; the results follow.
+
+| Step | Change | Measure first | Not worth building if |
+|---|---|---|---|
+| 1 | Settle the learner question | Three seeds per learner on the rover and the dog, and every robot re-scored with five tries | The evolution strategy matches the step-by-step learner across seeds |
+| 2 | A reward that describes a good gait | How much each gait term takes off the step-by-step reward; then add a speed cap, vertical and pitch penalties, a power term, optionally clock terms, on three seeds | Airborne and slip fractions do not fall, or courses finished drop by more than the seed spread |
+| 3 | Sensing and memory | Whether the Walker's failures happen once the obstacle has left its sensors' view; then specialists with added rays, stacked observations or a small recurrent layer | Specialists with memory or more rays still stop at about 23 or 24 of 32 |
+| 4 | Reliability | How many "sometimes" courses become "every time" under one change at a time | The "sometimes" set does not shrink beyond the seed spread |
+| 5 | Body search on the one learner, compared fairly | Eight to ten seeds against the unchanged design, logging body size against terrain and inherited training age | Changed bodies win by less than the seed spread, or mostly through size or longer training |
+
+**M1: seeds and five-try scores (measured).** Rover and dog, seeds 1–3 of
+each learner at the generation counts the single runs reached (rover 637
+rounds against 439 generations, dog 1184 against 159: the same 3 and 6
+minutes of wall time on the earlier machine), plus Walker evolution seeds 2
+and 3 at 120 generations beside the existing seed 1 and the three hour-long
+step-by-step Walker runs; seed 1 of each is the earlier run (the current
+binary reproduces the rover's first 20 rounds exactly). Every final brain
+scored on the standard test (see "The standard test": the same 32 courses
+and tries for every seed); share of tries × 32, courses finished every
+time / at least once:
+
+| Robot, learner | Seed 1 | Seed 2 | Seed 3 | Mean ± sd |
+|---|---|---|---|---|
+| Rover, step by step | 31.0 (30 / 32) | 30.8 (30 / 31) | 31.0 (30 / 32) | 30.9 ± 0.1 |
+| Rover, evolution | 30.6 (30 / 31) | 30.8 (29 / 32) | 30.2 (29 / 31) | 30.5 ± 0.3 |
+| Dog, step by step | 25.8 (23 / 28) | 23.2 (18 / 28) | 25.2 (23 / 28) | 24.7 ± 1.4 |
+| Dog, evolution | 25.6 (24 / 26) | 25.2 (24 / 27) | 25.4 (24 / 28) | 25.4 ± 0.2 |
+| Walker, step by step, 3022 rounds | 22.4 (16 / 25) | 20.6 (17 / 23) | 18.8 (14 / 24) | 20.6 ± 1.8 |
+| Walker, evolution, 120 generations | 15.0 (14 / 16) | 15.8 (13 / 17) | 14.4 (13 / 16) | 15.1 ± 0.7 |
+
+The first version of this table scored each run on its own validation
+courses (drawn from its seed); there the spread across seeds was 0.2–1.1
+of 32 and the Walker read 16.3 against 14.2. On the same courses the
+rover's spread falls to 0.1–0.3 (its earlier spread was mostly the draw of
+courses), while the step-by-step dog (seed 2: 23.2) and Walker (18.8–22.4)
+spread more: what remains is the brains. The draw of 32 courses alone moved
+a Walker champion by 3–5 courses. On the rover and the dog the learners are
+level: gaps +0.4 and −0.7 of 32, no larger than the differences between
+seeds of one learner (ranges 0.6 and 2.6; the rover's +0.4 is just above
+its standard deviations of 0.1 and 0.3, at 31 of 32 where both are near
+the top), and per seed they change sign or vanish (rover +0.4, 0, +0.8; dog +0.2, −2.0, −0.2). On the
+Walker the step-by-step learner leads by 5.5 (per seed +7.4, +4.8, +4.4),
+far beyond either spread, though with an hour against 120 generations
+(evolution's plateau; 300 generations gave 14.7 on its own courses
+earlier). So evolution matches the step-by-step learner where both have
+solved the task and falls behind on the hardest robot; nothing here
+overturns the step-by-step learner's lead.
+
+**M2: what the gait terms do under the step-by-step learner (measured).**
+Each saved round was rerun from its checkpoint (`crates/train/examples/
+gait_terms.rs`, 3 rounds each; a rerun reproduces the logged round
+exactly), with the progress the divisor takes off split among its terms in
+proportion to each term's share of `g_t − 1`. The divisor is not close to 1:
+on the hour-long Walker runs it takes 66–69 % of the progress feedback in
+round 10, 50–54 % in round 100 and 30–33 % from round 600 on
+(progress-weighted mean `g_t` 3.1–3.3, then about 1.5); posture takes 54–62 %
+of that loss, slip 22–31 %, smoothness 15–17 %. On the dog it ends at 39 %
+(g 1.72; slip 50 %, posture 30 %, smoothness 20 %), on the rover at 28 %
+(g 1.49; slip 74 %). So the terms bind in the sense that the learner pushed
+`g` down from 3 to 1.5, but they do not penalise bounding: on the seed-1
+validation courses each finishes (17 and 15), the step-by-step Walker runs at
+3.20 m/s (0.41 of the speed reference, 2.0 body lengths per second) with
+flight 46–50 %, contact slip 32–40 % of contact ticks and contact-point speed
+0.27–0.38 m/s, yet its episode divisor is lower than evolution's walker
+(1.47 against 1.57 at 1.09 m/s, 0.14 of the speed reference, flight 32 %,
+contact slip 27 %, 0.15 m/s): posture 0.073 against 0.082 (it runs taller,
+height 1.03 of rest, tilt 9.6° against 8.3° on easy courses), slip 0.047
+against 0.095 because slip is metres skated per metre progressed, so a fast
+gait that skates more per contact still scores lower, and smoothness 0.078
+against 0.054, the only term where bounding is worse (2 % of `G`). Effort
+(0.001 per attempt against 0.64 of progress) and the fall penalty (0.015) do
+not bind. Cost of transport from the simulator's effort estimate (effort ×
+`P_max` × seconds ÷ weight × distance) is 1.0–1.3 for the step-by-step
+champions and 2.0 for evolution's, so a power term per metre would also
+favour the bounding run; per second (as `effort` is) it would not. What the
+reward pays for speed, on a typical finished Walker course (23.6 m, 60 s
+limit): the attempt score gives 1.66 for the 7.4 s bounding run and 1.47 for
+the 21.6 s walk (speed bonus 0.44 against 0.32, divisor 1.47 against 1.57),
+so even evolution's objective prefers the bounding run, by 12 %. The
+step-by-step learner maximises the return discounted over 10 s: 9.5 for the
+bounding run (half of it the finish bonus, paid 7.4 s in) against 3.3 for
+the walk. Speed is worth a factor 2.9; to make the bounding run no better
+than the walk its divisor would have to be 4.2 instead of 1.5. The terms
+that bind for this learner are posture and slip, and neither stands against
+speed; the reward as it stands pays about three times as much for running
+the course three times as fast.
+
+**M3: is the obstacle in view when the Walker fails? (measured).** The six
+rangefinders sit on the core at 0.76 robot heights above flat ground in the
+rest pose, 0.14 m ahead of its centre, pointing 20°, 34°, 46°, 57°, 66° and
+77° below horizontal, each with a range of 1.91 heights. On flat ground the
+first reaches nothing (it would meet the ground 2.2 heights ahead), the
+others meet it 1.21, 0.83, 0.58, 0.43 and 0.26 heights ahead of the core
+(1.01 to 0.06 ahead of the front foot). Nothing looks down under or behind
+the feet in the rest pose. The seed-1 champion's tries on its validation
+courses (`crates/train/examples/sensing_failures.rs`, five tries as scored:
+12 never, 6 sometimes) give 75 failed tries; 6 end on open ground away from
+any obstacle. Of the other 69, at the decisive moment (the take-off before a
+gap, the last second before a fall, the moment progress stopped before a
+stall) the obstacle was in view of at least one ray in 63, had left every
+ray's view in 6 (falls in which the body had already pitched so far that no
+ray met the ground), and was never seen in 0. Seeds 2 and 3: 70 of 71 and
+72 of 78 in view, 0 and 2 never seen. Steps, hurdles and stairs are seen
+early: first sight 1.3–1.8 s (median per kind and seed) before the decisive
+moment, about one height (0.7–1.7) ahead of the front foot, and at a stall the robot stands
+with three to five rays on the face and top of the step it cannot climb
+(v21, a 0.35-height step: stalled 0.08 heights past its foot with rays 3–6
+reading 0.12–0.34 heights onto it, first seen 1.0 s earlier). Gaps are the
+exception: by the geometry the gap's start shows as missing ground about
+1.2 heights (0.7 s) ahead, but its far edge enters a ray only 0.4 s
+(median; 0.6 s on seed 3) before take-off, under one stride of 0.58 s in 19
+of 20 tries on seed 1 and 14 of 19 and 8 of 17 on seeds 2 and 3, when the front foot is already within 0.4 heights
+of the near lip (v27, a 1.17-height gap: far edge first seen 0.2 heights
+before the lip, 0.4 s before take-off, rays 3–5 on it at take-off). So
+forgetting is not what fails: in 63 of 69 failures the obstacle is still in
+view, and the 6 that left view are tumbles already under way. The failures
+are capability at steps above about 0.3 heights and hurdles above about
+0.25, which the robot looks at while it stalls, and at gaps of about one
+height and more, short warning of the far edge, which is a matter of range
+and angle (the longest ray that meets the ground reaches 1.2 heights ahead
+of the core), not of memory.
+
+**Step 2, first try: a reward that stops paying for speed (measured; not
+kept).** Experimental terms for the step-by-step learner, in `crates/train`
+only (`reinforce::RewardExperiment`, `tobor-train --exp-reward KEY=JSON`,
+all off by default and a run with them off identical to before): a cap on
+paid progress per tick (`speed_cap`, a fraction of the speed reference), a
+finish bonus without its speed part (`flat_finish`), slip measured as the
+summed sliding speed of the touching parts over `contact_slip` × the speed
+reference instead of metres skated per metre progressed (still capped at 1,
+weight 2), and `flight_penalty` per second with nothing touching. Walker,
+standard test, champion gait on the standard courses (air = ticks with
+nothing touching, sliding = contact ticks whose contact point slides,
+contact-point speed in m/s, speed ÷ speed reference). Stage 1, seed 1,
+round 600:
+
+| Reward | Standard test (every / once) | Air | Sliding | Contact speed | Speed | Tilt |
+|---|---|---|---|---|---|---|
+| Unchanged | 20.4 (16 / 24) | 46 % | 36 % | 0.32 | 0.33 | 15.2° |
+| Cap 0.2 + flat finish | 17.4 (14 / 21) | 49 % | 31 % | 0.24 | 0.30 | 11.9° |
+| … + contact slip 0.1 | 19.8 (16 / 23) | 44 % | 31 % | 0.26 | 0.28 | 11.2° |
+| … + flight 0.05 per s | 19.0 (16 / 22) | 12 % | 42 % | 0.89 | 0.27 | 7.2° |
+| Cap + flat + contact slip 0.05 + flight 0.05 | 17.4 (15 / 20) | 12 % | 49 % | 0.99 | 0.29 | 7.9° |
+| Cap + flat + contact slip 0.05 | 20.4 (16 / 25) | 48 % | 31 % | 0.28 | 0.29 | 7.3° |
+
+The cap barely slows the robot (0.27–0.30 of the speed reference against
+0.33): speed above it is no longer paid but costs nothing, and the finish
+bonus still arrives sooner, so the discounted return still prefers it. The
+flight penalty takes time in the air from 46 % to 12 %, but the robot then
+skates with a foot down (contact-point speed 0.9–1.0 m/s, where the contact
+slip term is already at its cap of 1 and has no slope left), and loses 1–3
+courses. Stage 2 took the cap + flat finish + contact slip 0.1 (the only
+variant where both air and sliding fell without losing more than a
+course), to 1000 rounds on seeds 1–3, against the unchanged hour-long runs
+re-scored at round 1000: standard test 19.8, 20.4, 15.2 (mean 18.5 ± 2.8)
+against 21.0, 20.6, 17.0 (19.5 ± 2.2); air 45, 46, 41 % (44.0) against 44,
+42, 46 % (44.3); sliding 30, 32, 30 % (30.5) against 41, 33, 34 % (36.1);
+contact-point speed 0.28 against 0.38 m/s; speed 0.27 against 0.34 of the
+reference; tilt 9.8° against 12.6°. The attempt score the evolution strategy
+would give the champions is unchanged (1.05 against 1.05 on the standard
+courses; evolution's own 120-generation champion scores 0.81 there at 0.13
+of the speed reference), so the two objectives still agree that the faster
+gait is the better one. The dog (seed 1, 1184 rounds) and the rover (637)
+did not break: 26.4 against 25.8 and 30.6 against 31.0, the dog with less
+sliding (48 % against 58 %), the rover's wheels sliding more (64 % against
+44 %), neither slower. By the stop rule in the table this is not worth keeping:
+time in the air does not fall, and the courses drop by 1.1, more than the
+0.8 allowed though less than the spread between seeds on the standard test
+(sd 2.2–2.8 at round 1000). Two further settings were tried (contact slip
+0.05 with and without the flight penalty, rows 5 and 6) and also fail. What
+the measurements point at instead: speed above a cap has to cost something,
+not merely stop paying (with discounting, an unpaid excess is still free), and
+a flight term needs a slip term that keeps its slope at high sliding speeds.
+
+**Step 2, last round: speed that costs (measured; not kept; step 2
+closes).** Two more experimental terms, off by default: `excess_cost`
+(with the speed cap, progress beyond it costs that much per unit instead of
+merely going unpaid, not divided by the gait divisor, so at 1 the reward per
+tick peaks at the cap speed) and `contact_slip_max` (the ceiling of the
+contact slip term, 1 before; 1e9 leaves it no ceiling). Stage 1, Walker,
+seed 1, 600 rounds from scratch, measured as in the first try:
+
+| Reward | Standard test (every / once) | Air | Sliding | Contact speed | Speed | Tilt |
+|---|---|---|---|---|---|---|
+| Unchanged | 20.4 (16 / 24) | 46 % | 36 % | 0.32 | 0.33 | 15.2° |
+| Cap 0.2 + flat finish + excess cost 1 | 17.8 (13 / 21) | 34 % | 29 % | 0.27 | 0.19 | 3.9° |
+| … + contact slip 0.1 without ceiling | 17.4 (17 / 19) | 40 % | 34 % | 0.25 | 0.20 | 4.5° |
+| … + flight 0.05 per s | 17.2 (14 / 20) | 1 % | 28 % | 0.42 | 0.17 | 6.8° |
+
+A cost on excess speed is what finally slows the robot: all three settle at
+the cap (0.17–0.20 of the speed reference against 0.33) and stand far more
+upright. With the flight penalty on top the robot nearly stops leaving the
+ground (1 % in the air), and with the slip term keeping its slope it no
+longer skates to do so (contact-point speed 0.42 m/s against 0.9–1.0 in
+the first try). But sliding falls by only 2–8 points, and every variant
+loses 2.6–3.2 courses of 32 at round 600, more than the 2 allowed. None
+meets the keep rule, so stage 2 was not run, and step 2 closes with the
+gait as it is. Single-seed numbers at round 600; whether a slower, grounded
+gait catches up with longer training is not measured.
+
+**Step 3, first try: seeing gaps sooner (measured; not kept).** A Walker
+with two more rangefinders at the existing mount, 17° and 12° below
+horizontal with ranges of 3.2 and 4.5 heights, meeting flat ground 2.6 and
+3.7 heights ahead of the core in the rest pose (against 1.2 for the longest
+ray that reaches it), kept as a robot file outside `presets/`. Each
+hour-long champion (round 3022) was continued for 600 rounds through the
+body search's inheritance (`tobor-train --inherit-from CHECKPOINT --robot
+ROBOT`, an experimental option: new inputs start at zero weight, config,
+curriculum and round count carry over), once with the variant and once with
+the unchanged Walker as the control; same seeds, scored at round 3620 on the
+standard test, gaps from `sensing_failures` (every gap approached in the
+five tries on the standard courses, finished tries included):
+
+| Walker | Standard test, seeds 1 / 2 / 3 | Mean ± sd | Air | Sliding | Failed tries ending at a gap | Gaps crossed | Far edge first seen before take-off |
+|---|---|---|---|---|---|---|---|
+| Champions, round 3022 | 22.4 / 20.6 / 18.8 | 20.6 ± 1.8 | 45 % | 35 % | 27 | 56 of 64 | 0.6 s |
+| Control, round 3620 | 21.2 / 19.6 / 19.2 | 20.0 ± 1.1 | 46 % | 35 % | 24 | 53 of 61 | 0.6 s |
+| Far sight, round 3620 | 21.4 / 19.4 / 17.6 | 19.5 ± 1.9 | 47 % | 35 % | 27 | 55 of 65 | 1.9–2.1 s |
+
+The new rays do what they were built for: the far edge of a gap now enters
+view 1.9–2.1 s (median per seed) before take-off, with the gap still about
+three heights ahead of the front foot, against 0.5–0.6 s and 0.6–0.8 heights
+for the control; no gap went unseen in any run. The robot does not use it:
+paired by seed the variant scores +0.2, −0.2 and −1.6 against its control
+(mean −0.5, sd 0.9), failed tries ending at a gap change by −3, +5 and +1,
+and the share of gaps crossed is the same (85 % against 87 %). The widest
+gap on the standard courses is 0.77 heights and every run crosses it at
+least once, so the test cannot show a larger largest gap; gaps of 0.5–1
+height are where the misses are, and there the variant crosses 28 of 35
+against 24 of 31. By the stop rule (the standard test does not rise by more
+than the seed spread and gap failures do not clearly fall) this is not
+worth keeping, and `presets/robots/walker.json` stays as it is. Earlier
+sight alone does not help a brain without memory within 600 rounds; whether
+it helps with memory, longer training or wider gaps is not measured.
+
+**Step 3 closes without a build.** M3 found the obstacle still in view in
+63 of 69 failures, and the first try shows that seeing a gap sooner is not
+used. Neither points at memory, so stacked observations and a recurrent
+layer are not built; a brain with memory was not itself tried. What is left
+of the Walker's misses is steps above about 0.3 heights, hurdles above about
+0.25 and the wider gaps, which it looks at and still fails: a question of
+what this body and its learned gait can do (step 5), and of doing it every
+time (step 4).
+
+**Step 4: reliability (measured; nothing kept).** First, what separates a
+passing try from a failing one on the same course. The three Walker
+controls of step 3 (round 3620) ran every standard course 24 times
+(`crates/train/examples/try_draws.rs`: tries 0–4 are the standard test's
+own, reproduced exactly, and tries 5–23 continue its seed sequence). Over 24
+tries "sometimes" grows from 9, 8 and 11 courses to 13, 13 and 14, with
+pass rates from 4 % to 96 %. Nothing drawn predicts the outcome: within a
+course, the friction of the feet, of all parts, and the mean and lowest
+motor strength each correlate with passing at |r| ≤ 0.09 (about 300 varied
+tries per seed). The plain try, without any randomisation, fails on 2 of
+13, 7 of 13 and 7 of 14 of those courses. With a tenth of the test's
+perturbation (same seeds) the 24-try score is the same to the tenth (21.8,
+20.0, 18.5 of 32) and "sometimes" is 13, 12 and 15: any small disturbance
+gives the same pass rate, so the misses are at the edge of what the
+brain can do, not sensitivity to motor strength or friction. The standard
+test does not follow the run's randomisation (its first try is plain and
+the others use the fixed `EVAL_VARIATION`, whatever the run trains with).
+The curriculum already steps down (when the champion's smoothed
+completion on the harder half of a round's generated courses falls to
+0.3, after at least 10 rounds at the level). So of the review's three
+candidates, wider training randomisation is ruled out by the measurement
+and a curriculum that steps down already exists. That left more tries per
+course, tried two ways, each inherited from the hour-long champions for
+600 rounds on seeds 1–3 and paired with the step-3 controls:
+
+| Walker, round 3620 | Standard test, seeds 1 / 2 / 3 | "Sometimes" over 5 tries | "Sometimes" over 24 tries | 24-try score |
+|---|---|---|---|---|
+| Control | 21.2 / 19.6 / 19.2 | 9 / 8 / 11 | 13 / 13 / 14 | 21.8 / 20.0 / 18.5 |
+| 3 generated courses per round instead of 6 (same 128 attempts, about 26 per course instead of 16) | 19.6 / 19.8 / 19.2 | 9 / 9 / 9 | 15 / 14 / 15 | 21.1 / 19.8 / 18.7 |
+| 256 attempts per round instead of 128 (32 per course) | 22.0 / 20.0 / 18.6 | 7 / 10 / 10 | 10 / 15 / 14 | 22.7 / 20.0 / 18.5 |
+
+Paired with the control (change minus control, mean ± sd over seeds): fewer
+courses per round, standard test −0.5 ± 1.0, "sometimes" −0.3 ± 1.5 over 5
+tries and +1.3 ± 0.6 over 24; more attempts, standard test +0.2 ± 0.7,
+"sometimes" −0.3 ± 2.1 over 5 tries and −0.3 ± 2.5 over 24. Neither shrinks
+the "sometimes" set beyond the spread between the control seeds (sd 1.5
+over 5 tries, 0.6 over 24), so nothing is kept and the dog and the rover
+were not checked. Both are existing settings (`courses_per_gen`,
+`learner.settings.attempts`); no new setting was built. At this round
+count the Walker's misses are not a matter of practice per course or of
+the perturbation: what it fails sometimes, it fails at random.
+
+**Step 5: the body search compared fairly (measured; no lead that
+survives).** Body searches with the step-by-step learner, seeds 1–8 of the
+Walker (10 rounds) and the dog (6 rounds), default settings (6 bodies, 50
+rounds of training per body per search round, grace 2, 9 tries), each
+selecting on its own validation courses so that the standard test is held
+out; seeds 1–2 are the earlier searches (round 1 reproduced exactly with
+the current trainer). At the last round the design and the best changed
+body by the search's own comparison were scored on the standard test (all
+at the design's scale, as every body is pinned to it) and over 24 tries;
+both lines are at the same training age (500 and 300 rounds).
+
+| Standard test, 5 tries | Design, mean ± sd | Best changed body | Changed − design, mean ± sd | Changed wins | 24 tries: changed − design |
+|---|---|---|---|---|---|
+| Walker | 18.0 ± 2.0 | 20.1 ± 2.0 | +2.1 ± 2.2 | 6 of 8 | +2.1 ± 2.4 |
+| Dog | 24.2 ± 0.6 | 25.4 ± 0.9 | +1.1 ± 1.0 | 6 of 8 (2 ties) | +1.0 ± 0.9 |
+
+On the Walker the differences per seed run from −1.0 to +5.6; the largest
+is seed 6, where the design had learned nothing by round 50 (0 of 32 at
+the first comparison, reproduced on a rerun) and stayed behind. The mean is
+under its spread, so there is no lead by the rule. On the dog the lead
+passes the rule, so stage B took it apart. *Selection alone*: the same eight
+dog searches with every child an unchanged copy of its parent's body
+(`tobor-train search --copies-only`, experimental) give +0.2 ± 0.7 for the
+best copy against the design (+0.2 ± 0.4 over 24 tries). A copy bred from
+an untrained design trains exactly as the design does (same seeds); one
+bred later differs only because its optimiser restarts. So the changed
+bodies beat the best copy by +0.9 ± 0.7 per seed. *Size*: four of the eight
+dog winners are 15–16 % taller than the design on terrain sized to the
+design; they gain +1.4 against +0.85 for the four of the design's height
+(correlation of gain with height 0.3). *Equal compute*: a search spends six
+bodies' training, 3000 rounds on the Walker and 1800 on the dog. The design
+trained alone for that long scores 20.6 ± 1.8 (Walker, the hour-long runs at
+round 3022) and 24.9 ± 0.8 (dog, the three M1 runs continued to round 1800),
+against 20.1 ± 2.0 and 25.4 ± 0.9 for the search's winners. The Walker's
+winners are no better than the design given the same compute; the dog's
+are 0.5 better, inside the spread. So a body search finds dog bodies that
+beat the design at the same training age by about a course, not through
+selection among brains. Part of that goes with being taller, and none of it
+beats spending the same compute on the design. Not measured: the winning
+bodies trained on for as long as the design alone, which is what would show
+whether they are better bodies or only quicker to train. Nothing is built
+for this step.
+
+## How fast the buttons answer
+
+**The delay, measured** (a release server on a copy of the owner's data,
+on a machine that other programs keep busy; times from the click):
+
+| Click | Nothing on screen for | Where the time goes |
+| --- | --- | --- |
+| Stop, a body search of 6 bodies | 0.4 s to 6.5 s | The worker only reads Stop between generations. A generation is abandoned at once, but the evaluation after it (32 test courses and more, several tries each, then the standard test) and the comparison at a round's end are run to their end first: 1.5 s and 5.5 s of two stops. Then a body checkpoint and `state.json` (1.9 MB) are written: 0.5 s to 1 s. |
+| Train, the same search | 0.2 s to 3.1 s | Reading `state.json`: 0.17 s to 0.55 s. Rebuilding the six trainers: 6 ms when the thread pool is free, 2.5 s when it is not, because each builds its 32 test courses on the shared pool and waits behind the replays the page asked for when the training stopped. |
+| Train, a brain of 12,000 generations | 0.4 s to 5.2 s | Its 6 MB history is read and parsed twice (0.26 s to 1.5 s) and its 1,100 checkpoints are listed (up to 0.28 s). |
+| Pause | as Stop | The same wait for an evaluation. |
+
+Small trainings answer in 0.1 s to 0.6 s. In every case the page shows
+nothing until the server reports the new state: the button's "Starting…"
+is set and cleared in the same instant for a search, and exists only as a
+
+The same measurements after stops no longer waited for an evaluation and
+starts no longer waited for replays:
+
+| Click | Before | Now | First sign on screen |
+| --- | --- | --- | --- |
+| Stop, the search of 6 bodies (7 stops) | 0.4 s to 6.5 s | 0.08 s to 1.1 s | 1 ms to 40 ms |
+| Train, the same search (7 starts) | 0.2 s to 3.1 s | 0.05 s to 0.34 s | 2 ms to 19 ms |
+| Train, the brain of 11,000 generations (3 starts) | 0.4 s to 5.2 s | 0.44 s to 1.9 s | 1 ms to 2 ms |
+| Stop, that brain (2 stops) | 0.04 s to 1.2 s | about 20 ms | 2 ms |
+| Pause, that brain (once) | not measured | 8 ms | 2 ms |
+| Train on one robot while another trains (once) | not measured | 81 ms | 3 ms |
+
+The 1.9 s was a Train 0.8 s after a Stop. After these stops and starts
+the body that trained had gone from generation 400 to 423 with
+evaluations at 410 and 420, and the brain from about 11,350 to 11,426
+with one at every tenth generation: none missing, none twice.
