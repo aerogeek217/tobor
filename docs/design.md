@@ -296,13 +296,14 @@ Rules it keeps:
 |---|---|
 | brain | a run and its champion |
 | brain 150 | the champion at generation 150 |
-| variations | the population, or a sample of it ("swarm") |
+| variations | the population of the older learner, `Learner::Evolution` |
+| Show all | `Swarm`: variations of an older brain; for every other brain, its attempts with random nudges |
 | score of an attempt | fitness |
 | attempt | episode; recorded, a replay |
 | training courses | practice courses (`practice_courses`), generated courses |
 | test courses | the validation set; saved ones: held-out library courses |
-| evolution | a body search (`/api/searches`) with `evolving` true or false |
+| evolution | a body search (`/api/searches`) with `evolving` true or false; not `Learner::Evolution` |
 | Body search switch | `evolving` |
-| your design, the robot itself | body 0 |
+| starting design, the robot itself | body 0, the design |
 | Save as | adopt |
 | Pause | `TrainStop`, `SearchStop` |
