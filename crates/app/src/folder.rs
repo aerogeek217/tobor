@@ -15,18 +15,39 @@ const ERROR_SHARING_VIOLATION: i32 = 32;
 /// waits this long for the training to be saved ([`crate::server`]).
 const PATIENCE: Duration = Duration::from_secs(35);
 
-/// `--folder DIR`, or `%LOCALAPPDATA%\Tobor`.
-pub fn from_args(mut args: impl Iterator<Item = OsString>) -> Result<PathBuf, String> {
-    match args.next() {
-        Some(a) if a == "--folder" => match args.next() {
-            Some(dir) => Ok(dir.into()),
-            None => Err("--folder needs the name of a folder.".into()),
-        },
-        Some(a) => Err(format!("Tobor doesn't know the option {}.", a.display())),
-        None => match std::env::var_os("LOCALAPPDATA") {
-            Some(dir) => Ok(Path::new(&dir).join("Tobor")),
-            None => Err("Windows doesn't say where programs keep their files (LOCALAPPDATA is not set).".into()),
-        },
+/// What the program was started with. Without options it is for somebody who
+/// was given the file; `tobor.bat` gives all three.
+#[derive(Debug, PartialEq)]
+pub struct Options {
+    /// `--folder DIR`, or `%LOCALAPPDATA%\Tobor`.
+    folder: PathBuf,
+    /// `--data-dir DIR`: robots, courses and brains, or `data` in the folder.
+    data: Option<PathBuf>,
+    /// `--port N`: this one or none.
+    pub port: Option<u16>,
+}
+
+impl Options {
+    pub fn from_args(mut args: impl Iterator<Item = OsString>) -> Result<Options, String> {
+        let (mut folder, mut data, mut port) = (None, None, None);
+        while let Some(option) = args.next() {
+            let mut value = |what| args.next().ok_or(format!("{} needs {what}.", option.display()));
+            if option == "--folder" {
+                folder = Some(value("the name of a folder")?.into());
+            } else if option == "--data-dir" {
+                data = Some(value("the name of a folder")?.into());
+            } else if option == "--port" {
+                let n = value("a number")?;
+                let n = n.to_str().and_then(|n| n.parse().ok()).filter(|n| *n != 0);
+                port = Some(n.ok_or("--port needs a number from 1 to 65535.")?);
+            } else {
+                return Err(format!("Tobor doesn't know the option {}.", option.display()));
+            }
+        }
+        let folder = folder
+            .or_else(|| Some(Path::new(&std::env::var_os("LOCALAPPDATA")?).join("Tobor")))
+            .ok_or("Windows doesn't say where programs keep their files (LOCALAPPDATA is not set).")?;
+        Ok(Options { folder, data, port })
     }
 }
 
@@ -36,16 +57,18 @@ pub fn from_args(mut args: impl Iterator<Item = OsString>) -> Result<PathBuf, St
 /// Empty while it starts or closes.
 pub struct Folder {
     dir: PathBuf,
+    data: PathBuf,
     lock: File,
 }
 
 impl Folder {
     /// Takes the folder. `None` if another Tobor has it: that one is brought
     /// to the front.
-    pub fn claim(dir: PathBuf) -> Result<Option<Folder>, String> {
+    pub fn claim(options: &Options) -> Result<Option<Folder>, String> {
+        let dir = &options.folder;
         // The whole path: WebView2 takes a relative one from the program's own
         // folder, not from the current one.
-        let dir = std::path::absolute(&dir)
+        let dir = std::path::absolute(dir)
             .and_then(|full| fs::create_dir_all(&full).map(|()| full))
             .map_err(|e| format!("Tobor can't create its folder {}.\n\n{e}", dir.display()))?;
         let path = dir.join("open.lock");
@@ -71,7 +94,11 @@ impl Folder {
                 Err(e) => return Err(format!("Tobor can't write to its folder {}.\n\n{e}", dir.display())),
             }
         };
-        let folder = Folder { dir, lock };
+        let data = match &options.data {
+            Some(data) => std::path::absolute(data).map_err(|e| e.to_string())?,
+            None => dir.join("data"),
+        };
+        let folder = Folder { dir, data, lock };
         folder.not_shown();
         if let Ok(log) = File::create(folder.dir.join("log.txt")) {
             win32::log_to(log);
@@ -80,8 +107,8 @@ impl Folder {
     }
 
     /// Robots, courses and brains.
-    pub fn data(&self) -> PathBuf {
-        self.dir.join("data")
+    pub fn data(&self) -> &Path {
+        &self.data
     }
 
     /// What the window itself keeps, such as remembered choices.
@@ -124,10 +151,18 @@ mod tests {
 
     #[test]
     fn options() {
-        let args = |a: &[&str]| from_args(a.iter().map(OsString::from).collect::<Vec<_>>().into_iter());
-        assert_eq!(args(&["--folder", "x"]).unwrap(), Path::new("x"));
-        assert!(args(&[]).unwrap().ends_with("Tobor"));
-        assert!(args(&["--folder"]).is_err());
+        let args = |a: &[&str]| {
+            Options::from_args(a.iter().map(OsString::from).collect::<Vec<_>>().into_iter())
+        };
+        let none = args(&[]).unwrap();
+        assert!(none.folder.ends_with("Tobor") && none.data.is_none() && none.port.is_none());
+        assert_eq!(
+            args(&["--port", "7743", "--folder", "x", "--data-dir", "y z"]).unwrap(),
+            Options { folder: "x".into(), data: Some("y z".into()), port: Some(7743) }
+        );
+        for bad in [&["--folder"][..], &["--port"], &["--port", "0"], &["--port", "many"]] {
+            assert!(args(bad).unwrap_err().contains(bad[0]), "{bad:?}");
+        }
         assert!(args(&["robot.json"]).unwrap_err().contains("robot.json"));
     }
 
@@ -158,7 +193,7 @@ mod tests {
             .share_mode(FILE_SHARE_READ)
             .open(&path)
             .unwrap();
-        let folder = Folder { dir: tmp.path().to_path_buf(), lock };
+        let folder = Folder { dir: tmp.path().into(), data: tmp.path().join("data"), lock };
         assert!(taken());
         assert!(!show_other(&path), "nothing is shown yet");
         folder.shown_at("1234567");

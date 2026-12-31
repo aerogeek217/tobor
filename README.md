@@ -8,7 +8,7 @@ goal, and watch a small neural network learn to drive the robot across it,
 and then across courses it has never seen. While the brain learns, Tobor can
 also try changed versions of the body and keep the ones that do better.
 
-There is no account and no cloud: one local server and a browser tab. Rust
+There is no account and no cloud: one local server and a window. Rust
 does the physics and the learning; the interface is React and Canvas.
 
 <p align="center">
@@ -68,10 +68,12 @@ is the one number to compare any two brains by.
 Needs Rust (stable) and Node 22.
 
 On Windows, double-click `tobor.bat`: it builds whatever is missing or out of
-date, starts the server and opens the browser. (`tobor.bat rebuild` forces a
-fresh build of the web front end.)
+date and opens Tobor in a window of its own. (`tobor.bat rebuild` forces a
+fresh build of the web front end.) Closing the window saves a training that is
+running and stops it; to let it go on, minimise the window. While it is open,
+Tobor is also at <http://127.0.0.1:7717> in the browser.
 
-By hand:
+By hand, in the browser:
 
 ```powershell
 npm --prefix web install
@@ -102,7 +104,7 @@ If Microsoft's WebView2 is missing, which draws the window, it opens in the
 browser instead.
 
 - Robots and brains are kept in `%LOCALAPPDATA%\Tobor`, apart from the ones
-  in `./data`. Closing the window saves a training that is running.
+  in `./data`.
 - The file is not signed, so Windows warns the first time it is opened on
   another PC.
 - It trains more slowly than `tobor.bat`, which builds for the processor of

@@ -247,8 +247,9 @@ recorded (`RunDetail::config_changes`), and the charts mark it.
 
 ## The program with its own window
 
-`crates/app` is `tobor-server` and a window in one file, `Tobor.exe`, for
-passing on. `build-app.ps1` builds it.
+`crates/app` is `tobor-server` and a window in one file, `Tobor.exe`.
+`tobor.bat` builds it for this PC and opens it with the robots in `data`;
+`build-app.ps1` builds it for passing on.
 
 - **Inside.** `build.rs` compiles in `web/dist` and `presets`; the server takes
   both from a folder or from the program (`Source` in
@@ -256,7 +257,8 @@ passing on. `build-app.ps1` builds it.
 - **The window** is WebView2, through `wry` and `tao`. It shows the same page
   from the same kind of server on 127.0.0.1, port 7750 or the next free one.
   The port stays the same because the page's remembered choices belong to its
-  address, and it is never 7717, so both programs can run side by side.
+  address. `tobor.bat` asks for 7717, as `tobor-server` does, and gets that or
+  an error: whoever has it may be working on the same robots.
 - **One at a time.** `open.lock` in Tobor's folder is held while it runs and
   says which window it has. A second start brings that window to the front.
 - **Closing** asks the page first, which warns about unsaved changes, then

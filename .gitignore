@@ -1,5 +1,6 @@
 /target/
 /data/
+/.tobor/
 /.claude/worktrees/
 node_modules/
 /web/dist/

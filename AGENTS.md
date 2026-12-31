@@ -17,6 +17,8 @@ After a change in `crates/model`, run its tests and copy `target/ts-export/*.ts`
 
 To try a change in the browser, start your own server with `--port 7743 --data-dir target/check-data`. For the web dev server set `TOBOR_BACKEND=http://127.0.0.1:7743`, or it talks to the owner's.
 
+`tobor.bat` and `Tobor.exe` open a window on the owner's screen. Ask before you start one, and give `tobor.bat` another port with `TOBOR_PORT`.
+
 ## Never
 
 - Push, or merge into `main`, without the owner's yes. The repository is public.

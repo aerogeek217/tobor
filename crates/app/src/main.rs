@@ -1,10 +1,11 @@
 //! Tobor as one program: the server, the page and the starter robots in a
-//! single file, shown in a window of its own. `build-app.ps1` builds it.
+//! single file, shown in a window of its own. `tobor.bat` builds it for this
+//! computer, `build-app.ps1` for passing on.
 //!
 //! The server is the same as `tobor-server` and is reached the same way, over
-//! 127.0.0.1; only this program's own window opens it. What it saves goes to
-//! `%LOCALAPPDATA%\Tobor` (`--folder DIR` for another place), never beside
-//! the program: opened from inside a zip, that folder is thrown away.
+//! 127.0.0.1. What it saves goes to `%LOCALAPPDATA%\Tobor` unless it is told
+//! otherwise ([`folder::Options`]), never beside the program: opened from
+//! inside a zip, that folder is thrown away.
 
 // No console window. Messages go to log.txt in Tobor's folder.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -38,11 +39,11 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(windows)]
 fn run() -> Result<(), String> {
-    let dir = folder::from_args(std::env::args_os().skip(1))?;
-    let Some(folder) = folder::Folder::claim(dir)? else {
+    let options = folder::Options::from_args(std::env::args_os().skip(1))?;
+    let Some(folder) = folder::Folder::claim(&options)? else {
         return Ok(()); // open already, and in front now
     };
-    let server = server::Server::start(&folder)?;
+    let server = server::Server::start(&folder, options.port)?;
     if wry::webview_version().is_err() {
         return in_the_browser(folder, server);
     }
