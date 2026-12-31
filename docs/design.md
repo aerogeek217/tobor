@@ -245,6 +245,28 @@ recorded (`RunDetail::config_changes`), and the charts mark it.
   after the first ("Rover (brain 2)", "Rover (search)"). What it moved is in
   `data/one-brain-migration.json`.
 
+## The program with its own window
+
+`crates/app` is `tobor-server` and a window in one file, `Tobor.exe`, for
+passing on. `build-app.ps1` builds it.
+
+- **Inside.** `build.rs` compiles in `web/dist` and `presets`; the server takes
+  both from a folder or from the program (`Source` in
+  `crates/server/src/source.rs`).
+- **The window** is WebView2, through `wry` and `tao`. It shows the same page
+  from the same kind of server on 127.0.0.1, port 7750 or the next free one.
+  The port stays the same because the page's remembered choices belong to its
+  address, and it is never 7717, so both programs can run side by side.
+- **One at a time.** `open.lock` in Tobor's folder is held while it runs and
+  says which window it has. A second start brings that window to the front.
+- **Closing** asks the page first, which warns about unsaved changes, then
+  hides the window and stops the server as Ctrl+C does, which saves a training.
+  A page that doesn't answer within two seconds is closed all the same.
+- **Any PC.** It is built for x86-64-v2 instead of the PC's own processor, with
+  the C runtime inside. In a training of the Walker that made it 26 to 35 %
+  slower than the build for the PC it was measured on; x86-64-v3 was not
+  slower. Paths of the PC it is built on are kept out of the file.
+
 ## Wire protocol
 
 `crates/model/src/protocol.rs` is authoritative.
@@ -277,6 +299,7 @@ One screen over one shared canvas, and two editors that open from the pickers.
 
 Rules it keeps:
 
+- It asks no other server for anything. Its typefaces are in `web/src/fonts`.
 - Watching never changes training.
 - A click shows at once that it was noticed (`trainingWait.ts`), and says so if
   no answer comes within 30 seconds.

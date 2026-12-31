@@ -4,7 +4,7 @@
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use tobor_model::{CourseSpec, RobotSpec};
-use tobor_server::{AppState, Config, serve};
+use tobor_server::{AppState, Config, Source, serve};
 use tokio::sync::oneshot;
 use futures_util::{SinkExt, StreamExt};
 use std::time::Duration;
@@ -54,8 +54,8 @@ impl TestServer {
     pub async fn start_with(data_dir: PathBuf, web_dir: PathBuf) -> TestServer {
         let config = Config {
             data_dir: data_dir.clone(),
-            presets_dir: presets_dir(),
-            web_dir,
+            presets: Source::Dir(presets_dir()),
+            web: Source::Dir(web_dir),
         };
         let state = AppState::new(config).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

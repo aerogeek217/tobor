@@ -89,6 +89,25 @@ picker or from the course picker.
 Server options: `--port N`, `--data-dir DIR`, `--presets-dir DIR`,
 `--web-dir DIR`.
 
+### One file to pass on
+
+```powershell
+powershell -ExecutionPolicy Bypass -File build-app.ps1
+```
+
+makes `target\app\Tobor.exe`: all of Tobor in one file of about 8 MB, with
+the page and the starters inside. It opens in a window of its own and runs on
+any 64-bit Windows 10 or 11 PC, with nothing to install. If Microsoft's
+WebView2 is missing, which draws the window, it opens in the browser instead.
+
+- Robots and brains are kept in `%LOCALAPPDATA%\Tobor`, apart from the ones
+  in `./data`. Closing the window saves a training that is running.
+- The file is not signed, so Windows warns the first time it is opened on
+  another PC.
+- It trains more slowly than `tobor.bat`, which builds for the processor of
+  the PC it runs on. `-Processor x86-64-v3` makes a faster one for PCs with
+  AVX2.
+
 ## Use
 
 There is one screen. The top bar holds the robot picker and the training
@@ -246,6 +265,7 @@ npm --prefix web test
 | `crates/brain` | Neural network and optimisers |
 | `crates/train` | Trainer, curriculum, evaluation, body search, replays, CLI |
 | `crates/server` | HTTP and WebSocket server |
+| `crates/app` | Tobor as one Windows program with its own window |
 | `web` | Browser front end (React, Canvas) |
 | `presets` | Starter robots and courses |
 | `docs` | How Tobor works inside, and what was measured |

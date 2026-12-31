@@ -1,0 +1,19 @@
+[package]
+name = "tobor-app"
+version.workspace = true
+edition.workspace = true
+description = "Tobor as one Windows program with a window of its own."
+
+[[bin]]
+name = "Tobor"
+path = "src/main.rs"
+
+[target."cfg(windows)".dependencies]
+tobor-server = { path = "../server" }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time"] }
+mimalloc = { version = "0.1", default-features = false }
+tao = { version = "0.38", default-features = false, features = ["rwh_06"] }
+wry = { version = "0.58", default-features = false, features = ["os-webview"] }
+
+[target."cfg(windows)".dev-dependencies]
+tempfile = "3"

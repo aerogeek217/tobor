@@ -5,6 +5,7 @@ use crate::searches::SearchManager;
 use crate::store::Library;
 use std::io;
 use std::path::PathBuf;
+use crate::source::Source;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tobor_model::ServerMsg;
@@ -16,9 +17,9 @@ pub struct Config {
     /// User library and training runs.
     pub data_dir: PathBuf,
     /// Starter robots and courses, copied into an empty library.
-    pub presets_dir: PathBuf,
+    pub presets: Source,
     /// The built web app (`web/dist`).
-    pub web_dir: PathBuf,
+    pub web: Source,
 }
 
 /// A message pushed to every connected socket (training stats, run updates).
@@ -57,7 +58,7 @@ impl AppState {
     /// older data under "one robot, one brain" ([`crate::migrate`]).
     pub fn new(config: Config) -> io::Result<AppState> {
         std::fs::create_dir_all(&config.data_dir)?;
-        let library = Arc::new(Library::open(&config.data_dir, &config.presets_dir)?);
+        let library = Arc::new(Library::open(&config.data_dir, &config.presets)?);
         let (broadcast, _) = broadcast::channel(BROADCAST_CAPACITY);
         let runs = Arc::new(RunManager::open(config.data_dir.join("runs"), broadcast.clone(), library.clone())?);
         let searches = Arc::new(SearchManager::open(

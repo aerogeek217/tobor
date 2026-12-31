@@ -1,0 +1,79 @@
+//! The Tobor server inside this program.
+
+use crate::folder::Folder;
+use std::net::Ipv4Addr;
+use std::time::Duration;
+use tobor_server::{AppState, Config, Source};
+use tokio::net::TcpListener;
+use tokio::runtime::Runtime;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+
+include!(concat!(env!("OUT_DIR"), "/files.rs"));
+
+/// The first free one is used. Always the same one if possible, because the
+/// page's remembered choices belong to its address. Not 7717, `tobor-server`'s
+/// own: both can run side by side.
+const PORTS: std::ops::Range<u16> = 7750..7760;
+
+/// Saving takes a second or two. After this, something is stuck.
+const STOP_WITHIN: Duration = Duration::from_secs(30);
+
+pub struct Server {
+    /// `http://127.0.0.1:7750`
+    pub url: String,
+    running: Option<(oneshot::Sender<()>, JoinHandle<std::io::Result<()>>)>,
+    runtime: Runtime,
+}
+
+impl Server {
+    pub fn start(folder: &Folder) -> Result<Server, String> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        let config = Config {
+            data_dir: folder.data(),
+            presets: Source::Files(PRESETS),
+            web: Source::Files(WEB),
+        };
+        let (listener, state) = runtime.block_on(async {
+            let listener = listen().await.map_err(|e| {
+                format!("Tobor can't open a connection to its own window.\n\n{e}")
+            })?;
+            let state = AppState::new(config).map_err(|e| {
+                format!("Tobor can't open your robots in {}.\n\n{e}", folder.data().display())
+            })?;
+            Ok::<_, String>((listener, state))
+        })?;
+        let url = format!("http://{}", listener.local_addr().map_err(|e| e.to_string())?);
+        eprintln!("tobor: {url}, data in {}", folder.data().display());
+        let (stop, stopped) = oneshot::channel();
+        let task = runtime.spawn(tobor_server::serve(listener, state, async {
+            let _ = stopped.await;
+        }));
+        Ok(Server { url, running: Some((stop, task)), runtime })
+    }
+
+    /// Stops a training, which saves it, and then the server. Returns when
+    /// both are done.
+    pub fn stop(&mut self) {
+        let Some((stop, task)) = self.running.take() else { return };
+        let _ = stop.send(());
+        match self.runtime.block_on(async { tokio::time::timeout(STOP_WITHIN, task).await }) {
+            Ok(Ok(Ok(()))) => eprintln!("tobor: closed"),
+            Ok(Ok(Err(e))) => eprintln!("tobor: the server failed: {e}"),
+            Ok(Err(e)) => eprintln!("tobor: the server failed: {e}"),
+            Err(_) => eprintln!("tobor: gave up waiting for the server to stop"),
+        }
+    }
+}
+
+async fn listen() -> std::io::Result<TcpListener> {
+    for port in PORTS {
+        if let Ok(l) = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
+            return Ok(l);
+        }
+    }
+    TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await
+}

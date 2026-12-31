@@ -4,7 +4,7 @@ use clap::Parser;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use tobor_server::{AppState, Config, serve};
+use tobor_server::{AppState, Config, Source, serve};
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -62,14 +62,14 @@ async fn run(args: Args) -> ExitCode {
 
     let config = Config {
         data_dir: args.data_dir,
-        presets_dir: args.presets_dir,
-        web_dir: args.web_dir,
+        presets: Source::Dir(args.presets_dir),
+        web: Source::Dir(args.web_dir),
     };
-    if !config.web_dir.join("index.html").is_file() {
+    if !config.web.has("index.html") {
         eprintln!(
             "tobor-server: no web app at {} (build it with `npm --prefix web run build`); \
              the API still works.",
-            config.web_dir.display()
+            config.web
         );
     }
     let state = match AppState::new(config.clone()) {
@@ -87,7 +87,7 @@ async fn run(args: Args) -> ExitCode {
     eprintln!(
         "tobor-server: listening on {url}  (data: {}, web: {}) - press Ctrl+C to stop",
         config.data_dir.display(),
-        config.web_dir.display()
+        config.web
     );
 
     let shutdown = async {

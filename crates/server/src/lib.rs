@@ -17,11 +17,13 @@ pub mod api;
 pub mod migrate;
 pub mod runs;
 pub mod searches;
+pub mod source;
 pub mod state;
 pub mod static_files;
 pub mod store;
 pub mod ws;
 
+pub use source::Source;
 pub use state::{AppState, Config};
 
 use axum::Router;

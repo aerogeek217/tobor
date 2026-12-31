@@ -1,16 +1,18 @@
 //! Serves the built web app with SPA fallback.
 //!
-//! - An existing file under the web dir is served with its content type.
+//! - An existing file of the web app (a folder, or compiled into the program:
+//!   [`crate::source`]) is served with its content type.
 //! - Any other path whose last segment has no file extension gets
 //!   `index.html` (client-side routes); a missing asset (`/x.js`) is a 404.
-//! - If the web dir has no `index.html`, every page shows a short note on how
+//! - If there is no `index.html`, every page shows a short note on how
 //!   to build the web app.
 
 use crate::state::AppState;
+use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{Html, IntoResponse, Response};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const NOT_BUILT: &str = r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Tobor server</title>
@@ -69,11 +71,11 @@ fn percent_decode(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// Maps a URL path to a path under `root`, refusing anything that could
-/// escape it. `None` = reject.
-fn resolve(root: &Path, url_path: &str) -> Option<PathBuf> {
+/// Maps a URL path to the name of a file of the web app (`assets/x.js`, empty
+/// for `/`), refusing anything that could escape its folder. `None` = reject.
+fn resolve(url_path: &str) -> Option<String> {
     let decoded = percent_decode(url_path)?;
-    let mut out = root.to_path_buf();
+    let mut out = String::new();
     for seg in decoded.split('/') {
         if seg.is_empty() || seg == "." {
             continue;
@@ -86,12 +88,16 @@ fn resolve(root: &Path, url_path: &str) -> Option<PathBuf> {
         {
             return None;
         }
-        out.push(seg);
+        if !out.is_empty() {
+            out.push('/');
+        }
+        out.push_str(seg);
     }
     Some(out)
 }
 
-fn file_response(path: &Path, bytes: Vec<u8>, head: bool) -> Response {
+fn file_response(name: &str, bytes: Bytes, head: bool) -> Response {
+    let path = Path::new(name);
     let mut res = if head {
         ().into_response()
     } else {
@@ -129,10 +135,7 @@ pub async fn handler(State(state): State<AppState>, method: Method, uri: Uri) ->
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
     let head = method == Method::HEAD;
-    let root = state.config.web_dir.clone();
-    let index = root.join("index.html");
-
-    let Some(target) = resolve(&root, uri.path()) else {
+    let Some(target) = resolve(uri.path()) else {
         return (StatusCode::BAD_REQUEST, "Bad path").into_response();
     };
     let has_ext = uri
@@ -141,28 +144,26 @@ pub async fn handler(State(state): State<AppState>, method: Method, uri: Uri) ->
         .next()
         .is_some_and(|last| last.contains('.'));
 
+    let config = state.config.clone();
     let result = tokio::task::spawn_blocking(move || {
-        if target.is_file() {
-            return std::fs::read(&target).map(|b| Some((target, b)));
+        if let Some(b) = config.web.read(&target)? {
+            return Ok(Some((target, b)));
         }
         if has_ext {
             return Ok(None);
         }
-        match std::fs::read(&index) {
-            Ok(b) => Ok(Some((index, b))),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e),
-        }
+        let index = "index.html".to_string();
+        Ok::<_, std::io::Error>(config.web.read(&index)?.map(|b| (index, b)))
     })
     .await;
 
     match result {
-        Ok(Ok(Some((path, bytes)))) => file_response(&path, bytes, head),
-        Ok(Ok(None)) if !state.config.web_dir.join("index.html").is_file() => (
+        Ok(Ok(Some((name, bytes)))) => file_response(&name, bytes, head),
+        Ok(Ok(None)) if !state.config.web.has("index.html") => (
             StatusCode::OK,
             Html(NOT_BUILT.replace(
                 "{WEB_DIR}",
-                &html_escape(&state.config.web_dir.display().to_string()),
+                &html_escape(&state.config.web.to_string()),
             )),
         )
             .into_response(),
@@ -182,15 +183,14 @@ fn html_escape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::resolve;
-    use std::path::Path;
 
     #[test]
     fn resolve_rejects_escapes() {
-        let root = Path::new("/web");
-        assert_eq!(resolve(root, "/a/b.js").unwrap(), root.join("a").join("b.js"));
-        assert_eq!(resolve(root, "/").unwrap(), root.to_path_buf());
+        assert_eq!(resolve("/a/b.js").unwrap(), "a/b.js");
+        assert_eq!(resolve("//a/./b%20c.js").unwrap(), "a/b c.js");
+        assert_eq!(resolve("/").unwrap(), "");
         for bad in ["/../x", "/a/%2e%2e/x", "/a%5c..%5cx", "/c:/x", "/.env", "/%zz"] {
-            assert!(resolve(root, bad).is_none(), "{bad}");
+            assert!(resolve(bad).is_none(), "{bad}");
         }
     }
 }

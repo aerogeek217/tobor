@@ -5,6 +5,7 @@
 //! path. Writes go to a temporary file in the same directory and are then
 //! renamed over the target, so a crash never leaves a half-written spec.
 
+use crate::source::Source;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::fs;
@@ -114,10 +115,10 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 impl<T: Spec> Collection<T> {
     /// Opens (creating if needed) `<data_dir>/<T::DIR>`. If the directory
-    /// holds no specs, it is seeded with every valid `*.json` spec in
-    /// `<presets_dir>/<T::DIR>`. Returns the collection and how many presets
+    /// holds no specs, it is seeded with every valid `*.json` spec under
+    /// `<T::DIR>/` of `presets`. Returns the collection and how many presets
     /// were seeded.
-    pub fn open(data_dir: &Path, presets_dir: &Path) -> io::Result<(Self, usize)> {
+    pub fn open(data_dir: &Path, presets: &Source) -> io::Result<(Self, usize)> {
         let dir = data_dir.join(T::DIR);
         fs::create_dir_all(&dir)?;
         let c = Collection {
@@ -127,28 +128,24 @@ impl<T: Spec> Collection<T> {
         };
         let mut seeded = 0;
         if c.json_files()?.is_empty() {
-            let src = presets_dir.join(T::DIR);
-            if let Ok(entries) = fs::read_dir(&src) {
-                let mut paths: Vec<PathBuf> = entries
-                    .filter_map(|e| e.ok().map(|e| e.path()))
-                    .filter(|p| p.extension().is_some_and(|x| x == "json"))
-                    .collect();
-                paths.sort();
-                for p in paths {
-                    let parsed = fs::read(&p)
-                        .ok()
-                        .and_then(|b| serde_json::from_slice::<T>(&b).ok());
-                    match parsed {
-                        Some(spec) if check_id(spec.id()) => {
-                            c.put(&spec)?;
-                            seeded += 1;
-                        }
-                        _ => eprintln!(
-                            "tobor-server: skipping preset {} (not a valid {})",
-                            p.display(),
-                            T::NOUN
-                        ),
+            for name in presets.list(T::DIR) {
+                if !name.ends_with(".json") {
+                    continue;
+                }
+                let parsed = presets
+                    .read(&name)
+                    .ok()
+                    .flatten()
+                    .and_then(|b| serde_json::from_slice::<T>(&b).ok());
+                match parsed {
+                    Some(spec) if check_id(spec.id()) => {
+                        c.put(&spec)?;
+                        seeded += 1;
                     }
+                    _ => eprintln!(
+                        "tobor-server: skipping preset {name} of {presets} (not a valid {})",
+                        T::NOUN
+                    ),
                 }
             }
         }
@@ -234,13 +231,12 @@ pub struct Library {
 }
 
 impl Library {
-    pub fn open(data_dir: &Path, presets_dir: &Path) -> io::Result<Library> {
-        let (robots, nr) = Collection::open(data_dir, presets_dir)?;
-        let (courses, nc) = Collection::open(data_dir, presets_dir)?;
+    pub fn open(data_dir: &Path, presets: &Source) -> io::Result<Library> {
+        let (robots, nr) = Collection::open(data_dir, presets)?;
+        let (courses, nc) = Collection::open(data_dir, presets)?;
         if nr + nc > 0 {
             eprintln!(
-                "tobor-server: seeded the library with {nr} robot(s) and {nc} course(s) from {}",
-                presets_dir.display()
+                "tobor-server: seeded the library with {nr} robot(s) and {nc} course(s) from {presets}"
             );
         }
         Ok(Library { robots, courses })
