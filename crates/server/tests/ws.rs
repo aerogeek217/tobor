@@ -9,6 +9,31 @@ use tobor_model::{
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{Error, Message};
 
+/// Pictures, scripts and frames of another website come without `Origin`.
+#[tokio::test(flavor = "multi_thread")]
+async fn other_websites_may_only_link_here() {
+    let s = TestServer::start().await;
+    for (site, mode, dest, status) in [
+        ("cross-site", "no-cors", "image", 403),
+        ("cross-site", "no-cors", "script", 403),
+        ("cross-site", "navigate", "iframe", 403),
+        ("cross-site", "navigate", "document", 200),
+        ("same-origin", "cors", "empty", 200),
+        ("none", "navigate", "document", 200),
+    ] {
+        let r = reqwest::Client::new()
+            .get(s.url("/api/robots"))
+            .header("sec-fetch-site", site)
+            .header("sec-fetch-mode", mode)
+            .header("sec-fetch-dest", dest)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), status, "{site} {mode} {dest}");
+        assert_eq!(r.headers()["content-security-policy"], "frame-ancestors 'none'");
+    }
+}
+
 /// A page of another website may not use Tobor, whether it asks 127.0.0.1 or
 /// a host name of its own that leads there. Tobor's own page, also from the
 /// dev server on another port, and programs that are no browser may.

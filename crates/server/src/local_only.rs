@@ -4,8 +4,11 @@
 //! browser on this one runs pages from everywhere, and any of them may open a
 //! WebSocket to 127.0.0.1, or get there under a host name of its own that it
 //! points here. The browser says where a page is from (`Origin`) and which
-//! host it asked for (`Host`); both must be this computer. Programs that are
-//! no browser send no `Origin` and are let in.
+//! host it asked for (`Host`); both must be this computer. For pictures,
+//! scripts and frames it sends no `Origin`, but `Sec-Fetch-Site` says that
+//! they are for another website. Only following a link to Tobor is let through
+//! from there, and no page may show Tobor in a frame, where it could lure
+//! clicks. Programs that are no browser send none of these and are let in.
 
 use axum::extract::Request;
 use axum::http::{HeaderValue, StatusCode, header};
@@ -20,11 +23,19 @@ pub async fn check(request: Request, next: Next) -> Response {
             .and_then(|o| o.strip_prefix("http://").or(o.strip_prefix("https://")))
             .is_some_and(is_here)
     });
-    if host && origin {
+    let says = |name: &str, value: &str| headers.get(name).is_some_and(|v| v == value);
+    let link = says("sec-fetch-mode", "navigate") && says("sec-fetch-dest", "document");
+    let elsewhere = says("sec-fetch-site", "cross-site") && !link;
+    let mut response = if host && origin && !elsewhere {
         next.run(request).await
     } else {
         (StatusCode::FORBIDDEN, "Tobor only answers pages of this computer.").into_response()
-    }
+    };
+    response.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("frame-ancestors 'none'"),
+    );
+    response
 }
 
 fn text(v: &HeaderValue) -> Option<&str> {

@@ -23,7 +23,8 @@ pub struct Server {
     /// `http://127.0.0.1:7750`
     pub url: String,
     running: Option<(oneshot::Sender<()>, JoinHandle<std::io::Result<()>>)>,
-    runtime: Runtime,
+    /// `None` after it was given up.
+    runtime: Option<Runtime>,
 }
 
 impl Server {
@@ -52,19 +53,25 @@ impl Server {
         let task = runtime.spawn(tobor_server::serve(listener, state, async {
             let _ = stopped.await;
         }));
-        Ok(Server { url, running: Some((stop, task)), runtime })
+        Ok(Server { url, running: Some((stop, task)), runtime: Some(runtime) })
     }
 
     /// Stops a training, which saves it, and then the server. Returns when
     /// both are done.
     pub fn stop(&mut self) {
-        let Some((stop, task)) = self.running.take() else { return };
+        let (Some((stop, task)), Some(runtime)) = (self.running.take(), &self.runtime) else {
+            return;
+        };
         let _ = stop.send(());
-        match self.runtime.block_on(async { tokio::time::timeout(STOP_WITHIN, task).await }) {
+        match runtime.block_on(async { tokio::time::timeout(STOP_WITHIN, task).await }) {
             Ok(Ok(Ok(()))) => eprintln!("tobor: closed"),
             Ok(Ok(Err(e))) => eprintln!("tobor: the server failed: {e}"),
             Ok(Err(e)) => eprintln!("tobor: the server failed: {e}"),
-            Err(_) => eprintln!("tobor: gave up waiting for the server to stop"),
+            Err(_) => {
+                eprintln!("tobor: gave up waiting for the server to stop");
+                // Dropping it would go on waiting for whatever is stuck.
+                self.runtime.take().map(Runtime::shutdown_background);
+            }
         }
     }
 }

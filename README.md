@@ -97,8 +97,9 @@ powershell -ExecutionPolicy Bypass -File build-app.ps1
 
 makes `target\app\Tobor.exe`: all of Tobor in one file of about 8 MB, with
 the page and the starters inside. It opens in a window of its own and runs on
-any 64-bit Windows 10 or 11 PC, with nothing to install. If Microsoft's
-WebView2 is missing, which draws the window, it opens in the browser instead.
+64-bit PCs from about 2011 on with Windows 10 or 11, with nothing to install.
+If Microsoft's WebView2 is missing, which draws the window, it opens in the
+browser instead.
 
 - Robots and brains are kept in `%LOCALAPPDATA%\Tobor`, apart from the ones
   in `./data`. Closing the window saves a training that is running.

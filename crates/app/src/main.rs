@@ -24,14 +24,16 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
-    match run() {
+    let code = match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(why) => {
             eprintln!("tobor: {why}");
             win32::message("Tobor can't start", &why);
             std::process::ExitCode::FAILURE
         }
-    }
+    };
+    win32::end_log();
+    code
 }
 
 #[cfg(windows)]
@@ -62,6 +64,7 @@ fn in_the_browser(folder: folder::Folder, mut server: server::Server) -> Result<
          If you want Tobor in its own window, get WebView2 from\n\
          https://developer.microsoft.com/microsoft-edge/webview2",
     );
+    folder.not_shown();
     server.stop();
     Ok(())
 }

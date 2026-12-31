@@ -2,9 +2,12 @@
 
 use std::ffi::{OsStr, c_void};
 use std::fs::File;
+use std::io::{PipeWriter, Read, Write};
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::io::IntoRawHandle;
+use std::os::windows::io::AsRawHandle;
 use std::ptr::null_mut;
+use std::sync::Mutex;
+use std::thread::JoinHandle;
 
 type Handle = *mut c_void;
 
@@ -85,12 +88,53 @@ pub fn bring_to_front(window: isize) -> bool {
     true
 }
 
+const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+static LOG: Mutex<Option<(PipeWriter, JoinHandle<()>)>> = Mutex::new(None);
+
 /// From now on `eprintln!` and panics write to `log`: this program has no
-/// console.
-pub fn log_to(log: File) {
-    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
-    // SAFETY: the handle is valid and stays open until the program ends.
+/// console. They go through a pipe, because `eprintln!` panics when it cannot
+/// write, and a full disk must not end a training.
+pub fn log_to(mut log: File) {
+    let Ok((mut lines, stderr)) = std::io::pipe() else { return };
+    let writing = std::thread::spawn(move || {
+        let mut buf = [0; 4096];
+        while let Ok(n @ 1..) = lines.read(&mut buf) {
+            let _ = log.write_all(&buf[..n]);
+        }
+    });
+    // SAFETY: the handle is valid, and stays open until `end_log` takes it back.
     unsafe {
-        SetStdHandle(STD_ERROR_HANDLE, log.into_raw_handle());
+        SetStdHandle(STD_ERROR_HANDLE, stderr.as_raw_handle());
+    }
+    *LOG.lock().unwrap() = Some((stderr, writing));
+}
+
+/// Waits until everything is in the log. What comes later is dropped.
+pub fn end_log() {
+    if let Some((stderr, writing)) = LOG.lock().unwrap().take() {
+        // SAFETY: without a handle, `eprintln!` does nothing.
+        unsafe {
+            SetStdHandle(STD_ERROR_HANDLE, null_mut());
+        }
+        drop(stderr);
+        let _ = writing.join();
+    }
+}
+
+/// Asks a question that is answered with Yes or No.
+pub fn ask(title: &str, text: &str) -> bool {
+    const MB_YESNO: u32 = 0x4;
+    const MB_ICONWARNING: u32 = 0x30;
+    const MB_DEFBUTTON2: u32 = 0x100;
+    const MB_SETFOREGROUND: u32 = 0x1_0000;
+    const IDYES: i32 = 6;
+    // SAFETY: both texts end with 0 and outlive the call.
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            wide(text).as_ptr(),
+            wide(title).as_ptr(),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND,
+        ) == IDYES
     }
 }

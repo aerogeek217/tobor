@@ -1,9 +1,10 @@
 # Builds Tobor as one file to pass on: target\app\Tobor.exe. It needs nothing
-# else, runs on any 64-bit Windows PC and opens in a window of its own.
+# else, runs on 64-bit Windows PCs from about 2011 on (x86-64-v2: SSE4.2 and
+# POPCNT) and opens in a window of its own.
 #
 #   powershell -ExecutionPolicy Bypass -File build-app.ps1
 #
-# With -Processor x86-64-v3 a training takes about a third less time, but the
+# With -Processor x86-64-v3 a training takes about a quarter less time, but the
 # program crashes on PCs without AVX2 (before about 2013, and cheap ones for
 # longer). tobor.bat builds for the PC it runs on instead and is not affected.
 param([string]$Processor = 'x86-64-v2')

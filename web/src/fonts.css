@@ -2,7 +2,7 @@
    without internet and asks no other server for anything. The files are the
    ones Google Fonts serves (split by script; the browser loads only what a
    text needs). All three are under the SIL Open Font License, see the
-   *-OFL.txt files beside them. */
+   texts in public/licences, which are built in too. */
 @font-face {
   font-family: "Figtree";
   font-style: normal;

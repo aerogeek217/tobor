@@ -2,10 +2,11 @@
 
 use crate::folder::Folder;
 use crate::server::Server;
-use std::time::{Duration, Instant};
+use crate::win32;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tao::dpi::{LogicalSize, PhysicalPosition};
 use tao::event::{Event, StartCause, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoopBuilder};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::windows::{IconExtWindows, WindowExtWindows};
 use tao::window::{Icon, Theme, WindowBuilder};
 use wry::{NewWindowResponse, WebContext, WebViewBuilder};
@@ -23,19 +24,55 @@ const NO_BROWSER_MENU: &str = "addEventListener('contextmenu', (e) => { \
 /// when it is left (`beforeunload` in web/src/App.tsx). So the page is told to
 /// go to an address that doesn't exist. Getting there means that it may close;
 /// the window never really goes there.
+///
+/// Something else can be in the way: the page has crashed, is busy, or waits
+/// for the answer to another question. Then Windows asks instead, because
+/// there may be unsaved changes.
 const LEAVE: &str = "/leave";
-const ASK: &str = "window.ipc.postMessage('asking'); location.href = '/leave'; \
-    setTimeout(() => window.ipc.postMessage('stayed'), 300);";
-
-/// A page that doesn't even answer that it is asking has crashed.
-const ANSWER_WITHIN: Duration = Duration::from_secs(2);
+const ANSWER_WITHIN: Duration = Duration::from_secs(3);
 
 enum Msg {
     /// The page asks about unsaved changes, if there are any.
     Asking,
     /// The answer was to stay.
-    Stayed,
+    Stay,
     Close,
+}
+
+#[derive(Clone, Copy)]
+enum Closing {
+    No,
+    /// The page was told, and has not answered yet.
+    Told(Instant),
+    /// The page's question is open.
+    Asking(Instant),
+    /// The question of Windows is open.
+    WindowsAsks,
+}
+
+/// Tells the page to leave. A page that comes to it too late does nothing:
+/// by then Windows has asked.
+fn tell(leave: &str) -> String {
+    let until = SystemTime::now() + ANSWER_WITHIN;
+    let until = until.duration_since(UNIX_EPOCH).map_or(0, |t| t.as_millis());
+    format!(
+        "if (Date.now() < {until}) {{ window.ipc.postMessage('asking'); location.href = '{leave}'; \
+         setTimeout(() => window.ipc.postMessage('stayed'), 300); }}"
+    )
+}
+
+/// Asks in a window of its own, and sends the answer.
+fn windows_asks(answer: EventLoopProxy<Msg>) -> Closing {
+    std::thread::spawn(move || {
+        let close = win32::ask(
+            "Close Tobor?",
+            "Tobor's window hasn't answered. Close it anyway?\n\n\
+             Changes in an editor that you haven't saved would be lost. \
+             A training is saved.",
+        );
+        let _ = answer.send_event(if close { Msg::Close } else { Msg::Stay });
+    });
+    Closing::WindowsAsks
 }
 
 /// Shows Tobor until its window is closed. Ends the program.
@@ -64,9 +101,11 @@ pub fn run(folder: Folder, mut server: Server) -> Result<(), String> {
     let window = builder.with_inner_size(size).build(&events).map_err(|e| failed(&e))?;
 
     let mut context = WebContext::new(Some(folder.window()));
-    let (from_page, from_navigation) = (events.create_proxy(), events.create_proxy());
+    let (from_page, from_navigation, answer) =
+        (events.create_proxy(), events.create_proxy(), events.create_proxy());
     let home = format!("{}/", server.url);
     let leave = format!("{}{LEAVE}", server.url);
+    let left = leave.clone();
     let page = WebViewBuilder::new_with_web_context(&mut context)
         .with_url(&home)
         .with_background_color(BACKGROUND)
@@ -75,12 +114,12 @@ pub fn run(folder: Folder, mut server: Server) -> Result<(), String> {
         .with_ipc_handler(move |request| {
             let _ = match request.body().as_str() {
                 "asking" => from_page.send_event(Msg::Asking),
-                "stayed" => from_page.send_event(Msg::Stayed),
+                "stayed" => from_page.send_event(Msg::Stay),
                 _ => Ok(()),
             };
         })
         .with_navigation_handler(move |to| {
-            if to == leave {
+            if to == left {
                 let _ = from_navigation.send_event(Msg::Close);
                 return false;
             }
@@ -91,38 +130,40 @@ pub fn run(folder: Folder, mut server: Server) -> Result<(), String> {
         .map_err(|e| failed(&e))?;
     folder.shown_at(&(window.hwnd() as isize).to_string());
 
-    let mut asking = false;
-    let mut no_answer_at: Option<Instant> = None;
+    let mut closing = Closing::No;
     events.run(move |event, _, flow| {
-        let close = match event {
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
-                // A second click while the page asks changes nothing.
-                if !asking && no_answer_at.is_none() {
-                    no_answer_at = Some(Instant::now() + ANSWER_WITHIN);
-                    let _ = page.evaluate_script(ASK);
+        let mut close = false;
+        match (event, closing) {
+            (Event::WindowEvent { event: WindowEvent::CloseRequested, .. }, now) => match now {
+                Closing::No => {
+                    let _ = page.evaluate_script(&tell(&leave));
+                    closing = Closing::Told(Instant::now());
                 }
-                false
+                // Clicked again long after the page began to ask: it may have
+                // crashed since.
+                Closing::Asking(since) if since.elapsed() > ANSWER_WITHIN => {
+                    closing = windows_asks(answer.clone());
+                }
+                _ => {}
+            },
+            (Event::UserEvent(Msg::Asking), Closing::Told(_)) => {
+                closing = Closing::Asking(Instant::now());
             }
-            Event::UserEvent(Msg::Asking) => {
-                asking = true;
-                no_answer_at = None;
-                false
-            }
-            Event::UserEvent(Msg::Stayed) => {
-                asking = false;
-                false
-            }
-            Event::UserEvent(Msg::Close) => true,
-            Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
-                no_answer_at.is_some_and(|t| t <= Instant::now())
+            (Event::UserEvent(Msg::Stay), _) => closing = Closing::No,
+            (Event::UserEvent(Msg::Close), _) => close = true,
+            (Event::NewEvents(StartCause::ResumeTimeReached { .. }), Closing::Told(since))
+                if since.elapsed() >= ANSWER_WITHIN =>
+            {
+                closing = windows_asks(answer.clone());
             }
             // Also when Windows shuts down.
-            Event::LoopDestroyed => {
+            (Event::LoopDestroyed, _) => {
                 server.stop();
+                win32::end_log();
                 return;
             }
-            _ => false,
-        };
+            _ => {}
+        }
         *flow = if close {
             // Gone at once; the training is saved behind it.
             window.set_visible(false);
@@ -130,7 +171,10 @@ pub fn run(folder: Folder, mut server: Server) -> Result<(), String> {
             server.stop();
             ControlFlow::Exit
         } else {
-            no_answer_at.map_or(ControlFlow::Wait, ControlFlow::WaitUntil)
+            match closing {
+                Closing::Told(since) => ControlFlow::WaitUntil(since + ANSWER_WITHIN),
+                _ => ControlFlow::Wait,
+            }
         };
     })
 }

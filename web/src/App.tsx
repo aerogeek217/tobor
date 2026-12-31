@@ -67,6 +67,8 @@ export function App() {
       if (s.libraryLoaded && (s.robots !== p.robots || s.courses !== p.courses || !p.libraryLoaded)) reconcileWithLibrary(s.robots, s.courses);
     });
     const warn = (e: BeforeUnloadEvent) => {
+      // A field counts only once it is left.
+      if (useApp.getState().editor && isTyping()) (document.activeElement as HTMLElement).blur();
       if (editorHasChanges()) e.preventDefault();
     };
     window.addEventListener("beforeunload", warn);
