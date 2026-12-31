@@ -125,7 +125,10 @@ function crates() {
 function page(modules, fonts) {
   const dirs = new Set();
   for (const id of modules) {
-    const file = id.replace(/^\0/, "").split("?")[0].replaceAll("\\", "/");
+    // Vite's own ones, which are no files, begin with \0; some have a path after it.
+    let file = id.replace(/^\0/, "").split("?")[0];
+    if (!id.startsWith("\0")) file = path.resolve(WEB, file);
+    file = file.replaceAll("\\", "/");
     const inPackage = file.match(/^(.*\/node_modules\/(?:@[^/]+\/)?[^/]+)\//);
     if (inPackage) dirs.add(inPackage[1]);
     else if (/^\0(vite\/|commonjs)/.test(id)) dirs.add(path.join(WEB, "node_modules/vite"));
@@ -165,7 +168,7 @@ function standardLibrary() {
   if (!others || parts.length < 3) throw new Error("Rust's page about its licences looks different now");
   const who = `Rust's standard library ${run("rustc", ["--version"]).split(" ")[1]}`;
   add(who, "MIT OR Apache-2.0", `The files of the library and who holds the copyright:\n${parts.join("\n")}`);
-  for (const f of ["MIT.txt", "Apache-2.0.txt", "LLVM-exception.txt", "Unicode-3.0.txt"]) if (fs.existsSync(path.join(docs, "licenses", f))) add(who, "MIT OR Apache-2.0", read(docs, "licenses", f));
+  for (const f of ["MIT.txt", "Apache-2.0.txt", "LLVM-exception.txt", "Unicode-3.0.txt"]) add(who, "MIT OR Apache-2.0", read(docs, "licenses", f));
   // The page is about every system. What is there for this one:
   const here = fs.readdirSync(run("rustc", ["--print", "target-libdir", "--target", TARGET]).trim()).map((f) => f.match(/^lib(\w+)-[0-9a-f]+\.rlib$/)?.[1]);
   const wanted = new Set(here.filter((n) => n && !RUSTS_OWN.test(n)));
@@ -223,9 +226,12 @@ export function licences() {
     apply: "build",
     generateBundle(_, bundle) {
       const files = Object.values(bundle);
+      const isFont = (f) => /\.(woff2?|ttf|otf)$/.test(f);
       const { text, parts, texts, problems } = collect(
-        files.flatMap((f) => Object.keys(f.modules ?? {})),
-        files.map((f) => f.fileName).filter((f) => /\.(woff2?|ttf|otf)$/.test(f)),
+        // The files read as well: a style sheet that another one imports is no
+        // module, and a very small typeface becomes a part of the style sheet.
+        new Set([...files.flatMap((f) => Object.keys(f.modules ?? {})), ...this.getWatchFiles()]),
+        [...files.map((f) => f.fileName).filter(isFont), ...fs.readdirSync(path.join(WEB, "src/fonts")).filter(isFont)],
       );
       for (const p of problems) this.warn(`Licences: ${p}`);
       if (problems.length && process.env.LICENCES_REQUIRED) this.error("Tobor can't be passed on without these licences.");
