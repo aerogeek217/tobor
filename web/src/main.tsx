@@ -1,5 +1,6 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import "./fonts.css";
 import "./styles.css";
 import "./look.css";
 import "./views.css";
@@ -12,8 +13,17 @@ if (import.meta.env.DEV) {
   );
 }
 
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-);
+const start = () =>
+  createRoot(document.getElementById("root")!).render(
+    <StrictMode>
+      <App />
+    </StrictMode>,
+  );
+
+// Charts and other canvases draw their text once, so their typeface has to be
+// there first. It comes from Tobor itself and takes milliseconds; if it does
+// not come, the page starts without it.
+void Promise.race([
+  document.fonts.load('10px "IBM Plex Mono"').catch(() => []),
+  new Promise((done) => setTimeout(done, 1000)),
+]).then(start);
