@@ -6,7 +6,43 @@ use std::time::{Duration, Instant};
 use tobor_model::{
     ClientMsg, IssueTarget, PartShape, ServerMsg, TRAJ_FPS, TRAJ_KIND_PLAYGROUND, TrajHeader,
 };
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::{Error, Message};
+
+/// A page of another website may not use Tobor, whether it asks 127.0.0.1 or
+/// a host name of its own that leads there. Tobor's own page, also from the
+/// dev server on another port, and programs that are no browser may.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_pages_of_this_computer_are_let_in() {
+    let s = TestServer::start().await;
+    let own = s.addr.to_string();
+    for (origin, host, allowed) in [
+        (None, own.as_str(), true),
+        (Some("http://127.0.0.1:7718"), &own, true),
+        (Some("http://localhost:7718"), &own, true),
+        (Some("https://example.com"), &own, false),
+        (Some("null"), &own, false),
+        (None, "example.com:7717", false),
+        (Some("http://example.com:7717"), "example.com:7717", false),
+    ] {
+        let mut ws = s.ws_url().into_client_request().unwrap();
+        let mut get = reqwest::Client::new().get(s.url("/api/robots")).header("host", host);
+        ws.headers_mut().insert("host", host.parse().unwrap());
+        if let Some(o) = origin {
+            ws.headers_mut().insert("origin", o.parse().unwrap());
+            get = get.header("origin", o);
+        }
+        match tokio_tungstenite::connect_async(ws).await {
+            Ok(_) => assert!(allowed, "let in: {origin:?} {host}"),
+            Err(Error::Http(r)) => {
+                assert_eq!((allowed, r.status().as_u16()), (false, 403), "{origin:?} {host}");
+            }
+            Err(e) => panic!("{origin:?} {host}: {e}"),
+        }
+        let status = get.send().await.unwrap().status().as_u16();
+        assert_eq!(status, if allowed { 200 } else { 403 }, "{origin:?} {host}");
+    }
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn hello_first_and_malformed_input_keeps_the_socket_usable() {

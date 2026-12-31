@@ -263,9 +263,8 @@ passing on. `build-app.ps1` builds it.
   hides the window and stops the server as Ctrl+C does, which saves a training.
   A page that doesn't answer within two seconds is closed all the same.
 - **Any PC.** It is built for x86-64-v2 instead of the PC's own processor, with
-  the C runtime inside. In a training of the Walker that made it 26 to 35 %
-  slower than the build for the PC it was measured on; x86-64-v3 was not
-  slower. Paths of the PC it is built on are kept out of the file.
+  the C runtime inside. A training of the Walker took it 26 to 35 % longer
+  than the build for the PC it was measured on; x86-64-v3 was not slower. Paths of the PC it is built on are kept out of the file.
 
 ## Wire protocol
 
@@ -275,6 +274,8 @@ passing on. `build-app.ps1` builds it.
   preview of a generated course, the standard test for a saved brain.
 - **WebSocket** `/ws`, JSON messages tagged by `type`: the test drive, starting
   and stopping training, live stats, requests for replays.
+- **Only this computer.** Requests from a page of another website are refused, by
+  their `Origin` and `Host` (`crates/server/src/local_only.rs`).
 - **Binary frames** carry replays: a 40-byte header, then `f32` data with the
   position of every robot part and moving course part per frame. A replay of
   one brain also holds every neuron's activation.

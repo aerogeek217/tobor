@@ -11,9 +11,11 @@
 //!
 //! Build the app with [`build_app`] or run it with [`serve`]; both take an
 //! [`AppState`] so tests can start a server in-process on an ephemeral port.
-//! The server is unauthenticated and meant to listen on 127.0.0.1 only.
+//! The server is unauthenticated and meant to listen on 127.0.0.1 only; pages
+//! of other websites are refused ([`local_only`]).
 
 pub mod api;
+pub mod local_only;
 pub mod migrate;
 pub mod runs;
 pub mod searches;
@@ -37,6 +39,7 @@ pub fn build_app(state: AppState) -> Router {
         .nest("/api", api::router())
         .route("/ws", get(ws::handler))
         .fallback(static_files::handler)
+        .layer(axum::middleware::from_fn(local_only::check))
         .with_state(state)
 }
 
