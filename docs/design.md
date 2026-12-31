@@ -254,6 +254,11 @@ recorded (`RunDetail::config_changes`), and the charts mark it.
 - **Inside.** `build.rs` compiles in `web/dist` and `presets`; the server takes
   both from a folder or from the program (`Source` in
   `crates/server/src/source.rs`).
+- **Licences.** `npm run build` collects the licence texts of all crates, page
+  packages, typefaces and Rust's standard library into one text file
+  (`web/licences.mjs`), which the page shows. Texts that no package brings are
+  in `web/licences`. A new dependency without a text, or with a licence that
+  doesn't allow passing it on, stops `build-app.ps1`.
 - **The window** is WebView2, through `wry` and `tao`. It shows the same page
   from the same kind of server on 127.0.0.1, port 7750 or the next free one.
   The port stays the same because the page's remembered choices belong to its

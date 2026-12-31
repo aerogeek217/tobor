@@ -1988,7 +1988,22 @@ input[type="range"] {
   gap: 10px;
 }
 .hiw-foot .note {
+  flex: 1;
   margin: 0;
+}
+.licences {
+  height: min(480px, calc(100vh - 260px));
+  margin: 0;
+  padding: 12px 14px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--text-2);
+  font: 11px/1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 
 /* ---------- run tab ---------- */

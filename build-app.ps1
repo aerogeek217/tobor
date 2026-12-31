@@ -17,8 +17,14 @@ function Test-Step([string]$What) {
 
 npm --prefix web install --no-audit --no-fund
 Test-Step 'Installing the packages of the page'
-npm --prefix web run build
-Test-Step 'Building the page'
+# Whoever gets the file gets the licences of what is in it, or it isn't built.
+$env:LICENCES_REQUIRED = '1'
+try {
+    npm --prefix web run build
+    Test-Step 'Building the page'
+} finally {
+    $env:LICENCES_REQUIRED = $null
+}
 
 # These replace the flags in .cargo/config.toml. The Microsoft runtime goes
 # into the file, and the paths of this PC, with its user name, stay out.

@@ -105,6 +105,8 @@ browser instead.
 
 - Robots and brains are kept in `%LOCALAPPDATA%\Tobor`, apart from the ones
   in `./data`.
+- The licences of everything in it are inside, under "How it works". The build
+  collects them (`web/licences.mjs`) and stops if one is missing.
 - The file is not signed, so Windows warns the first time it is opened on
   another PC.
 - It trains more slowly than `tobor.bat`, which builds for the processor of
