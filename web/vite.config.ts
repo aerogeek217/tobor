@@ -2,6 +2,8 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";
+// @ts-expect-error a plain script without types
+import { licences } from "./licences.mjs";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 // Keep in sync with DEFAULT_PORT in crates/model/src/protocol.rs. Override with
@@ -9,7 +11,7 @@ const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const backend = process.env.TOBOR_BACKEND ?? "http://127.0.0.1:7717";
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), licences()],
   server: {
     port: 7718,
     strictPort: true,

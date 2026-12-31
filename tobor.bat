@@ -28,7 +28,7 @@ if /i "%~1"=="rebuild" goto build_web
 if not exist "web\dist\index.html" goto build_web
 rem Rebuild when any front-end source is newer than the built copy, so the
 rem app never opens with an old look after the code has changed.
-powershell -NoProfile -Command "$built = (Get-Item 'web\dist\index.html').LastWriteTimeUtc; $newer = Get-ChildItem 'web\src','web\public','web\index.html','web\package.json','web\vite.config.ts','web\tsconfig.json' -Recurse -File | Where-Object { $_.LastWriteTimeUtc -gt $built } | Select-Object -First 1; if ($newer) { exit 1 }"
+powershell -NoProfile -Command "$built = (Get-Item 'web\dist\index.html').LastWriteTimeUtc; $newer = Get-ChildItem 'web\src','web\licences','web\licences.mjs','web\index.html','web\package.json','web\package-lock.json','Cargo.lock','web\vite.config.ts','web\tsconfig.json' -Recurse -File | Where-Object { $_.LastWriteTimeUtc -gt $built } | Select-Object -First 1; if ($newer) { exit 1 }"
 if errorlevel 1 goto build_web
 goto build_tobor
 

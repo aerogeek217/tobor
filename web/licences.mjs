@@ -1,41 +1,54 @@
 // Collects the licences of everything that is inside Tobor into
-// public/licences/licences.txt, which the page shows under "Licences".
-// `npm run build` runs it, so the list belongs to what is being built.
+// licences/licences.txt, which the page shows under "Licences". A part of
+// `vite build` (see vite.config.ts), which knows what the page is made of.
 //
-// It reads what cargo and npm know about the packages and the licence files
-// that they bring along. licences/ has the texts that no package brings.
+// It reads what cargo, npm and Rust say about the packages and the licence
+// files that they bring along. licences/ has the texts that no package brings.
 //
 // If something is missing, or a package may not be passed on, it says so.
 // With LICENCES_REQUIRED set, as in build-app.ps1, the build then stops.
+//
+// Not in the list: Microsoft's C runtime, which is linked in. Its terms let
+// programs carry it and ask for no text.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const WEB = path.dirname(fileURLToPath(import.meta.url));
-const OUT = path.join(WEB, "public/licences/licences.txt");
+const OWN = path.join(WEB, "licences");
 const TARGET = "x86_64-pc-windows-msvc";
 
 /** Licences under which the program may be passed on, with their text. */
 const FINE = new Set(["MIT", "MIT-0", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "BSL-1.0", "Unicode-3.0", "Unlicense", "CC0-1.0", "OFL-1.1"]);
 
-/** Packages without a licence file: the text from their repository. */
-const FROM_REPOSITORY = {
-  "ts-rs": "ts-rs.txt",
-  "ts-rs-macros": "ts-rs.txt",
-  "webview2-com": "webview2-rs.txt",
-  "webview2-com-macros": "webview2-rs.txt",
-  "webview2-com-sys": "webview2-rs.txt",
+/** Texts that a package needs and doesn't bring as a file. With a name and a
+ * licence of their own if they are about somebody else's part in it. */
+const EXTRA = {
+  "ts-rs": ["ts-rs.txt"],
+  "ts-rs-macros": ["ts-rs.txt"],
+  "webview2-com": ["webview2-rs.txt"],
+  "webview2-com-macros": ["webview2-rs.txt"],
+  "webview2-com-sys": [
+    "webview2-rs.txt",
+    ["webview2-loader.txt", "Microsoft's WebView2 loader", "BSD-3-Clause"],
+    ["webview2-loader-notice.txt", "Microsoft's WebView2 loader, about parts of others", "see below"],
+  ],
+  // Only in a comment of its source.
+  tao: [["tao-w3c.txt", "the names of the keys in tao", "W3C Software License"]],
 };
 
-/** What Rust's standard library contains of others on Windows. */
-const IN_STD = ["addr2line", "adler2", "cfg-if", "foldhash", "gimli", "hashbrown", "libm", "memchr", "miniz_oxide", "object", "rustc-demangle"];
+/** The parts of Rust's standard library that are Rust's own. */
+const RUSTS_OWN = /^(alloc|compiler_builtins|core|panic_\w+|proc_macro|profiler_builtins|rustc_std_workspace_\w+|std|std_detect|sysroot|test|unwind)$/;
 
-const LICENCE_FILE = /^(licen[sc]e|copying|copyright|notice|unlicense)/i;
+/** Folders of a package that don't get into a program. */
+const NOT_BUILT = new Set(["tests", "test", "examples", "benches", "fuzz", "target", "node_modules", ".git"]);
 
-const problems = [];
+const LICENCE_FILE = /^(licen[sc]e|copying|copyright|notice|unlicense|third.?party)/i;
+
+let problems = [];
 /** Text -> who uses it. Many packages share one text word for word. */
-const texts = new Map();
+let texts = new Map();
 
 function add(who, licence, text) {
   const clean = text.replaceAll("\r", "").replace(/[ \t]+$/gm, "").replace(/^\n+|\n+$/g, "");
@@ -53,7 +66,11 @@ export function isFine(expression) {
   const words = expression.replaceAll("/", " OR ").match(/[()]|[\w.+-]+/g) ?? [];
   const one = () => {
     const w = words.shift();
-    if (w !== "(") return FINE.has(w);
+    if (w !== "(") {
+      // An exception only ever allows more.
+      if (words[0] === "WITH" && /exception/i.test(words[1])) words.splice(0, 2);
+      return FINE.has(w);
+    }
     const inside = either();
     return words.shift() === ")" && inside;
   };
@@ -73,19 +90,25 @@ export function isFine(expression) {
 function addPackage(name, version, licence, dir) {
   const who = `${name} ${version}`;
   if (!licence || !isFine(licence)) problems.push(`${who} may not be passed on as it is: its licence is ${licence || "not given"}`);
-  let files = [];
-  for (const sub of ["", "c_src/mimalloc/v2", "c_src/mimalloc/v3"]) {
-    const d = path.join(dir, sub);
-    if (fs.existsSync(d)) files.push(...fs.readdirSync(d).filter((f) => LICENCE_FILE.test(f)).map((f) => path.join(d, f)));
-  }
-  files = files.filter((f) => fs.statSync(f).isFile() && !f.endsWith(".spdx"));
-  let found = files.map((f) => read(f));
+  let found = licenceFiles(dir).map((f) => read(f));
   // Of "MIT or Apache", the short one is enough.
   const isMit = (t) => /Permission is hereby granted, free of charge/.test(t);
-  if (/MIT( OR |\/)Apache-2\.0|Apache-2\.0( OR |\/)MIT/.test(licence) && found.some(isMit)) found = found.filter((t) => !/Apache License\s+Version 2\.0/.test(t));
-  if (FROM_REPOSITORY[name]) found.push(read(WEB, "licences", FROM_REPOSITORY[name]));
+  if (/MIT( OR |\/)Apache-2\.0|Apache-2\.0( OR |\/)MIT/.test(licence) && found.some(isMit)) found = found.filter((t) => !/^\s*Apache License\s+Version 2\.0/.test(t));
+  for (const extra of EXTRA[name] ?? []) {
+    const [file, part, theirs] = [extra].flat();
+    if (part) add(part, theirs, read(OWN, file));
+    else found.push(read(OWN, file));
+  }
   if (found.length === 0) problems.push(`${who} brings no licence text; add it to web/licences`);
   for (const t of found) add(who, licence, t);
+}
+
+/** Also those in its folders, where the code of others may be. */
+function licenceFiles(dir) {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+    if (e.isDirectory()) return NOT_BUILT.has(e.name) ? [] : licenceFiles(path.join(dir, e.name));
+    return LICENCE_FILE.test(e.name) && !/\.(spdx|rs|[ch])$/.test(e.name) ? [path.join(dir, e.name)] : [];
+  });
 }
 
 function crates() {
@@ -93,22 +116,43 @@ function crates() {
   const used = new Set(shown.split("\n").map((l) => l.trim().split(" ").slice(0, 2).join(" ")).filter(Boolean));
   const { packages } = JSON.parse(run("cargo", ["metadata", "--format-version", "1", "--filter-platform", TARGET]));
   for (const p of packages) {
-    if (used.delete(`${p.name} v${p.version}`) && p.source) addPackage(p.name, p.version, p.license, path.dirname(p.manifest_path));
+    if (used.delete(`${p.name} v${p.version}`) && !p.name.startsWith("tobor-")) addPackage(p.name, p.version, p.license, path.dirname(p.manifest_path));
   }
   for (const left of used) problems.push(`cargo says nothing about ${left}`);
-  add("Microsoft's WebView2 loader", "BSD-3-Clause", read(WEB, "licences/webview2-loader.txt"));
 }
 
-function pagePackages() {
-  const { packages } = JSON.parse(read(WEB, "package-lock.json"));
-  for (const [where, p] of Object.entries(packages)) {
-    if (!where || p.dev || p.devOptional || p.optional || !fs.existsSync(path.join(WEB, where))) continue;
-    const info = JSON.parse(read(WEB, where, "package.json"));
-    addPackage(info.name, info.version, info.license, path.join(WEB, where));
+/** `modules` are the files that Vite put into the page, `fonts` its typefaces. */
+function page(modules, fonts) {
+  const dirs = new Set();
+  for (const id of modules) {
+    const file = id.replace(/^\0/, "").split("?")[0].replaceAll("\\", "/");
+    const inPackage = file.match(/^(.*\/node_modules\/(?:@[^/]+\/)?[^/]+)\//);
+    if (inPackage) dirs.add(inPackage[1]);
+    else if (/^\0(vite\/|commonjs)/.test(id)) dirs.add(path.join(WEB, "node_modules/vite"));
+    else if (!file.startsWith(path.join(WEB, "..").replaceAll("\\", "/") + "/")) problems.push(`nobody knows where ${JSON.stringify(id)} in the page comes from`);
   }
-  for (const f of fs.readdirSync(path.join(WEB, "public/licences")).filter((f) => f.endsWith("-OFL.txt"))) {
-    add(`the typeface ${f.replace("-OFL.txt", "").replaceAll("-", " ")}`, "OFL-1.1", read(WEB, "public/licences", f));
+  for (const dir of dirs) {
+    const info = JSON.parse(read(dir, "package.json"));
+    if (info.name === "vite") vite(info, dir);
+    else addPackage(info.name, info.version, info.license, dir);
   }
+  const texts = fs.readdirSync(OWN).filter((f) => f.endsWith("-OFL.txt"));
+  for (const font of fonts) {
+    const f = texts.find((f) => path.basename(font).startsWith(f.replace("-OFL.txt", "-").toLowerCase()));
+    if (f) add(`the typeface ${f.replace("-OFL.txt", "").replaceAll("-", " ")}`, "OFL-1.1", read(OWN, f));
+    else problems.push(`the typeface ${path.basename(font)} has no licence text; add it to web/licences`);
+  }
+}
+
+/** Vite adds a few lines of its own and of a Rollup plugin. Its licence file
+ * is mostly about what it needs itself. */
+function vite(info, dir) {
+  const all = read(dir, "LICENSE.md").replaceAll("\r", "");
+  const own = all.split("# Licenses of bundled dependencies")[0];
+  const plugin = all.split(/^## /m).find((s) => s.split("\n")[0].includes("@rollup/plugin-commonjs"));
+  if (!/MIT License/.test(own) || !plugin) throw new Error("Vite's licence file looks different now");
+  add(`vite ${info.version}`, info.license, own.slice(own.indexOf("MIT License")));
+  add("@rollup/plugin-commonjs", "MIT", plugin.split("\n").filter((l) => l.startsWith(">")).map((l) => l.replace(/^> ?/, "")).join("\n"));
 }
 
 /** Rust comes with one long page about its standard library. */
@@ -122,24 +166,32 @@ function standardLibrary() {
   const who = `Rust's standard library ${run("rustc", ["--version"]).split(" ")[1]}`;
   add(who, "MIT OR Apache-2.0", `The files of the library and who holds the copyright:\n${parts.join("\n")}`);
   for (const f of ["MIT.txt", "Apache-2.0.txt", "LLVM-exception.txt", "Unicode-3.0.txt"]) if (fs.existsSync(path.join(docs, "licenses", f))) add(who, "MIT OR Apache-2.0", read(docs, "licenses", f));
+  // The page is about every system. What is there for this one:
+  const here = fs.readdirSync(run("rustc", ["--print", "target-libdir", "--target", TARGET]).trim()).map((f) => f.match(/^lib(\w+)-[0-9a-f]+\.rlib$/)?.[1]);
+  const wanted = new Set(here.filter((n) => n && !RUSTS_OWN.test(n)));
+  if (here.filter(Boolean).length < 5) throw new Error("Rust's library is kept somewhere else now");
+  const missing = new Set(wanted);
   for (const part of others.split("<h3>").slice(1)) {
-    const [, name, version] = part.match(/([\w-]+?)-(\d[^<]*)<\/h3>/) ?? [];
-    if (!IN_STD.includes(name)) continue;
+    const name = part.match(/([\w-]+?)-\d[^<]*<\/h3>/)?.[1].replaceAll("-", "_");
+    if (!wanted.has(name)) continue;
     const licence = plain(part.match(/License:<\/b>(.*?)<\/p>/)?.[1] ?? "").trim();
     for (const [, file, text] of part.matchAll(/<code>([^<]*)<\/code><\/summary>\s*<pre>([\s\S]*?)<\/pre>/g)) {
-      if (!/apache/i.test(file) || !/MIT/.test(licence)) add(`${name} ${version} (in Rust's standard library)`, licence, plain(text));
+      if (!/apache/i.test(file) || !/MIT/.test(licence)) {
+        add(`${name} (in Rust's standard library)`, licence, plain(text));
+        missing.delete(name);
+      }
     }
   }
+  for (const name of missing) problems.push(`${name}, a part of Rust's standard library, has no licence text on Rust's page`);
 }
 
-function write() {
+function list() {
   const line = "=".repeat(78);
   const entries = [...texts.values()].map((e) => ({ ...e, names: [...e.who.keys()].sort((a, b) => a.localeCompare(b)) }));
   entries.sort((a, b) => b.names.length - a.names.length || a.names[0].localeCompare(b.names[0]));
   const out = ["Tobor", "", read(WEB, "../LICENSE").replaceAll("\r", "").trim(), ""];
   for (const e of entries) out.push(line, ...wrap(e.names.join(", ")), `Licence: ${[...new Set(e.who.values())].join("; ")}`, line, "", e.text, "");
-  fs.writeFileSync(OUT, out.join("\n"));
-  return new Set(entries.flatMap((e) => e.names)).size;
+  return { text: out.join("\n"), parts: new Set(entries.flatMap((e) => e.names)).size };
 }
 
 function wrap(s) {
@@ -151,16 +203,34 @@ function wrap(s) {
   return lines;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  for (const part of [crates, pagePackages, standardLibrary]) {
+export function collect(modules, fonts) {
+  problems = [];
+  texts = new Map();
+  for (const part of [crates, () => page(modules, fonts), standardLibrary]) {
     try {
       part();
     } catch (e) {
-      problems.push(`${part.name}: ${String(e.stderr || e.message).trim()}`);
+      problems.push(String(e.stderr || e.message).trim());
     }
   }
-  const n = write();
-  console.log(`Licences: ${n} building blocks, ${texts.size} texts, ${Math.round(fs.statSync(OUT).size / 1024)} KB`);
-  for (const p of problems) console.error(`Licences: ${p}`);
-  if (problems.length && process.env.LICENCES_REQUIRED) process.exit(1);
+  return { ...list(), texts: texts.size, problems };
+}
+
+/** The plugin for Vite. */
+export function licences() {
+  return {
+    name: "tobor-licences",
+    apply: "build",
+    generateBundle(_, bundle) {
+      const files = Object.values(bundle);
+      const { text, parts, texts, problems } = collect(
+        files.flatMap((f) => Object.keys(f.modules ?? {})),
+        files.map((f) => f.fileName).filter((f) => /\.(woff2?|ttf|otf)$/.test(f)),
+      );
+      for (const p of problems) this.warn(`Licences: ${p}`);
+      if (problems.length && process.env.LICENCES_REQUIRED) this.error("Tobor can't be passed on without these licences.");
+      this.emitFile({ type: "asset", fileName: "licences/licences.txt", source: text });
+      this.info(`Licences: ${parts} building blocks, ${texts} texts, ${Math.round(text.length / 1024)} KB`);
+    },
+  };
 }

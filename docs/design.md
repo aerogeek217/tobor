@@ -257,8 +257,10 @@ recorded (`RunDetail::config_changes`), and the charts mark it.
 - **Licences.** `npm run build` collects the licence texts of all crates, page
   packages, typefaces and Rust's standard library into one text file
   (`web/licences.mjs`), which the page shows. Texts that no package brings are
-  in `web/licences`. A new dependency without a text, or with a licence that
-  doesn't allow passing it on, stops `build-app.ps1`.
+  in `web/licences`. A new dependency or typeface without a text, or with a
+  licence that doesn't allow passing it on, stops `build-app.ps1`. A notice that
+  is only in a source comment has to be added by hand, as tao's was. Microsoft's
+  C runtime isn't in the list; its terms ask for no notice.
 - **The window** is WebView2, through `wry` and `tao`. It shows the same page
   from the same kind of server on 127.0.0.1, port 7750 or the next free one.
   The port stays the same because the page's remembered choices belong to its
